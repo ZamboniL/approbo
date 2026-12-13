@@ -92,12 +92,20 @@ pub(crate) fn versions(f: &FileDiff) -> Vec<Pending> {
             .find(|h| h.header == header)
             .map(whole_approved)
     };
-    let content = if !f.binary {
-        mix(f, whole_approved).concat().into_bytes()
-    } else if picked(BINARY) == Some(false) {
-        f.old_bytes.clone()
-    } else {
+    let content = if f.binary {
+        if picked(BINARY) == Some(false) {
+            f.old_bytes.clone()
+        } else {
+            f.new_bytes.clone()
+        }
+    } else if f.all(Decision::Approve) {
+        // Everything approved is the new file, byte for byte. Rebuilding it from
+        // the hunks would lose what lies outside them when they don't cover
+        // every difference: whitespace changes while they're hidden (the
+        // "whitespace changes hidden" stand-in covers no lines at all).
         f.new_bytes.clone()
+    } else {
+        mix(f, whole_approved).concat().into_bytes()
     };
     // A rejected mode change keeps the mode the file had.
     let mode = match (picked(MODE_CHANGED), f.old_mode) {
@@ -466,6 +474,38 @@ mod tests {
         // Working tree on disk was never touched.
         assert_eq!(std::fs::read_to_string(dir.join("t.txt")).unwrap(), new);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn approving_everything_with_whitespace_hidden_approves_the_whitespace_too() {
+        let ws_hunks =
+            |f: &FileDiff| compute_hunks_ignore_ws_with(&f.old, &f.new, Default::default());
+        // Only whitespace changed: the review shows a stand-in covering no lines.
+        let mut f = file("let x = 1;\nlet y = 2;\n", "    let x = 1;\nlet y = 2;\n");
+        f.hunks = ws_hunks(&f);
+        assert!(f.hunks.is_empty());
+        let mut stand_in = Hunk::placeholder("whitespace changes hidden", String::new());
+        stand_in.decision = Decision::Approve;
+        f.hunks.push(stand_in);
+        let v = versions(&f);
+        assert_eq!(v.len(), 1);
+        assert_eq!(v[0].1.as_ref().unwrap().1, f.new_bytes, "the new file is approved");
+
+        // A real change plus a hidden whitespace change elsewhere, both approved.
+        let mut g = file(
+            "a\nb\nc\nd\ne\nf\ng\nh\ni\n",
+            "a\nB\nc\nd\ne\nf\ng\nh\n  i\n",
+        );
+        g.hunks = ws_hunks(&g);
+        assert_eq!(g.hunks.len(), 1);
+        g.hunks[0].decision = Decision::Approve;
+        assert_eq!(versions(&g)[0].1.as_ref().unwrap().1, g.new_bytes);
+        // Only some of it approved: the hidden whitespace stays unapproved.
+        g.hunks.insert(0, Hunk::placeholder("other", String::new()));
+        assert_eq!(
+            versions(&g)[0].1.as_ref().unwrap().1,
+            b"a\nB\nc\nd\ne\nf\ng\nh\ni\n"
+        );
     }
 
     #[test]

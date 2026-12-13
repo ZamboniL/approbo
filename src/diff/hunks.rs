@@ -184,7 +184,9 @@ pub fn can_split_hunk(h: &Hunk) -> bool {
 
 /// Split a multi-change hunk into smaller sub-hunks at internal context boundaries
 /// (like `git add -p`'s `s`), preserving existing decisions, notes, line decisions,
-/// and line comments. Returns `None` if `h` has fewer than two change clusters.
+/// line comments and suggested edits. Returns `None` if `h` has fewer than two
+/// change clusters, or a suggested edit changes lines no sub-hunk would show (it
+/// would be lost).
 pub fn split_hunk(h: &Hunk) -> Option<Vec<Hunk>> {
     let clusters = change_clusters(h);
     if clusters.len() < 2 {
@@ -323,11 +325,15 @@ pub fn split_hunk(h: &Hunk) -> Option<Vec<Hunk>> {
                         original: sug.original.clone(),
                         edited: sug.edited.clone(),
                     });
-                } else {
-                    distribute_suggestion(h, sug, &mut out);
+                } else if !distribute_suggestion(h, sug, &mut out) {
+                    return None;
                 }
             }
-            None => distribute_suggestion(h, sug, &mut out),
+            None => {
+                if !distribute_suggestion(h, sug, &mut out) {
+                    return None;
+                }
+            }
         }
     }
 
@@ -338,9 +344,16 @@ pub fn split_hunk(h: &Hunk) -> Option<Vec<Hunk>> {
 }
 
 /// Map a whole-hunk or cross-cluster `SuggestedEdit` onto whichever split sub-hunks
-/// contain the suggested changes.
-fn distribute_suggestion(h: &Hunk, sug: &SuggestedEdit, subs: &mut [Hunk]) {
+/// contain the suggested changes. A change that spans sub-hunks is cut at their
+/// boundary: each one removes its own part of the lines, and the first one holds
+/// the replacement, so applying every part gives the original edit. False (and
+/// nothing added) when part of the edit falls outside every sub-hunk, where no
+/// sub-hunk could carry it.
+fn distribute_suggestion(h: &Hunk, sug: &SuggestedEdit, subs: &mut [Hunk]) -> bool {
     let (_, base, after) = splice_suggested_lines(h, sug);
+    if base == after {
+        return true;
+    }
     let base_start = first_new_line_no(h);
     let ops = capture_diff_slices_deadline(
         Algorithm::Histogram,
@@ -348,53 +361,79 @@ fn distribute_suggestion(h: &Hunk, sug: &SuggestedEdit, subs: &mut [Hunk]) {
         &after,
         Some(Instant::now() + HUNK_DIFF_DEADLINE),
     );
-    // Group changed ops onto the sub-hunk covering their new-side range.
-    for sub in subs.iter_mut() {
-        let mut sub_after: Vec<String> = Vec::new();
-        let sub_start = first_new_line_no(sub).saturating_sub(base_start);
-        let sub_len = sub
-            .lines
-            .iter()
-            .filter(|l| l.kind != Kind::Del && l.is_code())
-            .count();
-        let sub_end = (sub_start + sub_len).min(base.len());
-        let mut touched = false;
-        let mut cursor = sub_start;
-        for op in &ops {
-            if op.tag() == DiffTag::Equal {
+    // Each sub-hunk's new-side lines, as a range of `base`.
+    let spans: Vec<(usize, usize)> = subs
+        .iter()
+        .map(|sub| {
+            let start = first_new_line_no(sub)
+                .saturating_sub(base_start)
+                .min(base.len());
+            let len = sub
+                .lines
+                .iter()
+                .filter(|l| l.kind != Kind::Del && l.is_code())
+                .count();
+            (start, (start + len).min(base.len()))
+        })
+        .collect();
+    // Per sub-hunk: the lines of `base` it replaces, and with what.
+    let mut edits: Vec<Vec<(usize, usize, &[String])>> = vec![Vec::new(); subs.len()];
+    for op in &ops {
+        if op.tag() == DiffTag::Equal {
+            continue;
+        }
+        let o = op.old_range();
+        let repl = &after[op.new_range()];
+        if o.is_empty() {
+            // An insertion goes to the first sub-hunk it touches, even at its
+            // very edge: on a boundary between two, the earlier one.
+            let Some(i) = spans.iter().position(|&(s, e)| s <= o.start && o.start <= e) else {
+                return false;
+            };
+            edits[i].push((o.start, o.start, repl));
+            continue;
+        }
+        let mut covered = o.start;
+        for (i, &(s, e)) in spans.iter().enumerate() {
+            let (from, to) = (o.start.max(s), o.end.min(e));
+            if from >= to {
                 continue;
             }
-            let o = op.old_range();
-            let n = op.new_range();
-            // Op belongs to this sub-hunk if its old range falls inside [sub_start, sub_end]
-            // (or inserts at a boundary inside sub's changed new lines).
-            let inside = if o.is_empty() {
-                let rel_start = sub.new.start.saturating_sub(base_start - 1);
-                let rel_end = sub.new.end.saturating_sub(base_start - 1);
-                o.start >= rel_start && o.start <= rel_end
-            } else {
-                o.start >= sub_start && o.end <= sub_end
-            };
-            if inside && o.start >= cursor {
-                sub_after.extend(base[cursor..o.start].iter().cloned());
-                sub_after.extend(after[n].iter().cloned());
-                cursor = o.end;
-                touched = true;
+            if from > covered {
+                // Lines in between that no sub-hunk shows.
+                return false;
             }
+            let with: &[String] = if covered == o.start { repl } else { &[] };
+            edits[i].push((from, to, with));
+            covered = to;
         }
-        if touched {
-            sub_after.extend(base[cursor..sub_end].iter().cloned());
-            let original = base[sub_start..sub_end].join("\n");
-            let edited = sub_after.join("\n");
-            if original != edited {
-                sub.suggestions.push(SuggestedEdit {
-                    range: None,
-                    original,
-                    edited,
-                });
-            }
+        if covered < o.end {
+            return false;
         }
     }
+    for ((sub, &(start, end)), edits) in subs.iter_mut().zip(&spans).zip(edits) {
+        if edits.is_empty() {
+            continue;
+        }
+        let mut edited: Vec<&str> = Vec::new();
+        let mut cursor = start;
+        for (from, to, with) in edits {
+            edited.extend(base[cursor..from].iter().map(String::as_str));
+            edited.extend(with.iter().map(String::as_str));
+            cursor = to;
+        }
+        edited.extend(base[cursor..end].iter().map(String::as_str));
+        let original = base[start..end].join("\n");
+        let edited = edited.join("\n");
+        if original != edited {
+            sub.suggestions.push(SuggestedEdit {
+                range: None,
+                original,
+                edited,
+            });
+        }
+    }
+    true
 }
 
 fn first_new_line_no(h: &Hunk) -> usize {
@@ -1137,6 +1176,72 @@ mod tests {
         assert!(parts[0].ctx_new.end <= parts[1].ctx_new.start);
         assert!(parts[0].lines.iter().any(|l| l.text == "B"));
         assert!(parts[1].lines.iter().any(|l| l.text == "F"));
+    }
+
+    /// Split `a/-b+B/c/d` | `e/-f+F/g/h` with a whole-hunk suggested edit, and
+    /// return each part's suggestion (edited text, or None).
+    fn split_with_suggestion(edited: &str) -> Vec<Option<String>> {
+        let f = file("a\nb\nc\nd\ne\nf\ng\nh\n", "a\nB\nc\nd\ne\nF\ng\nh\n");
+        let mut h = f.hunks[0].clone();
+        let (orig, _) = h.suggest_prefill(None).unwrap();
+        assert_eq!(orig, "a\nB\nc\nd\ne\nF\ng\nh");
+        h.suggestions.push(SuggestedEdit {
+            range: None,
+            original: orig,
+            edited: edited.into(),
+        });
+        let parts = split_hunk(&h).unwrap();
+        assert_eq!(parts.len(), 2);
+        // Applying every part's suggestion gives the whole edit back.
+        let applied: Vec<String> = parts
+            .iter()
+            .map(|p| match p.suggestions.as_slice() {
+                [] => p.suggest_prefill(None).unwrap().0,
+                [s] => {
+                    assert_eq!(s.original, p.suggest_prefill(None).unwrap().0);
+                    s.edited.clone()
+                }
+                more => panic!("one suggestion per part, got {}", more.len()),
+            })
+            .filter(|t| !t.is_empty())
+            .collect();
+        assert_eq!(applied.join("\n"), edited);
+        parts
+            .iter()
+            .map(|p| p.suggestions.first().map(|s| s.edited.clone()))
+            .collect()
+    }
+
+    #[test]
+    fn splitting_cuts_a_suggested_edit_across_the_boundary() {
+        // d, e and F become X: the change starts in the first part, ends in the second.
+        assert_eq!(
+            split_with_suggestion("a\nB\nc\nX\ng\nh"),
+            [Some("a\nB\nc\nX".into()), Some("g\nh".into())]
+        );
+        // Deleting across the boundary.
+        assert_eq!(
+            split_with_suggestion("a\nB\nc\ng\nh"),
+            [Some("a\nB\nc".into()), Some("g\nh".into())]
+        );
+    }
+
+    #[test]
+    fn splitting_keeps_suggested_insertions_in_context_lines() {
+        // Into the trailing and leading context of the parts.
+        assert_eq!(
+            split_with_suggestion("a\nB\nc\nd\ne\nF\ng\nNEW\nh"),
+            [None, Some("e\nF\ng\nNEW\nh".into())]
+        );
+        assert_eq!(
+            split_with_suggestion("TOP\na\nB\nc\nd\ne\nF\ng\nh"),
+            [Some("TOP\na\nB\nc\nd".into()), None]
+        );
+        // On the boundary between the parts: one of them, not both.
+        assert_eq!(
+            split_with_suggestion("a\nB\nc\nd\nMID\ne\nF\ng\nh"),
+            [Some("a\nB\nc\nd\nMID".into()), None]
+        );
     }
 
     #[test]

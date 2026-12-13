@@ -867,7 +867,10 @@ impl App {
             self.focus.scroll_to_sel = true;
             self.notice = Some(format!("Split hunk into {count} parts."));
         } else {
-            self.notice = Some("This hunk has a single change and cannot be split.".into());
+            let why = self.r.split_refusal();
+            let mut why = why[..1].to_uppercase() + &why[1..];
+            why.push('.');
+            self.notice = Some(why);
         }
     }
 

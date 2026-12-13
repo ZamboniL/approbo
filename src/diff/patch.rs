@@ -161,26 +161,54 @@ fn unquote(s: &str) -> String {
     String::from_utf8_lossy(&bytes).into_owned()
 }
 
-/// The two paths of `diff --git a/x b/y`, when they can be told apart.
+/// The two paths of `diff --git a/x b/y`, when they can be told apart. Either can
+/// be quoted (git quotes each path that needs it on its own).
 fn git_header_paths(rest: &str) -> (Option<String>, Option<String>) {
-    if let Some(inner) = rest.strip_prefix('"') {
-        // Quoted paths: split after the closing quote.
-        if let Some(end) = inner.find("\" ").map(|i| i + 2) {
-            return (clean_path(&rest[..end]), clean_path(rest[end..].trim()));
-        }
-    }
-    // Unquoted: the two halves are "a/P b/P" with the same P when not renamed.
-    let n = rest.len();
-    if n % 2 == 1 {
-        let (a, b) = (&rest[..n / 2], &rest[n / 2 + 1..]);
-        if a.get(2..) == b.get(2..) {
-            return (clean_path(a), clean_path(b));
-        }
-    }
-    match rest.find(" b/") {
-        Some(i) => (clean_path(&rest[..i]), clean_path(&rest[i + 1..])),
+    let split = if rest.starts_with('"') {
+        // Split after the first path's closing quote, the first one not escaped.
+        quoted_len(rest).and_then(|end| Some((&rest[..end], rest[end..].strip_prefix(' ')?)))
+    } else {
+        same_halves(rest)
+            .or_else(|| {
+                // An unquoted path and a quoted one. Inside quotes, a `"` always
+                // follows a backslash, so the last ` "` opens the second path.
+                let i = rest.ends_with('"').then(|| rest.rfind(" \""))??;
+                Some((&rest[..i], &rest[i + 1..]))
+            })
+            .or_else(|| rest.find(" b/").map(|i| (&rest[..i], &rest[i + 1..])))
+    };
+    match split {
+        Some((a, b)) => (clean_path(a), clean_path(b.trim())),
         None => (None, None),
     }
+}
+
+/// The length of the quoted path `s` starts with, both quotes included.
+fn quoted_len(s: &str) -> Option<usize> {
+    let mut bytes = s.bytes().enumerate().skip(1);
+    while let Some((i, b)) = bytes.next() {
+        match b {
+            b'\\' => {
+                bytes.next();
+            }
+            b'"' => return Some(i + 1),
+            _ => {}
+        }
+    }
+    None
+}
+
+/// "a/P b/P": two unquoted halves, the same P but for the prefix (not renamed).
+fn same_halves(rest: &str) -> Option<(&str, &str)> {
+    let n = rest.len();
+    // The middle byte is a space (ASCII), so both halves are whole UTF-8.
+    if n % 2 == 1 && rest.as_bytes()[n / 2] == b' ' {
+        let (a, b) = (&rest[..n / 2], &rest[n / 2 + 1..]);
+        if a.get(2..) == b.get(2..) {
+            return Some((a, b));
+        }
+    }
+    None
 }
 
 /// "@@ -12,5 +12,7 @@ fn x" -> (12, 5, 7): where the hunk starts in the old file,
@@ -415,9 +443,16 @@ fn apply(old: &[String], hunks: &[PHunk]) -> Option<Vec<String>> {
     Some(out)
 }
 
+/// Most blank lines put in for the lines a patch doesn't show, over the whole
+/// patch. A hunk header can claim any line number: one that says line 1000000000
+/// mustn't allocate a billion lines.
+const MAX_SPARSE_PADDING: usize = 1_000_000;
+
 /// Both versions rebuilt from the hunks alone. Lines the patch doesn't show are
-/// blank, the same on both sides, so they diff as unchanged.
-fn sparse(hunks: &[PHunk]) -> (Vec<String>, Vec<String>) {
+/// blank, the same on both sides, so they diff as unchanged. Once `budget` blank
+/// lines are used up, a gap is one blank line: the hunks stay apart, but their
+/// line numbers are no longer the file's.
+fn sparse(hunks: &[PHunk], budget: &mut usize) -> (Vec<String>, Vec<String>) {
     let (mut old, mut new) = (Vec::new(), Vec::new());
     for h in hunks {
         let has_old = h.lines.iter().any(|(c, _)| *c != '+');
@@ -427,10 +462,13 @@ fn sparse(hunks: &[PHunk]) -> (Vec<String>, Vec<String>) {
             h.old_start
         };
         // Pad the gap before the hunk, the same length on both sides.
-        while old.len() < o0 {
-            old.push("\n".to_owned());
-            new.push("\n".to_owned());
+        let mut gap = o0.saturating_sub(old.len());
+        if gap > *budget {
+            gap = 1;
         }
+        *budget = budget.saturating_sub(gap);
+        old.resize(old.len() + gap, "\n".to_owned());
+        new.resize(new.len() + gap, "\n".to_owned());
         for (c, t) in &h.lines {
             match c {
                 '+' => new.push(t.clone()),
@@ -454,6 +492,7 @@ pub fn files_from_patch(text: &str, repo: Option<&Path>) -> Result<Vec<FileDiff>
         return Err("no diff found in the input".into());
     }
     let old_map = old_blobs(repo, &parsed);
+    let mut padding = MAX_SPARSE_PADDING;
     let mut out = Vec::new();
     let mut texts = Vec::new();
     for p in parsed {
@@ -536,7 +575,7 @@ pub fn files_from_patch(text: &str, repo: Option<&Path>) -> Result<Vec<FileDiff>
         let (old, new, whole) = match whole_old.and_then(|o| apply(&o, &p.hunks).map(|n| (o, n))) {
             Some((o, n)) => (o, n, true),
             None => {
-                let (o, n) = sparse(&p.hunks);
+                let (o, n) = sparse(&p.hunks, &mut padding);
                 (o, n, false)
             }
         };
@@ -581,10 +620,14 @@ struct Text {
 /// diff.
 fn merge_repeats(texts: Vec<Text>) -> Vec<Versions> {
     let mut groups: Vec<Vec<Text>> = Vec::new();
+    let mut by_path: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
     for t in texts {
-        match groups.iter_mut().find(|g| g[0].v.path == t.v.path) {
-            Some(g) => g.push(t),
-            None => groups.push(vec![t]),
+        match by_path.get(&t.v.path) {
+            Some(&i) => groups[i].push(t),
+            None => {
+                by_path.insert(t.v.path.clone(), groups.len());
+                groups.push(vec![t]);
+            }
         }
     }
     let mut out = Vec::new();
@@ -606,11 +649,18 @@ fn merge_repeats(texts: Vec<Text>) -> Vec<Versions> {
             None => b.v.status == Status::Untracked && a.section == b.section,
         };
         let mergeable = g.iter().all(|t| t.whole && t.v.old_path.is_none());
+        let in_order = |g: &[Text]| g.windows(2).all(|w| follows(&w[0], &w[1]));
         // `git log -p` lists the newest commit first; a patch series, the oldest.
-        if mergeable && g.windows(2).all(|w| follows(&w[1], &w[0])) {
-            g.reverse();
+        // Newest first, it's the commits that go the other way round, not the
+        // changes inside one (a type change is a deletion, then a new file).
+        if mergeable && !in_order(&g) {
+            g = reverse_commits(g);
+            if !in_order(&g) {
+                // Neither way: keep the order they came in.
+                g = reverse_commits(g);
+            }
         }
-        if mergeable && g.windows(2).all(|w| follows(&w[0], &w[1])) {
+        if mergeable && in_order(&g) {
             let last = g.pop().expect("two or more");
             let first = g.swap_remove(0);
             if first.v.status == Status::Untracked && last.v.new.is_none() {
@@ -635,6 +685,19 @@ fn merge_repeats(texts: Vec<Text>) -> Vec<Versions> {
     out
 }
 
+/// The changes of a file in the opposite order of commits, each commit's own
+/// changes still in order. Doing it twice gives the original order back.
+fn reverse_commits(g: Vec<Text>) -> Vec<Text> {
+    let mut commits: Vec<Vec<Text>> = Vec::new();
+    for t in g {
+        match commits.last_mut() {
+            Some(c) if c[0].section == t.section => c.push(t),
+            _ => commits.push(vec![t]),
+        }
+    }
+    commits.into_iter().rev().flatten().collect()
+}
+
 fn empty_file(path: &str, status: Status, mode: Mode) -> FileDiff {
     FileDiff {
         path: path.to_owned(),
@@ -656,11 +719,26 @@ fn empty_file(path: &str, status: Status, mode: Mode) -> FileDiff {
     }
 }
 
+/// The empty file git and shells pass for a side that doesn't exist: `/dev/null`,
+/// or on Windows `NUL` in any case (reading it gives zero bytes, which would make
+/// the file look emptied rather than added or deleted).
+fn is_null_device(p: &Path) -> bool {
+    p == Path::new("/dev/null") || (cfg!(windows) && p.to_str().is_some_and(is_windows_nul))
+}
+
+fn is_windows_nul(s: &str) -> bool {
+    let name = s
+        .strip_prefix(r"\\.\")
+        .or_else(|| s.strip_prefix("//./"))
+        .unwrap_or(s);
+    name.eq_ignore_ascii_case("nul")
+}
+
 /// Two files compared, as `git difftool` hands them over: `path` is the name to
 /// show (the repo path git passes as `$MERGED`).
 pub fn files_from_pair(left: &Path, right: &Path, path: &str) -> Result<Vec<FileDiff>, String> {
     let read = |p: &Path| -> Result<Option<Vec<u8>>, String> {
-        if p == Path::new("/dev/null") || p == Path::new("nul") {
+        if is_null_device(p) {
             return Ok(None);
         }
         match std::fs::read(p) {
@@ -1144,5 +1222,128 @@ new mode 100755
         assert_eq!(strip_ansi(colored), "+hello\tlink\n");
         let st_osc = "\x1b]8;;file:///a.rs\x1b\\a.rs\x1b]8;;\x1b\\";
         assert_eq!(strip_ansi(st_osc), "a.rs");
+    }
+
+    fn paths(rest: &str) -> (Option<String>, Option<String>) {
+        git_header_paths(rest)
+    }
+
+    fn both(a: &str, b: &str) -> (Option<String>, Option<String>) {
+        (Some(a.into()), Some(b.into()))
+    }
+
+    #[test]
+    fn git_headers_with_non_ascii_paths_of_odd_length_dont_panic() {
+        // The middle byte falls inside `é`.
+        assert_eq!(paths("a/xé b/y"), both("xé", "y"));
+        assert_eq!(paths("a/x b/éxxxxx"), both("x", "éxxxxx"));
+        assert_eq!(paths("a/é b/é"), both("é", "é"));
+        assert_eq!(paths("a/é b/c d"), both("é", "c d"));
+        // A mode-only change has nothing but this header to name the file.
+        let p = "diff --git a/xé b/xé\nold mode 100644\nnew mode 100755\n";
+        assert_eq!(files_from_patch(p, None).unwrap()[0].path, "xé");
+        let p = "diff --git a/x b/éxxxxx\nsimilarity index 100%\n";
+        assert!(files_from_patch(p, None).is_ok());
+    }
+
+    #[test]
+    fn git_headers_with_escaped_quotes_and_mixed_quoting() {
+        assert_eq!(
+            paths(r#""a/foo\" bar.txt" "b/foo\" bar.txt""#),
+            both("foo\" bar.txt", "foo\" bar.txt")
+        );
+        assert_eq!(paths(r#""a/x\\" "b/x\\""#), both("x\\", "x\\"));
+        assert_eq!(
+            paths(r#"a/old.txt "b/caf\303\251.txt""#),
+            both("old.txt", "café.txt")
+        );
+        assert_eq!(
+            paths(r#""a/caf\303\251.txt" b/new.txt"#),
+            both("café.txt", "new.txt")
+        );
+        assert_eq!(paths(r#""a/unterminated b/x"#), (None, None));
+        let p = "diff --git a/old.txt \"b/caf\\303\\251.txt\"\nold mode 100644\nnew mode 100755\n";
+        assert_eq!(files_from_patch(p, None).unwrap()[0].path, "café.txt");
+    }
+
+    #[test]
+    fn a_hunk_claiming_a_huge_line_number_doesnt_allocate_it() {
+        let p = "--- a/x\n+++ b/x\n@@ -1000000000,1 +1000000000,1 @@\n-a\n+b\n\
+                 @@ -2000000000,1 +2000000000,1 @@\n-c\n+d\n";
+        let f = files_from_patch(p, None).unwrap();
+        assert_eq!(f.len(), 1);
+        assert!(f[0].old.len() < 10 && f[0].new.len() < 10, "{}", f[0].old.len());
+        assert_eq!(f[0].hunks.len(), 2, "the hunks stay apart");
+        // Small gaps keep the file's line numbers.
+        let p = "--- a/x\n+++ b/x\n@@ -1000,1 +1000,1 @@\n-a\n+b\n";
+        let f = files_from_patch(p, None).unwrap();
+        let del = f[0].hunks[0].lines.iter().find(|l| l.kind == Kind::Del);
+        assert_eq!(del.unwrap().old_no, Some(1000));
+    }
+
+    /// `git log -p` of a file edited, then turned into a symlink: newest first,
+    /// the type change (a deletion and a new file, in that order) before the edit.
+    #[cfg(unix)]
+    #[test]
+    fn git_log_p_merges_an_edit_and_a_later_type_change() {
+        let dir = testutil::repo("patch-log-typechange");
+        std::fs::write(dir.join("f"), "x\n").unwrap();
+        git(&dir, &["add", "."]);
+        git(&dir, &["commit", "-qm", "base"]);
+        std::fs::write(dir.join("f"), "y\n").unwrap();
+        git(&dir, &["commit", "-qam", "edit"]);
+        std::fs::remove_file(dir.join("f")).unwrap();
+        std::os::unix::fs::symlink("a.txt", dir.join("f")).unwrap();
+        git(&dir, &["add", "-A"]);
+        git(&dir, &["commit", "-qm", "symlink"]);
+        let log = git(&dir, &["log", "-p", "-2"]);
+        assert!(log.contains("deleted file mode") && log.contains("new file mode 120000"));
+        let files = files_from_patch(&log, Some(&dir)).unwrap();
+        assert_eq!(rows(&files), ["f Modified"]);
+        let f = &files[0];
+        assert_eq!((f.old_mode, f.mode), (Some(Mode::Regular), Mode::Symlink));
+        assert_eq!((f.old_bytes.as_slice(), f.new_bytes.as_slice()), (&b"x\n"[..], &b"a.txt"[..]));
+        // Oldest first too.
+        let rev = git(&dir, &["log", "-p", "-2", "--reverse"]);
+        assert_eq!(rows(&files_from_patch(&rev, Some(&dir)).unwrap()), ["f Modified"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn many_files_group_by_path() {
+        // Thousands of files, each changed in two commits of a series.
+        let mut texts = Vec::new();
+        for section in 0..2 {
+            for i in 0..3000 {
+                texts.push(Text {
+                    whole: true,
+                    section,
+                    v: Versions {
+                        path: format!("f{i}"),
+                        old_path: None,
+                        status: Status::Modified,
+                        mode: Mode::Regular,
+                        old_mode: Some(Mode::Regular),
+                        old: format!("{section}\n").into_bytes(),
+                        new: Some(format!("{}\n", section + 1).into_bytes()),
+                    },
+                });
+            }
+        }
+        let merged = merge_repeats(texts);
+        assert_eq!(merged.len(), 3000);
+        assert!(merged.iter().all(|v| v.old == b"0\n" && v.new.as_deref() == Some(&b"2\n"[..])));
+    }
+
+    #[test]
+    fn windows_nul_matches_in_any_case() {
+        for s in ["nul", "NUL", "Nul", r"\\.\nul", r"\\.\NUL", "//./NUL"] {
+            assert!(is_windows_nul(s), "{s}");
+        }
+        for s in ["null", "nul.txt", "dir/nul", "/dev/null"] {
+            assert!(!is_windows_nul(s), "{s}");
+        }
+        assert!(is_null_device(Path::new("/dev/null")));
+        assert_eq!(is_null_device(Path::new("NUL")), cfg!(windows));
     }
 }

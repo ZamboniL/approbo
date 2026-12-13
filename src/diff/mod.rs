@@ -436,7 +436,7 @@ impl FileDiff {
     pub fn gap_lines(&self, gap_idx: usize, offset: usize, count: usize) -> Vec<DLine> {
         let (o0, n0, total) = self.gap_span(gap_idx);
         let start = offset.min(total);
-        let end = (start + count).min(total);
+        let end = start.saturating_add(count).min(total);
         (start..end)
             .map(|i| {
                 let j = n0 + i;
@@ -629,6 +629,10 @@ mod tests {
         for (a, b) in first_two.iter().zip(&gaps[1]) {
             assert_eq!((a.old_no, a.new_no, &a.text), (b.old_no, b.new_no, &b.text));
         }
+        // "The rest of the gap" from an offset doesn't overflow.
+        let rest = f.gap_lines(1, 1, usize::MAX);
+        assert_eq!(rest.len(), middle_len.saturating_sub(1));
+        assert!(f.gap_lines(1, usize::MAX, usize::MAX).is_empty());
     }
 
     pub(super) const BODY: &str = "one\ntwo\nthree\nfour\nfive\nsix\nseven\neight\n";

@@ -135,7 +135,7 @@ impl App {
             Command::Clear => self.r.clear(),
             Command::SplitHunk => match self.r.split_hunk() {
                 Some((_, _, n)) => self.info(format!("split hunk into {n} parts")),
-                None => self.info("this hunk has a single change and cannot be split"),
+                None => self.info(self.r.split_refusal()),
             },
             Command::SuggestEdit => match self.r.prepare_suggest_edit() {
                 Some(target) => self.state = State::SuggestEdit(SuggestEditor::new(target)),

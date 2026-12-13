@@ -8,8 +8,21 @@ use super::{
 use crate::git;
 use std::fmt::Write as _;
 
-fn fence(body: &str) -> &'static str {
-    if body.contains("```") { "~~~~" } else { "```" }
+/// A code fence `body` can't close: backticks, one longer than the longest run of
+/// backticks in it (at least three). A fence only closes on a line of the same
+/// character at least as long, so no line of `body` can end the block early.
+fn fence(body: &str) -> String {
+    let mut longest = 0;
+    let mut run = 0;
+    for c in body.chars() {
+        if c == '`' {
+            run += 1;
+            longest = longest.max(run);
+        } else {
+            run = 0;
+        }
+    }
+    "`".repeat((longest + 1).max(3))
 }
 
 fn hunk_diff(h: &Hunk) -> String {
@@ -218,21 +231,26 @@ fn asked(c: &Counts) -> String {
     }
 }
 
-/// The hunks of `f` that go in the `want` section, with their indices. Line comments
-/// or suggested edits on a hunk that's approved or undecided go with the comments.
+/// The hunks of `f` that go in the `want` section, with their indices. Each hunk
+/// goes in one section only. Any rejected line puts it with the rejections, which
+/// carry its comment or question along; otherwise line comments or suggested edits
+/// on a hunk that's approved or undecided go with the comments.
 fn section_hunks(f: &FileDiff, want: Decision) -> Vec<(usize, &Hunk)> {
     f.hunks
         .iter()
         .enumerate()
-        .filter(|(_, h)| match want {
-            Decision::Reject => h.decision == Decision::Reject || h.any_line_rejected(),
-            Decision::Comment => {
-                h.decision == Decision::Comment
-                    || (matches!(h.decision, Decision::Approve | Decision::Pending)
-                        && !h.any_line_rejected()
-                        && (h.written_comments().next().is_some() || h.has_suggestions()))
+        .filter(|(_, h)| {
+            if h.any_line_rejected() {
+                return want == Decision::Reject;
             }
-            _ => h.decision == want,
+            match want {
+                Decision::Comment => {
+                    h.decision == Decision::Comment
+                        || (matches!(h.decision, Decision::Approve | Decision::Pending)
+                            && (h.written_comments().next().is_some() || h.has_suggestions()))
+                }
+                _ => h.decision == want,
+            }
         })
         .collect()
 }
@@ -299,9 +317,12 @@ fn file_entry(
             let _ = writeln!(s, "### `{}`{scope}\n", f.path);
         }
     }
+    // Approving any of the file's lines approves the move (see `apply::versions`),
+    // so the move is only rejected when nothing in the file is approved.
     if want == Decision::Reject
         && !read_only
         && whole
+        && !f.hunks.iter().any(Hunk::any_line_approved)
         && let Some(from) = &f.old_path
     {
         let _ = writeln!(
@@ -331,6 +352,8 @@ fn hunk_entry(s: &mut String, f: &FileDiff, i: usize, h: &Hunk, file_note: bool,
         (Decision::Comment, Decision::Approve) => " (approved)",
         (Decision::Comment, Decision::Pending) => " (not reviewed yet)",
         (Decision::Reject, Decision::Pending) if h.has_line_decisions() => " (partially rejected)",
+        (Decision::Reject, Decision::Comment) => " (partially rejected, commented)",
+        (Decision::Reject, Decision::Ask) => " (partially rejected, with a question)",
         (Decision::Reject, Decision::Reject) if h.has_line_decisions() => " (partially approved)",
         _ => "",
     };
@@ -356,9 +379,13 @@ fn hunk_entry(s: &mut String, f: &FileDiff, i: usize, h: &Hunk, file_note: bool,
         }
     }
     let note = h.note.trim();
-    let label = match want {
-        Decision::Reject => "Why it was rejected",
-        Decision::Ask => "Question",
+    // The note is what the reviewer wrote it as: a partly rejected hunk keeps its
+    // comment or question.
+    let label = match (want, h.decision) {
+        (_, Decision::Ask) => "Question",
+        (_, Decision::Comment) => "Comment",
+        (Decision::Reject, _) => "Why it was rejected",
+        (Decision::Ask, _) => "Question",
         _ => "Comment",
     };
     if !note.is_empty() {
@@ -370,7 +397,7 @@ fn hunk_entry(s: &mut String, f: &FileDiff, i: usize, h: &Hunk, file_note: bool,
     {
         let _ = writeln!(
             s,
-            "**{label}:** (no reason given; reconsider the approach)\n"
+            "**Why it was rejected:** (no reason given; reconsider the approach)\n"
         );
     }
     for c in h.written_comments() {
@@ -631,5 +658,106 @@ mod tests {
         assert!(m.contains("+F\n"), "{m}");
         assert!(m.contains("**Suggested edit"), "{m}");
         assert!(m.contains("-F\n+F_fixed\n"), "{m}");
+    }
+
+    /// A hunk with one line rejected, one approved and one left undecided.
+    fn partly_rejected() -> FileDiff {
+        let mut f = file("a\nb\nc\nd\ne\nf\ng\n", "a\nB\nc\nD\ne\nF\ng\n");
+        assert_eq!(f.hunks.len(), 1);
+        for l in &mut f.hunks[0].lines {
+            match l.text.as_str() {
+                "b" | "B" => l.decision = Some(Decision::Reject),
+                "d" | "D" => l.decision = Some(Decision::Approve),
+                _ => {}
+            }
+        }
+        f
+    }
+
+    #[test]
+    fn a_partly_rejected_hunk_with_a_comment_or_question_is_written_once() {
+        for (decision, label, state) in [
+            (Decision::Comment, "**Comment:** use a constant", "commented"),
+            (Decision::Ask, "**Question:** use a constant", "with a question"),
+        ] {
+            let mut f = partly_rejected();
+            let h = &mut f.hunks[0];
+            h.decision = decision;
+            h.note = "use a constant".into();
+            h.comments.push(LineComment {
+                first: 1,
+                last: 1,
+                text: "line remark".into(),
+            });
+            h.sync_decision_from_lines();
+            assert_eq!(h.decision, decision, "lines still undecided keep it");
+            let m = feedback(std::slice::from_ref(&f), "", &git::Source::Worktree).unwrap();
+            assert!(m.contains("## Rejected"), "{m}");
+            assert!(!m.contains("## Comments") && !m.contains("## Questions"), "{m}");
+            assert_eq!(m.matches("use a constant").count(), 1, "{m}");
+            assert_eq!(m.matches("line remark").count(), 1, "{m}");
+            assert_eq!(m.matches("```diff\n a\n").count(), 1, "{m}");
+            assert!(m.contains(label), "{m}");
+            assert!(m.contains(&format!("(partially rejected, {state})")), "{m}");
+            assert!(m.contains("**Rejected lines:**\n```diff\n-b\n+B\n```"), "{m}");
+            assert!(!m.contains("Why it was rejected"), "{m}");
+        }
+    }
+
+    #[test]
+    fn a_rename_with_approved_lines_keeps_the_move() {
+        let mut f = partly_rejected();
+        f.path = "new/t.txt".into();
+        f.old_path = Some("old/t.txt".into());
+        f.status = Status::Renamed;
+        // Every line decided: the hunk is rejected, yet some of it is approved.
+        for l in &mut f.hunks[0].lines {
+            if matches!(l.text.as_str(), "f" | "F") {
+                l.decision = Some(Decision::Approve);
+            }
+        }
+        f.hunks[0].sync_decision_from_lines();
+        assert_eq!(f.hunks[0].decision, Decision::Reject);
+        assert!(f.hunks[0].any_line_approved());
+        let m = feedback(std::slice::from_ref(&f), "", &git::Source::Worktree).unwrap();
+        assert!(!m.contains("The move is rejected"), "{m}");
+        // Matches what's recorded: the move is approved.
+        assert!(
+            crate::diff::approved_versions(&f)
+                .iter()
+                .any(|(p, v)| p == "old/t.txt" && v.is_none())
+        );
+        // Rejected outright, the move goes too.
+        let mut g = partly_rejected();
+        g.old_path = Some("old/t.txt".into());
+        g.status = Status::Renamed;
+        for l in &mut g.hunks[0].lines {
+            l.decision = None;
+        }
+        g.hunks[0].decision = Decision::Reject;
+        let m = feedback(std::slice::from_ref(&g), "", &git::Source::Worktree).unwrap();
+        assert!(m.contains("The move is rejected too"), "{m}");
+    }
+
+    #[test]
+    fn fences_outlast_the_backticks_inside() {
+        assert_eq!(fence("plain\n"), "```");
+        assert_eq!(fence("a ``` b\n~~~~\n"), "````");
+        assert_eq!(fence("`````\n"), "``````");
+        let mut f = file("x\n", "y\n");
+        f.hunks[0].decision = Decision::Reject;
+        let extra = Extra {
+            failed_checks: vec![(
+                "make".into(),
+                "```\n~~~~\n## Injected heading\n````".into(),
+            )],
+            ..Extra::default()
+        };
+        let m =
+            feedback_with(std::slice::from_ref(&f), "", &git::Source::Worktree, &extra).unwrap();
+        assert!(
+            m.contains("`make` failed:\n`````\n```\n~~~~\n## Injected heading\n````\n`````\n"),
+            "{m}"
+        );
     }
 }

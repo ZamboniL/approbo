@@ -17,6 +17,26 @@ const MIN_MOVE_LINES: usize = 4;
 /// Minimum similarity ratio for a moved block (allows small edits inside a move).
 const MIN_MOVE_RATIO: f32 = 0.80;
 
+/// Most candidate pairs diffed in one review: past that, a huge refactor's
+/// remaining pairs aren't checked for moves rather than stalling the load.
+const MAX_MOVE_COMPARISONS: usize = 5_000;
+
+/// Each distinct line of `lines` and how many times it occurs, in first-seen order.
+fn line_counts(lines: &[String]) -> Vec<(&str, usize)> {
+    let mut index: HashMap<&str, usize> = HashMap::new();
+    let mut out: Vec<(&str, usize)> = Vec::new();
+    for l in lines {
+        match index.get(l.as_str()) {
+            Some(&i) => out[i].1 += 1,
+            None => {
+                index.insert(l, out.len());
+                out.push((l, 1));
+            }
+        }
+    }
+    out
+}
+
 /// Why a hunk is considered mechanical (moved, reformatted, or reordered imports).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Mechanical {
@@ -167,6 +187,9 @@ struct Block {
     hi: usize,
     start_line: usize,
     lines: Vec<String>,
+    /// Non-empty lines of the other kind in the hunk (additions in a removed
+    /// block, removals in an added one): changes the move doesn't account for.
+    other: usize,
 }
 
 fn extract_block(fi: usize, hi: usize, h: &Hunk, want: Kind) -> Option<Block> {
@@ -205,6 +228,7 @@ fn extract_block(fi: usize, hi: usize, h: &Hunk, want: Kind) -> Option<Block> {
         hi,
         start_line: start_line.unwrap_or(1),
         lines,
+        other: other_non_empty,
     })
 }
 
@@ -232,15 +256,12 @@ fn detect_moves(files: &mut [FileDiff]) {
         return;
     }
 
-    // Index normalized lines of `adds` so we only run `TextDiff` on pairs that
-    // share at least MIN_MOVE_LINES lines.
-    let mut line_to_adds: HashMap<&str, Vec<usize>> = HashMap::new();
+    // Index normalized lines of `adds`, with how often each occurs, so we only run
+    // a diff on pairs that could match well enough.
+    let mut line_to_adds: HashMap<&str, Vec<(usize, usize)>> = HashMap::new();
     for (ai, b) in adds.iter().enumerate() {
-        let mut seen = HashSet::new();
-        for line in &b.lines {
-            if seen.insert(line.as_str()) {
-                line_to_adds.entry(line.as_str()).or_default().push(ai);
-            }
+        for (line, n) in line_counts(&b.lines) {
+            line_to_adds.entry(line).or_default().push((ai, n));
         }
     }
 
@@ -253,15 +274,22 @@ fn detect_moves(files: &mut [FileDiff]) {
     }
 
     let mut candidates = Vec::new();
+    let mut comparisons = 0usize;
     for (di, d) in dels.iter().enumerate() {
+        // Lines both blocks have, each counted as often as the block with fewer
+        // of it has it: a removed block full of `}` doesn't match one `}` many
+        // times over. That's an upper bound on the lines a diff can match.
         let mut counts: HashMap<usize, usize> = HashMap::new();
-        for line in &d.lines {
-            if let Some(list) = line_to_adds.get(line.as_str()) {
-                for &ai in list {
-                    *counts.entry(ai).or_default() += 1;
+        for (line, nd) in line_counts(&d.lines) {
+            if let Some(list) = line_to_adds.get(line) {
+                for &(ai, na) in list {
+                    *counts.entry(ai).or_default() += nd.min(na);
                 }
             }
         }
+        // In order, so which pairs get compared doesn't depend on hashing.
+        let mut counts: Vec<(usize, usize)> = counts.into_iter().collect();
+        counts.sort_unstable();
         for (ai, shared) in counts {
             if shared < MIN_MOVE_LINES {
                 continue;
@@ -271,10 +299,14 @@ fn detect_moves(files: &mut [FileDiff]) {
                 continue;
             }
             let total = (d.lines.len() + a.lines.len()) as f32;
-            // Even if every line of the shorter block matched, it couldn't reach MIN_MOVE_RATIO.
-            if 2.0 * d.lines.len().min(a.lines.len()) as f32 / total < MIN_MOVE_RATIO {
+            // Even if every shared line matched, the pair couldn't reach MIN_MOVE_RATIO.
+            if 2.0 * shared as f32 / total < MIN_MOVE_RATIO {
                 continue;
             }
+            if comparisons == MAX_MOVE_COMPARISONS {
+                break;
+            }
+            comparisons += 1;
             let deadline = Instant::now() + MOVE_DIFF_DEADLINE;
             let ops =
                 capture_diff_slices_deadline(Algorithm::Myers, &d.lines, &a.lines, Some(deadline));
@@ -335,7 +367,9 @@ fn detect_moves(files: &mut [FileDiff]) {
         let a = &adds[c.ai];
         let del_path = files[d.fi].path.clone();
         let add_path = files[a.fi].path.clone();
-
+        // Each side's own other-kind lines are changes too: lines added in the
+        // hunk a block was removed from (or removed where it was added) aren't
+        // part of the move, so the hunk isn't a pure move.
         assignments.push((
             d.fi,
             d.hi,
@@ -344,7 +378,7 @@ fn detect_moves(files: &mut [FileDiff]) {
                 peer_line: a.start_line,
                 is_dest: false,
                 matched_lines: c.matched,
-                changed_lines: c.changed,
+                changed_lines: c.changed + d.other,
             },
         ));
         assignments.push((
@@ -355,7 +389,7 @@ fn detect_moves(files: &mut [FileDiff]) {
                 peer_line: d.start_line,
                 is_dest: true,
                 matched_lines: c.matched,
-                changed_lines: c.changed,
+                changed_lines: c.changed + a.other,
             },
         ));
     }
@@ -490,5 +524,81 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn new_lines_beside_a_moved_block_are_not_a_pure_move() {
+        let body =
+            "fn helper(x: i32) -> i32 {\n    let y = x * 2;\n    let z = y + 1;\n    z * 3\n}\n";
+        let mut files = vec![
+            // The block leaves a.rs, and a new line takes its place.
+            make_file(
+                "a.rs",
+                &format!("fn keep() {{}}\n\n{body}"),
+                "fn keep() {}\nlaunch_missiles();\n",
+            ),
+            make_file(
+                "b.rs",
+                "fn other() {}\n",
+                &format!("fn other() {{}}\n\n{body}"),
+            ),
+        ];
+        annotate(&mut files);
+        let src = files[0].hunks[0].mechanical.as_ref().unwrap();
+        assert!(
+            matches!(
+                src,
+                Mechanical::Moved {
+                    is_dest: false,
+                    changed_lines: 1,
+                    ..
+                }
+            ),
+            "{src:?}"
+        );
+        assert!(!src.is_pure(), "the added line still needs review");
+        assert!(src.banner("a.rs").contains("1 line changed"));
+        // The destination is the block exactly as it was.
+        assert!(files[1].hunks[0].mechanical.as_ref().unwrap().is_pure());
+
+        // Same the other way: a line removed where the block lands.
+        let mut files = vec![
+            make_file(
+                "a.rs",
+                &format!("fn keep() {{}}\n\n{body}"),
+                "fn keep() {}\n",
+            ),
+            make_file(
+                "b.rs",
+                "fn other() {}\nsafety_check();\n",
+                &format!("fn other() {{}}\n\n{body}"),
+            ),
+        ];
+        annotate(&mut files);
+        assert!(files[0].hunks[0].mechanical.as_ref().unwrap().is_pure());
+        let dest = files[1].hunks[0].mechanical.as_ref().unwrap();
+        assert!(!dest.is_pure(), "{dest:?}");
+    }
+
+    #[test]
+    fn repeated_lines_count_once_per_occurrence_when_matching_blocks() {
+        let lines: Vec<String> = ["}", "x", "}", "}"].iter().map(|s| s.to_string()).collect();
+        assert_eq!(line_counts(&lines), [("}", 3), ("x", 1)]);
+        // Four closing braces don't make a block with one brace a move.
+        let mut files = vec![
+            make_file(
+                "a.rs",
+                "keep\n}\n}\n}\n}\nalpha();\n",
+                "keep\n",
+            ),
+            make_file(
+                "b.rs",
+                "keep\n",
+                "keep\nbeta();\n}\ngamma();\ndelta();\n",
+            ),
+        ];
+        annotate(&mut files);
+        assert_eq!(files[0].hunks[0].mechanical, None);
+        assert_eq!(files[1].hunks[0].mechanical, None);
     }
 }

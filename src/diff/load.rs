@@ -102,12 +102,16 @@ fn load_inner(
                 // A directory: a submodule or a nested repository, out of scope; or
                 // where a file was, which makes that file deleted.
                 None if meta.is_some() && old.is_none_or(|i| !i.mode.is_blob()) => continue,
-                None => {
-                    if meta.is_some() {
+                // Gone from disk (deleted since the list of changes was read, or
+                // replaced by a directory): deleted if it had an old side, and
+                // nothing at all if it didn't.
+                None => match old {
+                    Some(i) => {
                         e.status = Status::Deleted;
+                        (None, i.mode)
                     }
-                    (None, old.map_or(Mode::Regular, |i| i.mode))
-                }
+                    None => continue,
+                },
             }
         } else {
             let new = match e.status {
@@ -147,20 +151,31 @@ fn load_inner(
     let mut stored = stored_forms(repo, &on_disk)?;
 
     let mut files = Vec::new();
-    for (e, mode, old_mode, old, new) in wanted {
+    for (mut e, mode, old_mode, old, new) in wanted {
         let old = old.map(|_| blobs.next().unwrap_or_default());
         let new = match new {
             Some(New::Blob(_)) => Some(blobs.next().unwrap_or_default()),
-            Some(New::Disk) => Some(match stored.remove(&e.path) {
-                Some(b) => b,
+            Some(New::Disk) => match stored.remove(&e.path) {
+                Some(b) => Some(b),
                 None => {
                     let p = repo.join(&e.path);
                     match git::link_target(&p) {
-                        Some(target) => target,
-                        None => std::fs::read(&p).map_err(git::Error::io(&e.path))?,
+                        Some(target) => Some(target),
+                        None => match std::fs::read(&p) {
+                            Ok(b) => Some(b),
+                            // Deleted since it was looked at: as above.
+                            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                                if old.is_none() {
+                                    continue;
+                                }
+                                e.status = Status::Deleted;
+                                None
+                            }
+                            Err(err) => return Err(git::Error::io(&e.path)(err)),
+                        },
                     }
                 }
-            }),
+            },
             None => None,
         };
         files.extend(build(Versions {
@@ -365,7 +380,7 @@ pub(crate) fn build(v: Versions) -> Option<FileDiff> {
                 format!("{from} -> {}", f.path),
             ),
             (None, Status::Untracked, true) => ("new empty file", f.path.clone()),
-            (None, _, false) => ("deleted empty file", f.path.clone()),
+            (None, Status::Deleted, false) => ("deleted empty file", f.path.clone()),
             _ => return None,
         };
         f.hunks.push(Hunk::placeholder(header, text));
@@ -564,5 +579,42 @@ mod tests {
             ]
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Files deleted between listing the changes and reading them (an agent's
+    /// temporary files during a watch refresh): a modified file is deleted, and a
+    /// new one is nothing at all rather than a "deleted empty file".
+    #[test]
+    fn files_gone_after_listing_are_deleted_or_left_out() {
+        let dir = testutil::repo("load-vanished");
+        std::fs::write(dir.join("kept.txt"), "k\n").unwrap();
+        git(&dir, &["add", "."]);
+        git(&dir, &["commit", "-qm", "base"]);
+        std::fs::write(dir.join("kept.txt"), "changed\n").unwrap();
+        std::fs::write(dir.join("tmp.txt"), "temp\n").unwrap();
+        let base = crate::base::load(&dir).unwrap();
+        let changed = base.changed(&dir).unwrap();
+        assert_eq!(changed.len(), 2);
+        std::fs::remove_file(dir.join("kept.txt")).unwrap();
+        std::fs::remove_file(dir.join("tmp.txt")).unwrap();
+        let files = load_inner(&dir, &git::Source::Worktree, Some(base), changed, None).unwrap();
+        let got: Vec<_> = files.iter().map(|f| (f.path.as_str(), f.status)).collect();
+        assert_eq!(got, [("kept.txt", Status::Deleted)]);
+        assert!(!files[0].new_exists);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn neither_side_existing_is_no_diff() {
+        let none = build(Versions {
+            path: "x".into(),
+            old_path: None,
+            status: Status::Untracked,
+            mode: Mode::Regular,
+            old_mode: None,
+            old: Vec::new(),
+            new: None,
+        });
+        assert!(none.is_none());
     }
 }

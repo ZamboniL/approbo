@@ -1085,6 +1085,17 @@ impl Review {
         Some((fi, hi, count))
     }
 
+    /// Why [`Review::split_hunk`] just refused to split the selected hunk.
+    pub fn split_refusal(&self) -> &'static str {
+        match self.sel_pair() {
+            Some((fi, hi)) if diff::can_split_hunk(&self.files[fi].hunks[hi]) => {
+                "this hunk's suggested edit changes lines between its parts, so splitting \
+                 would lose it"
+            }
+            _ => "this hunk has a single change and cannot be split",
+        }
+    }
+
     /// Keep cached indices in sync when hunk `(fi, hi)` was replaced by `1 + added` hunks.
     fn shift_after_split(&mut self, fi: usize, hi: usize, added: usize) {
         if self.full.contains_key(&fi) {
