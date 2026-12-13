@@ -74,9 +74,11 @@ impl Pointers {
         Ok(Pointers(list))
     }
 
-    /// The first of the pointers whose value is a string.
+    /// The first of the pointers whose value is a non-empty string.
     fn str<'a>(&self, v: &'a serde_json::Value) -> Option<&'a str> {
-        self.0.iter().find_map(|p| v.pointer(p)?.as_str())
+        self.0
+            .iter()
+            .find_map(|p| v.pointer(p)?.as_str().filter(|s| !s.trim().is_empty()))
     }
 }
 
@@ -545,11 +547,7 @@ impl Agent {
             transcript: i.transcript.str(v).map(String::from),
             prompt: i.prompt.str(v).unwrap_or("").to_owned(),
             tool,
-            last_message: i
-                .last_message
-                .str(v)
-                .filter(|m| !m.trim().is_empty())
-                .map(String::from),
+            last_message: i.last_message.str(v).map(String::from),
         })
     }
 
@@ -697,7 +695,7 @@ fn split_plain(command: &str) -> Option<Vec<String>> {
     let mut words = Vec::new();
     let mut word = String::new();
     let mut in_word = false;
-    let mut chars = command.trim().chars();
+    let mut chars = command.trim().chars().peekable();
     while let Some(c) = chars.next() {
         match c {
             ' ' | '\t' => {
@@ -724,6 +722,9 @@ fn split_plain(command: &str) -> Option<Vec<String>> {
                         '\\' => match chars.next()? {
                             c @ ('"' | '\\' | '$' | '`') => word.push(c),
                             '\n' => {}
+                            '\r' if chars.peek() == Some(&'\n') => {
+                                chars.next();
+                            }
                             c => {
                                 word.push('\\');
                                 word.push(c);
@@ -733,10 +734,16 @@ fn split_plain(command: &str) -> Option<Vec<String>> {
                     }
                 }
             }
-            '\\' => {
-                in_word = true;
-                word.push(chars.next()?);
-            }
+            '\\' => match chars.next()? {
+                '\n' => {}
+                '\r' if chars.peek() == Some(&'\n') => {
+                    chars.next();
+                }
+                c => {
+                    in_word = true;
+                    word.push(c);
+                }
+            },
             ';' | '&' | '|' | '<' | '>' | '$' | '`' | '(' | ')' | '*' | '?' | '[' | '\n' | '#'
             | '{' | '}' => return None,
             '~' if !in_word => return None,
@@ -835,29 +842,50 @@ pub fn for_session(name: Option<&str>) -> &'static Agent {
     name.and_then(get).unwrap_or_else(default)
 }
 
+fn non_empty_env(env: &impl Fn(&str) -> Option<String>, name: &str) -> Option<String> {
+    env(name)
+        .map(|v| v.trim().to_owned())
+        .filter(|v| !v.is_empty())
+}
+
+fn session_from(agents: &[Agent], env: impl Fn(&str) -> Option<String>) -> String {
+    if let Some(id) = non_empty_env(&env, "VERDICT_SESSION") {
+        return id;
+    }
+    agents
+        .iter()
+        .filter_map(|a| a.author.as_ref())
+        .filter(|a| non_empty_env(&env, &a.env).is_some())
+        .find_map(|a| non_empty_env(&env, a.session.as_deref()?))
+        .unwrap_or_default()
+}
+
+fn author_from<'a>(agents: &'a [Agent], env: impl Fn(&str) -> Option<String>) -> Option<&'a str> {
+    let authors: Vec<&Author> = agents
+        .iter()
+        .filter_map(|a| a.author.as_ref())
+        .filter(|a| non_empty_env(&env, &a.env).is_some())
+        .collect();
+    authors
+        .iter()
+        .find(|a| {
+            a.session
+                .as_deref()
+                .is_some_and(|s| non_empty_env(&env, s).is_some())
+        })
+        .or_else(|| authors.first())
+        .map(|a| a.name.as_str())
+}
+
 /// The agent session a command runs in: `VERDICT_SESSION`, or the session
 /// variable of the agent whose `author` variable is set. Empty outside any.
 pub fn session_here() -> String {
-    let var = |name: &str| std::env::var(name).ok().filter(|v| !v.trim().is_empty());
-    if let Some(id) = var("VERDICT_SESSION") {
-        return id.trim().to_owned();
-    }
-    all()
-        .iter()
-        .filter_map(|a| a.author.as_ref())
-        .filter(|a| std::env::var_os(&a.env).is_some())
-        .find_map(|a| var(a.session.as_deref()?))
-        .map(|id| id.trim().to_owned())
-        .unwrap_or_default()
+    session_from(all(), |k| std::env::var(k).ok())
 }
 
 /// The author of notes written from inside an agent, by its environment.
 pub fn author_here() -> Option<&'static str> {
-    all()
-        .iter()
-        .filter_map(|a| a.author.as_ref())
-        .find(|a| std::env::var_os(&a.env).is_some())
-        .map(|a| a.name.as_str())
+    author_from(all(), |k| std::env::var(k).ok())
 }
 
 #[cfg(test)]
@@ -956,6 +984,89 @@ mod tests {
         }
         // A `~` inside a word isn't expanded.
         assert_eq!(split_plain("a b~c").unwrap(), ["a", "b~c"]);
+        // Unquoted and double-quoted backslash-newline continuations are elided.
+        assert_eq!(
+            split_plain("verdict note src/a.rs:1 \\\n \"reason\"").unwrap(),
+            ["verdict", "note", "src/a.rs:1", "reason"]
+        );
+        assert_eq!(
+            split_plain("verdict \\\r\n note no\\\nte \"hi\\\r\nthere\"").unwrap(),
+            ["verdict", "note", "note", "hithere"]
+        );
+        // Trailing unquoted backslash with nothing after it is rejected.
+        assert_eq!(split_plain("verdict note \\"), None);
+    }
+
+    #[test]
+    fn author_and_session_ignore_empty_and_match_inherited_env() {
+        let agents = builtin();
+        let lookup = |pairs: &[(&str, &str)]| {
+            let map: HashMap<String, String> = pairs
+                .iter()
+                .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+                .collect();
+            move |k: &str| map.get(k).cloned()
+        };
+
+        // Empty or whitespace-only env vars are treated as unset.
+        assert_eq!(
+            author_from(agents, lookup(&[("CLAUDECODE", ""), ("CODEX_THREAD_ID", " ")])),
+            None
+        );
+        assert_eq!(
+            session_from(agents, lookup(&[("CLAUDECODE", ""), ("CLAUDE_CODE_SESSION_ID", "s1")])),
+            ""
+        );
+
+        // Inherited outer author env without session does not shadow an inner agent with a session.
+        let nested = lookup(&[("CLAUDECODE", "1"), ("CODEX_THREAD_ID", "t-123")]);
+        assert_eq!(session_from(agents, &nested), "t-123");
+        assert_eq!(author_from(agents, &nested), Some("Codex"));
+
+        // Without any session var, falls back to the first active author.
+        assert_eq!(author_from(agents, lookup(&[("CLAUDECODE", "1")])), Some("Claude"));
+    }
+
+    #[test]
+    fn empty_json_strings_fall_back_to_next_pointer_or_default() {
+        let ag = get("antigravity").unwrap();
+        let h = ag
+            .read(&json!({
+                "hookEventName": "PreToolUse",
+                "conversationId": "c1",
+                "cwd": "",
+                "workspacePaths": ["/ws"],
+                "transcriptPath": "  ",
+                "toolCall": {
+                    "name": "edit_file",
+                    "args": { "Path": "", "TargetFile": "/ws/a.rs" }
+                }
+            }))
+            .unwrap();
+        assert_eq!(h.cwd, PathBuf::from("/ws"));
+        assert_eq!(h.transcript, None);
+        assert_eq!(h.tool, Tool::Edit(Some("/ws/a.rs".into())));
+
+        // Empty session string is ignored just like a missing session.
+        assert_eq!(
+            ag.read(&json!({ "hookEventName": "Stop", "conversationId": "" })),
+            None
+        );
+        assert_eq!(
+            ag.read(&json!({ "hookEventName": "Stop", "conversationId": "   " })),
+            None
+        );
+
+        // When all cwd pointers are empty, cwd falls back to current_dir instead of "".
+        let h = ag
+            .read(&json!({
+                "hookEventName": "Stop",
+                "conversationId": "c1",
+                "cwd": "",
+                "workspacePaths": [""]
+            }))
+            .unwrap();
+        assert_ne!(h.cwd, PathBuf::from(""));
     }
 
     #[test]
