@@ -7,10 +7,6 @@ use crate::diff::{self, FileDiff};
 use crate::git;
 use std::path::{Path, PathBuf};
 
-/// Git's well-known empty tree OID, used as the `old` side when inspecting a
-/// root commit that has no parent.
-const EMPTY_TREE_OID: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
-
 /// One commit row shown in the Git sidebar tab.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CommitEntry {
@@ -79,7 +75,14 @@ pub fn load_snapshot(repo_root: &Path, active_file_rel: Option<&str>) -> RepoSna
             let range = format!("{base}..HEAD");
             git_log(
                 repo_root,
-                &["log", &format!("--format={LOG_FORMAT}"), "-n", "50", &range],
+                &[
+                    "log",
+                    &format!("--format={LOG_FORMAT}"),
+                    "-n",
+                    "50",
+                    &range,
+                    "--",
+                ],
             )
         }
         None => Vec::new(),
@@ -87,7 +90,7 @@ pub fn load_snapshot(repo_root: &Path, active_file_rel: Option<&str>) -> RepoSna
 
     let recent_commits = git_log(
         repo_root,
-        &["log", &format!("--format={LOG_FORMAT}"), "-n", "50"],
+        &["log", &format!("--format={LOG_FORMAT}"), "-n", "50", "--"],
     );
 
     let file_commits = match active_file_rel.filter(|s| !s.is_empty()) {
@@ -131,14 +134,25 @@ pub fn load_commit_diff(
     hash: &str,
     short_hash: &str,
 ) -> Result<(git::Source, Vec<FileDiff>), String> {
-    let parent_spec = format!("{hash}^");
-    let old = git_trimmed(
-        repo_root,
-        &["rev-parse", "--verify", "--quiet", &parent_spec],
-    )
-    .unwrap_or_else(|| EMPTY_TREE_OID.to_owned());
-    let new = git_trimmed(repo_root, &["rev-parse", "--verify", "--quiet", hash])
-        .unwrap_or_else(|| hash.to_owned());
+    if hash.is_empty() || hash.starts_with('-') {
+        return Err(format!("{hash}: not a commit"));
+    }
+    let commit_spec = format!("{hash}^{{commit}}");
+    let new_out = git::run(repo_root, &["rev-parse", "--verify", "--quiet", &commit_spec])
+        .map_err(|e| format!("{hash}: not a commit ({e})"))?;
+    let new = String::from_utf8_lossy(&new_out).trim().to_owned();
+    if new.is_empty() {
+        return Err(format!("{hash}: not a commit"));
+    }
+
+    let parents_out = git::run(repo_root, &["rev-list", "--parents", "-n", "1", &new])
+        .map_err(|e| e.to_string())?;
+    let parents_line = String::from_utf8_lossy(&parents_out);
+    let old = match parents_line.split_whitespace().nth(1) {
+        Some(parent) => parent.to_owned(),
+        None => git::empty_tree(repo_root).map_err(|e| e.to_string())?,
+    };
+
     let source = git::Source::Range {
         old,
         new,
@@ -356,5 +370,76 @@ detached
         assert_eq!(wts[1].branch, None);
         assert_eq!(wts[1].head_short, "fedcba0");
         assert!(!wts[1].is_current);
+    }
+
+    #[test]
+    fn load_commit_diff_handles_sha256_root_commit() {
+        let dir = crate::testutil::temp_dir("git-history-sha256");
+        let init = std::process::Command::new("git")
+            .args(["init", "-q", "--object-format=sha256"])
+            .arg(&dir)
+            .output()
+            .unwrap();
+        assert!(init.status.success(), "{:?}", init);
+        crate::testutil::git(&dir, &["config", "user.email", "t@t"]);
+        crate::testutil::git(&dir, &["config", "user.name", "t"]);
+        std::fs::write(dir.join("hello.txt"), "hello sha256\n").unwrap();
+        crate::testutil::git(&dir, &["add", "hello.txt"]);
+        crate::testutil::git(&dir, &["commit", "-qm", "root"]);
+        let hash = git_trimmed(&dir, &["rev-parse", "HEAD"]).unwrap();
+        assert_eq!(hash.len(), 64);
+
+        let (source, files) = load_commit_diff(&dir, &hash, &hash[..7]).unwrap();
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0].path, "hello.txt");
+        match source {
+            git::Source::Range { old, new, .. } => {
+                assert_eq!(old.len(), 64);
+                assert_eq!(new, hash);
+            }
+            other => panic!("expected Range, got {other:?}"),
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn load_commit_diff_rejects_invalid_and_flag_like_hashes() {
+        let dir = crate::testutil::repo("git-history-invalid");
+        std::fs::write(dir.join("a.txt"), "one\n").unwrap();
+        crate::testutil::git(&dir, &["add", "a.txt"]);
+        crate::testutil::git(&dir, &["commit", "-qm", "c1"]);
+
+        let missing = "0".repeat(40);
+        let err = load_commit_diff(&dir, &missing, "0000000").err().unwrap();
+        assert!(err.contains("not a commit"), "{err}");
+
+        let err = load_commit_diff(&dir, "--stat", "--stat").err().unwrap();
+        assert!(err.contains("not a commit"), "{err}");
+
+        let err = load_commit_diff(&dir, "", "").err().unwrap();
+        assert!(err.contains("not a commit"), "{err}");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn load_snapshot_disambiguates_branch_range_from_worktree_path() {
+        let dir = crate::testutil::repo("git-history-range-path");
+        crate::testutil::git(&dir, &["checkout", "-qb", "main"]);
+        std::fs::write(dir.join("a.txt"), "one\n").unwrap();
+        crate::testutil::git(&dir, &["add", "a.txt"]);
+        crate::testutil::git(&dir, &["commit", "-qm", "base"]);
+
+        crate::testutil::git(&dir, &["checkout", "-qb", "feat"]);
+        std::fs::write(dir.join("main..HEAD"), "colliding filename\n").unwrap();
+        crate::testutil::git(&dir, &["add", "main..HEAD"]);
+        crate::testutil::git(&dir, &["commit", "-qm", "feature commit"]);
+
+        let snap = load_snapshot(&dir, None);
+        assert_eq!(snap.base_ref.as_deref(), Some("main"));
+        assert_eq!(snap.branch_commits.len(), 1);
+        assert_eq!(snap.branch_commits[0].subject, "feature commit");
+        assert_eq!(snap.recent_commits.len(), 2);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

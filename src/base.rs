@@ -27,6 +27,9 @@ use std::path::{Path, PathBuf};
 pub struct Approval {
     /// HEAD's blob for the file when it was approved, empty if it had none.
     pub base: String,
+    /// HEAD's mode for the file when it was approved, empty if it had none.
+    #[serde(default)]
+    pub base_mode: String,
     /// The approved content's blob, or `-` for an approved deletion.
     pub oid: String,
     /// The approved content's mode, as git writes it.
@@ -44,6 +47,16 @@ impl Approval {
         match item {
             None => self.deleted(),
             Some(i) => i.oid == self.oid && Mode::parse(&self.mode).is_none_or(|m| m == i.mode),
+        }
+    }
+
+    /// HEAD's entry `item` still matches what HEAD held when this was approved.
+    fn matches_base(&self, item: Option<&Item>) -> bool {
+        match item {
+            None => self.base.is_empty(),
+            Some(i) => {
+                i.oid == self.base && Mode::parse(&self.base_mode).is_none_or(|m| m == i.mode)
+            }
         }
     }
 }
@@ -76,10 +89,16 @@ fn write<T: Serialize>(repo: &Path, name: &str, value: &T) -> git::Result<()> {
 }
 
 /// The commit HEAD is on; empty before the first commit.
-fn head(repo: &Path) -> String {
-    git::run(repo, &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"])
-        .map(|o| String::from_utf8_lossy(&o).trim().to_owned())
-        .unwrap_or_default()
+fn head(repo: &Path) -> git::Result<String> {
+    match git::run(repo, &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]) {
+        Ok(o) => Ok(String::from_utf8_lossy(&o).trim().to_owned()),
+        Err(git::Error::Git { ref stderr, .. })
+            if stderr.is_empty() && git::run(repo, &["symbolic-ref", "-q", "HEAD"]).is_ok() =>
+        {
+            Ok(String::new())
+        }
+        Err(e) => Err(e),
+    }
 }
 
 /// The entries `commit` holds for `paths` (none before the first commit).
@@ -90,13 +109,9 @@ fn items_at(repo: &Path, commit: &str, paths: &[&str]) -> git::Result<HashMap<St
     git::items(repo, Rev::Tree(commit), paths)
 }
 
-fn oid_at<'a>(at: &'a HashMap<String, Item>, path: &str) -> &'a str {
-    at.get(path).map_or("", |i| i.oid.as_str())
-}
-
 /// HEAD, with the approvals that still hold against it.
 pub fn load(repo: &Path) -> git::Result<Base> {
-    let head = head(repo);
+    let head = head(repo)?;
     if let Ok(dir) = file(repo, "") {
         migrate(repo, &head);
         // Versions up to 0.6 kept a base commit of their own here.
@@ -133,7 +148,7 @@ fn holding(
     let stored = git::present(repo, &oids)?;
     Ok(all
         .into_iter()
-        .filter(|(p, a)| oid_at(&at, p) == a.base && (a.deleted() || stored.contains(&a.oid)))
+        .filter(|(p, a)| a.matches_base(at.get(p)) && (a.deleted() || stored.contains(&a.oid)))
         .collect())
 }
 
@@ -153,14 +168,21 @@ pub fn record(repo: &Path, versions: Vec<(String, Option<(Mode, String)>)>) -> g
     let at = items_at(repo, &b.commit, &paths)?;
     let mut approved = b.approved;
     for (path, version) in versions {
-        let base = oid_at(&at, &path).to_owned();
+        let base_item = at.get(&path);
+        let base = base_item.map_or("", |i| i.oid.as_str()).to_owned();
+        let base_mode = base_item.map_or("", |i| i.mode.as_str()).to_owned();
         let (oid, mode) = match version {
             Some((mode, oid)) => (oid, mode.as_str().to_owned()),
             None => ("-".to_owned(), String::new()),
         };
-        let a = Approval { base, oid, mode };
+        let a = Approval {
+            base,
+            base_mode,
+            oid,
+            mode,
+        };
         // Approving HEAD's own content leaves nothing to remember.
-        if a.is(at.get(&path)) {
+        if a.is(base_item) {
             approved.remove(&path);
         } else {
             approved.insert(path, a);
@@ -195,7 +217,7 @@ fn migrate(repo: &Path, head: &str) {
             };
             let meta = String::from_utf8_lossy(meta);
             let f: Vec<&str> = meta.trim_start_matches(':').split(' ').collect();
-            let [_, new_mode, old_oid, new_oid, _] = f.as_slice() else {
+            let [old_mode, new_mode, old_oid, new_oid, _] = f.as_slice() else {
                 continue;
             };
             let zero = |o: &str| o.bytes().all(|b| b == b'0');
@@ -206,6 +228,11 @@ fn migrate(repo: &Path, head: &str) {
                         String::new()
                     } else {
                         (*old_oid).to_owned()
+                    },
+                    base_mode: if zero(old_oid) {
+                        String::new()
+                    } else {
+                        (*old_mode).to_owned()
                     },
                     oid: if zero(new_oid) {
                         "-".into()
@@ -233,8 +260,7 @@ impl Base {
         if !self.commit.is_empty() {
             return Ok(self.commit.clone());
         }
-        let o = git::run_stdin(repo, &["hash-object", "-t", "tree", "--stdin"], b"")?;
-        Ok(String::from_utf8_lossy(&o).trim().to_owned())
+        git::empty_tree(repo)
     }
 
     /// Files whose working-tree content differs from the base (new files
@@ -430,7 +456,7 @@ pub(crate) mod tests {
         // Committing takes a change out of the review.
         commit(&dir, "c2");
         assert!(changed(&dir).is_empty());
-        assert_eq!(load(&dir).unwrap().commit, head(&dir));
+        assert_eq!(load(&dir).unwrap().commit, head(&dir).unwrap());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -439,7 +465,7 @@ pub(crate) mod tests {
         let dir = testutil::repo("base-leftover");
         std::fs::write(dir.join("a.txt"), "one\n").unwrap();
         commit(&dir, "c1");
-        let first = head(&dir);
+        let first = head(&dir).unwrap();
         std::fs::write(dir.join("a.txt"), "two\n").unwrap();
         commit(&dir, "c2");
         let old = store::dir(&dir).unwrap().join("base.json");
@@ -504,9 +530,10 @@ pub(crate) mod tests {
         approved.insert(
             "a.txt".to_owned(),
             Approval {
-                base: items_at(&dir, &head(&dir), &["a.txt"]).unwrap()["a.txt"]
+                base: items_at(&dir, &head(&dir).unwrap(), &["a.txt"]).unwrap()["a.txt"]
                     .oid
                     .clone(),
+                base_mode: "100644".into(),
                 oid: "1".repeat(40),
                 mode: "100644".into(),
             },
@@ -582,6 +609,68 @@ pub(crate) mod tests {
         assert_eq!(reset(&dir).unwrap(), 1);
         assert!(approved_paths(&dir).is_empty());
         assert_eq!(changed(&dir), ["a.txt", "b.txt"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn head_resolution_error_does_not_wipe_approvals() {
+        let dir = testutil::repo("base-head-error");
+        std::fs::write(dir.join("a.txt"), "one\n").unwrap();
+        commit(&dir, "c1");
+        std::fs::write(dir.join("a.txt"), "two\n").unwrap();
+        approve(&dir, "a.txt");
+        assert_eq!(approved_paths(&dir), ["a.txt".to_owned()].into());
+
+        // Break HEAD (detached missing commit) so `head()` fails without being an unborn repo.
+        let head_path = dir.join(".git/HEAD");
+        let saved_head = std::fs::read(&head_path).unwrap();
+        std::fs::write(&head_path, format!("{}\n", "1".repeat(40))).unwrap();
+        assert!(load(&dir).is_err());
+
+        // Restore HEAD and verify approved.json was not wiped.
+        std::fs::write(&head_path, saved_head).unwrap();
+        assert_eq!(approved_paths(&dir), ["a.txt".to_owned()].into());
+        assert!(changed(&dir).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn mode_only_commit_in_head_invalidates_approval() {
+        let dir = testutil::repo("base-mode-commit");
+        std::fs::write(dir.join("a.txt"), "one\n").unwrap();
+        commit(&dir, "c1");
+        std::fs::write(dir.join("a.txt"), "two\n").unwrap();
+        approve(&dir, "a.txt");
+        assert_eq!(approved_paths(&dir), ["a.txt".to_owned()].into());
+
+        // Change only the mode in HEAD (same blob OID as c1).
+        git(&dir, &["update-index", "--chmod=+x", "a.txt"]);
+        git(&dir, &["commit", "-qm", "chmod"]);
+
+        // The stale approval must be dropped rather than surviving the mode-only commit.
+        assert!(approved_paths(&dir).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn legacy_approval_without_base_mode_still_holds() {
+        let dir = testutil::repo("base-legacy-approval");
+        std::fs::write(dir.join("a.txt"), "one\n").unwrap();
+        commit(&dir, "c1");
+        std::fs::write(dir.join("a.txt"), "two\n").unwrap();
+        let base_oid = items_at(&dir, &head(&dir).unwrap(), &["a.txt"]).unwrap()["a.txt"]
+            .oid
+            .clone();
+        let approved_oid = git::hash_object(&dir, b"two\n").unwrap();
+        let path = file(&dir, "approved.json").unwrap();
+        store::write_atomic(
+            &path,
+            format!(
+                r#"{{"a.txt":{{"base":"{base_oid}","oid":"{approved_oid}","mode":"100644"}}}}"#
+            ),
+        )
+        .unwrap();
+        assert_eq!(approved_paths(&dir), ["a.txt".to_owned()].into());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

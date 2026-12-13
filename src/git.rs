@@ -663,6 +663,12 @@ pub fn hash_object(repo: &Path, content: &[u8]) -> Result<String> {
     Ok(String::from_utf8_lossy(&oid).trim().to_owned())
 }
 
+/// The empty tree's object id for `repo` (SHA-1 or SHA-256).
+pub fn empty_tree(repo: &Path) -> Result<String> {
+    let oid = run_stdin(repo, &["hash-object", "-t", "tree", "--stdin"], b"")?;
+    Ok(String::from_utf8_lossy(&oid).trim().to_owned())
+}
+
 /// Write each of `contents` to the object database; return their object ids, in
 /// order. Like [`hash_object`], but with one git process for all of them: the
 /// contents go to temporary files in the git directory, and `git hash-object

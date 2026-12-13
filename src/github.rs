@@ -111,9 +111,8 @@ pub fn review(files: &[FileDiff], general: &str, target: &Target) -> Option<Valu
                 )),
                 _ => None,
             };
-            if line_reject {
-                if let (Some(t), Some((a, b))) = (
-                    text,
+            if let Some(t) = text {
+                let posted = if line_reject {
                     h.lines
                         .iter()
                         .position(|l| l.decision == Some(Decision::Reject))
@@ -121,12 +120,21 @@ pub fn review(files: &[FileDiff], general: &str, target: &Target) -> Option<Valu
                             h.lines
                                 .iter()
                                 .rposition(|l| l.decision == Some(Decision::Reject)),
-                        ),
-                ) {
-                    comments.extend(comment(&f.path, h, a, b, t));
+                        )
+                        .and_then(|(a, b)| comment(&f.path, h, a, b, t.clone()))
+                } else {
+                    changed_span(h).and_then(|(a, b)| comment(&f.path, h, a, b, t.clone()))
+                };
+                match posted {
+                    Some(c) => comments.push(c),
+                    None => {
+                        if h.header.is_empty() {
+                            body.push_str(&format!("**`{}`**: {t}\n\n", f.path));
+                        } else {
+                            body.push_str(&format!("**`{}`** ({}): {t}\n\n", f.path, h.header));
+                        }
+                    }
                 }
-            } else if let (Some(t), Some((a, b))) = (text, changed_span(h)) {
-                comments.extend(comment(&f.path, h, a, b, t));
             }
             for s in &h.suggestions {
                 let sug = crate::diff::format_suggested_diff(h, s);
@@ -160,12 +168,12 @@ pub fn review(files: &[FileDiff], general: &str, target: &Target) -> Option<Valu
     }
     let event = if rejected > 0 {
         "REQUEST_CHANGES"
-    } else if approved == total && comments.is_empty() && body.is_empty() {
+    } else if total > 0 && approved == total {
         "APPROVE"
     } else {
         "COMMENT"
     };
-    if approved == 0 && comments.is_empty() && body.is_empty() {
+    if rejected == 0 && approved == 0 && comments.is_empty() && body.is_empty() {
         return None;
     }
     body.push_str(&format!(
@@ -219,28 +227,39 @@ pub fn post(target: &Target, review: &Value) -> Result<String, String> {
 }
 
 fn send(target: &Target, review: &Value) -> Result<String, String> {
-    use std::io::Write;
-    use std::process::{Command, Stdio};
     let path = reviews_path(target);
-    let mut child = Command::new("gh")
-        .args(["api", "--method", "POST", &path, "--input", "-"])
+    let mut cmd = std::process::Command::new("gh");
+    cmd.args(["api", "--method", "POST", &path, "--input", "-"]);
+    run_gh(cmd, &path, review.to_string().as_bytes())
+}
+
+fn run_gh(mut cmd: std::process::Command, path: &str, input: &[u8]) -> Result<String, String> {
+    use std::io::Write;
+    use std::process::Stdio;
+    let mut child = cmd
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| format!("posting needs the GitHub CLI (gh): {e}"))?;
-    if let Some(mut stdin) = child.stdin.take() {
-        stdin
-            .write_all(review.to_string().as_bytes())
-            .map_err(|e| e.to_string())?;
-    }
-    let out = child.wait_with_output().map_err(|e| e.to_string())?;
+    let mut stdin = child.stdin.take().expect("stdin is piped");
+    let (wrote, out) = std::thread::scope(|s| {
+        let writer = s.spawn(move || stdin.write_all(input));
+        let out = child.wait_with_output();
+        (writer.join(), out)
+    });
+    let out = out.map_err(|e| e.to_string())?;
     if !out.status.success() {
         return Err(format!(
             "gh api {path} failed: {} {}",
             String::from_utf8_lossy(&out.stderr).trim(),
             String::from_utf8_lossy(&out.stdout).trim()
         ));
+    }
+    match wrote {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) => return Err(format!("gh api {path}: {e}")),
+        Err(_) => return Err("writing to gh panicked".into()),
     }
     let v: Value = serde_json::from_slice(&out.stdout).unwrap_or_default();
     Ok(v["html_url"].as_str().unwrap_or("").to_owned())
@@ -399,6 +418,118 @@ mod tests {
         assert!(
             cs.iter()
                 .any(|c| c["body"].as_str().unwrap().contains("Rejected lines."))
+        );
+    }
+
+    #[test]
+    fn all_approved_with_general_note_file_note_or_line_comment_still_approves() {
+        let mut f = file("a.txt", OLD, NEW);
+        for h in &mut f.hunks {
+            h.decision = Decision::Approve;
+        }
+        // General note only.
+        let r = review(std::slice::from_ref(&f), "LGTM!", &target()).unwrap();
+        assert_eq!(r["event"], "APPROVE");
+        assert!(r["body"].as_str().unwrap().starts_with("LGTM!"));
+
+        // File note + line comment.
+        f.file_mode = Some(Decision::Approve);
+        f.note = "nice cleanup".into();
+        f.hunks[0].comments.push(LineComment {
+            first: 1,
+            last: 1,
+            text: "good catch".into(),
+        });
+        let r = review(&[f], "", &target()).unwrap();
+        assert_eq!(r["event"], "APPROVE");
+        assert!(r["body"].as_str().unwrap().contains("nice cleanup"));
+        assert_eq!(r["comments"].as_array().unwrap().len(), 1);
+
+        // Zero hunks with a general note must NOT become APPROVE.
+        let r = review(&[], "just a note", &target()).unwrap();
+        assert_eq!(r["event"], "COMMENT");
+    }
+
+    #[test]
+    fn placeholder_hunk_feedback_is_written_to_review_body() {
+        let placeholder_file = |path: &str, header: &str, decision: Decision, note: &str| {
+            let mut h = Hunk::placeholder(header, "summary".into());
+            h.decision = decision;
+            h.note = note.into();
+            FileDiff {
+                path: path.into(),
+                old_path: None,
+                status: Status::Modified,
+                mode: Mode::Regular,
+                binary: true,
+                new_exists: true,
+                old_bytes: Vec::new(),
+                new_bytes: Vec::new(),
+                hunks: vec![h],
+                hl: None,
+                file_mode: None,
+                old_mode: None,
+                note: String::new(),
+                split_ops: Vec::new(),
+                old: Vec::new(),
+                new: Vec::new(),
+            }
+        };
+
+        // Comment-only on a placeholder hunk must still produce a review.
+        let f_comment = placeholder_file("logo.png", "binary file", Decision::Comment, "looks crisp");
+        let r = review(&[f_comment], "", &target()).unwrap();
+        assert_eq!(r["event"], "COMMENT");
+        let body = r["body"].as_str().unwrap();
+        assert!(body.contains("logo.png"), "{body}");
+        assert!(body.contains("binary file"), "{body}");
+        assert!(body.contains("looks crisp"), "{body}");
+
+        // Ask-only on a placeholder hunk must still produce a review.
+        let f_ask = placeholder_file("run.sh", "mode changed", Decision::Ask, "why +x?");
+        let r = review(&[f_ask], "", &target()).unwrap();
+        assert_eq!(r["event"], "COMMENT");
+        let body = r["body"].as_str().unwrap();
+        assert!(body.contains("run.sh"), "{body}");
+        assert!(body.contains("mode changed"), "{body}");
+        assert!(body.contains("why +x?"), "{body}");
+
+        // Reject on a placeholder hunk must request changes and include note in body.
+        let f_reject = placeholder_file("empty.txt", "new empty file", Decision::Reject, "drop this");
+        let r = review(&[f_reject], "", &target()).unwrap();
+        assert_eq!(r["event"], "REQUEST_CHANGES");
+        let body = r["body"].as_str().unwrap();
+        assert!(body.contains("empty.txt"), "{body}");
+        assert!(body.contains("new empty file"), "{body}");
+        assert!(body.contains("drop this"), "{body}");
+    }
+
+    #[test]
+    fn run_gh_returns_child_stderr_when_child_exits_early_before_draining_stdin() {
+        // Large payload (> OS pipe buffer) so a synchronous write_all would hit BrokenPipe.
+        let big_payload = vec![b'x'; 256 * 1024];
+        #[cfg(unix)]
+        let cmd = {
+            let mut c = std::process::Command::new("sh");
+            c.args([
+                "-c",
+                "echo 'Can not request changes on your own pull request' >&2; exit 1",
+            ]);
+            c
+        };
+        #[cfg(windows)]
+        let cmd = {
+            let mut c = std::process::Command::new("cmd");
+            c.args([
+                "/C",
+                "echo Can not request changes on your own pull request 1>&2 & exit /B 1",
+            ]);
+            c
+        };
+        let err = run_gh(cmd, "repos/o/r/pulls/3/reviews", &big_payload).unwrap_err();
+        assert!(
+            err.contains("Can not request changes on your own pull request"),
+            "expected stderr from child, got: {err}"
         );
     }
 }
