@@ -42,7 +42,8 @@ use clap_complete::engine::{ArgValueCompleter, CompletionCandidate};
 use commands::manual::{self, SessionArg};
 use commands::sources::Input;
 use commands::{hook, info, notes as notes_cmd};
-use std::path::{Path, PathBuf};
+use std::io::IsTerminal;
+use std::path::{Component, Path, PathBuf};
 use std::process::ExitCode;
 
 const AFTER_HELP: &str = "\
@@ -183,13 +184,16 @@ enum Target {
     Path(PathBuf),
 }
 
-/// An argument with `..` in it is a range (`A..B`, `A..`, `A...B`), unless it's a
-/// path that exists, such as `../other-repo`.
+/// An argument with `..` in it is a range (`A..B`, `A..`, `A...B`), unless it
+/// contains a `..` parent-directory component (such as `../other-repo`) or is a
+/// path that exists on disk.
 fn parse_target(s: &str) -> Result<Target, std::convert::Infallible> {
-    Ok(if s.contains("..") && !Path::new(s).exists() {
+    let path = Path::new(s);
+    let has_parent_dir = path.components().any(|c| c == Component::ParentDir);
+    Ok(if s.contains("..") && !has_parent_dir && !path.exists() {
         Target::Range(s.to_owned())
     } else {
-        Target::Path(PathBuf::from(s))
+        Target::Path(path.to_path_buf())
     })
 }
 
@@ -403,7 +407,48 @@ impl Cli {
                 format!("{flag} cannot be used with a subcommand"),
             ));
         }
+        let stdin_conflict = match self.command.as_ref() {
+            Some(Command::Pager { review }) => review.agent_context.as_deref() == Some("-"),
+            Some(Command::Patch { file, review, .. }) => {
+                (file.is_none() || file.as_deref() == Some("-"))
+                    && review.agent_context.as_deref() == Some("-")
+            }
+            _ => false,
+        };
+        if stdin_conflict {
+            return Err(Cli::command().error(
+                clap::error::ErrorKind::ArgumentConflict,
+                "--agent-context - cannot be used when reading the diff from stdin",
+            ));
+        }
         Ok(())
+    }
+
+    /// Whether this invocation will open an interactive review and does not
+    /// consume stdin for its input, so `offer_in_terminal()` may prompt on stdin.
+    fn should_offer_setup_update(&self, stdout_is_terminal: bool) -> bool {
+        let context_uses_stdin = |ctx: Option<&str>| ctx == Some("-");
+        match self.command.as_ref() {
+            None => !context_uses_stdin(self.agent_context.as_deref()),
+            Some(Command::Session { id, list, review }) => {
+                !list
+                    && (id.is_some() || stdout_is_terminal)
+                    && !context_uses_stdin(review.agent_context.as_deref())
+            }
+            Some(Command::Inbox { list }) => !list,
+            Some(Command::Patch { file, review, .. }) => {
+                file.as_deref().is_some_and(|f| f != "-")
+                    && !context_uses_stdin(review.agent_context.as_deref())
+            }
+            Some(
+                Command::Show { review, .. }
+                | Command::Stash { review, .. }
+                | Command::Pr { review, .. }
+                | Command::Difftool { review, .. }
+                | Command::Jj { review, .. },
+            ) => !context_uses_stdin(review.agent_context.as_deref()),
+            _ => false,
+        }
     }
 
     /// The range and the repository path given as `verdict [RANGE] [PATH]`, in
@@ -490,6 +535,9 @@ fn main() -> ExitCode {
 fn dispatch(cli: Cli) -> ExitCode {
     // `main` has validated them already.
     let cli_targets = cli.range_and_path().unwrap_or_default();
+    // An update replaces the binary without running `setup` again: before a
+    // review, offer to bring an older setup up to date.
+    let opens_review = cli.should_offer_setup_update(std::io::stdout().is_terminal());
     let Cli {
         ui,
         watch,
@@ -516,21 +564,6 @@ fn dispatch(cli: Cli) -> ExitCode {
     if should_notify_update {
         update::maybe_print_cli_notice();
     }
-    // An update replaces the binary without running `setup` again: before a
-    // review, offer to bring an older setup up to date.
-    let opens_review = matches!(
-        command,
-        None | Some(
-            Command::Session { .. }
-                | Command::Inbox { .. }
-                | Command::Show { .. }
-                | Command::Stash { .. }
-                | Command::Pr { .. }
-                | Command::Patch { .. }
-                | Command::Difftool { .. }
-                | Command::Jj { .. }
-        )
-    );
     if opens_review {
         commands::setup::offer_in_terminal();
     }
@@ -659,7 +692,6 @@ fn run_manual(opts: manual::Opts) -> ExitCode {
 /// without patches, `git branch`, ...) goes to the usual pager as it comes.
 fn pager_input() -> Option<Input> {
     use commands::sources::{PAGER_MAX, PAGER_SNIFF, Paged, page_text, read_pager};
-    use std::io::IsTerminal;
     if std::io::stdin().is_terminal() {
         eprintln!(
             "verdict pager reads a diff on stdin. Set it as git's pager:\n  git config --global core.pager \"verdict pager\""
@@ -919,5 +951,119 @@ mod cli_tests {
                 check: true
             }))
         ));
+    }
+
+    #[test]
+    fn rejects_agent_context_stdin_with_stdin_diff_subcommands() {
+        for args in [
+            &["verdict", "pager", "--agent-context", "-"][..],
+            &["verdict", "patch", "--agent-context", "-"][..],
+            &["verdict", "patch", "-", "--agent-context", "-"][..],
+        ] {
+            let err = Cli::try_parse_from(args)
+                .unwrap()
+                .validate()
+                .expect_err(&format!("expected conflict for {args:?}"));
+            assert_eq!(err.kind(), clap::error::ErrorKind::ArgumentConflict);
+        }
+
+        // Reading agent context from a file with pager, or from stdin with a
+        // patch file, does not contend over stdin.
+        for args in [
+            &["verdict", "pager", "--agent-context", "notes.json"][..],
+            &["verdict", "patch", "fix.patch", "--agent-context", "-"][..],
+            &[
+                "verdict",
+                "patch",
+                "fix.patch",
+                "--agent-context",
+                "notes.json",
+            ][..],
+        ] {
+            assert!(
+                Cli::try_parse_from(args).unwrap().validate().is_ok(),
+                "expected {args:?} to be valid"
+            );
+        }
+    }
+
+    #[test]
+    fn setup_update_offer_skips_listing_and_stdin_commands() {
+        let offers = |args: &[&str], stdout_tty: bool| {
+            Cli::try_parse_from(args)
+                .unwrap()
+                .should_offer_setup_update(stdout_tty)
+        };
+
+        // Listing commands should not prompt on stdin.
+        assert!(!offers(&["verdict", "inbox", "--list"], true));
+        assert!(!offers(&["verdict", "inbox", "--list"], false));
+        assert!(offers(&["verdict", "inbox"], true));
+        assert!(!offers(&["verdict", "session", "--list"], true));
+        assert!(!offers(&["verdict", "session", "--list"], false));
+        assert!(offers(&["verdict", "session"], true));
+        assert!(!offers(&["verdict", "session"], false));
+        assert!(offers(&["verdict", "session", "abc"], false));
+
+        // Stdin-reading patch/context commands should not prompt on stdin.
+        assert!(!offers(&["verdict", "patch"], true));
+        assert!(!offers(&["verdict", "patch", "-"], true));
+        assert!(offers(&["verdict", "patch", "fix.patch"], true));
+        assert!(!offers(
+            &["verdict", "patch", "fix.patch", "--agent-context", "-"],
+            true
+        ));
+        assert!(!offers(&["verdict", "--agent-context", "-"], true));
+        assert!(!offers(&["verdict", "show", "--agent-context", "-"], true));
+        assert!(!offers(&["verdict", "pager"], true));
+
+        // Normal interactive reviews still offer setup updates.
+        assert!(offers(&["verdict"], true));
+        assert!(offers(&["verdict", "show"], true));
+    }
+
+    #[test]
+    fn parse_target_treats_parent_dir_paths_as_paths() {
+        for raw in [
+            "..",
+            "../nonexistent-verdict-path",
+            "../../other-repo-nonexistent",
+            "foo/../nonexistent-verdict-path",
+        ] {
+            assert_eq!(
+                parse_target(raw).unwrap(),
+                Target::Path(PathBuf::from(raw)),
+                "expected {raw:?} to parse as Target::Path"
+            );
+        }
+
+        // Nonexistent ../ path with --staged is a repository path, not a range conflict.
+        let staged =
+            Cli::try_parse_from(["verdict", "--staged", "../nonexistent-verdict-path"]).unwrap();
+        assert!(staged.validate().is_ok());
+        assert_eq!(
+            staged.range_and_path().unwrap(),
+            (None, Some(PathBuf::from("../nonexistent-verdict-path")))
+        );
+
+        // Combining a real range with a nonexistent ../ path works cleanly.
+        let both =
+            Cli::try_parse_from(["verdict", "main..HEAD", "../nonexistent-verdict-path"]).unwrap();
+        assert_eq!(
+            both.range_and_path().unwrap(),
+            (
+                Some("main..HEAD".into()),
+                Some(PathBuf::from("../nonexistent-verdict-path"))
+            )
+        );
+
+        // Git ranges (including slash-containing ref names) still parse as ranges.
+        for raw in ["A..B", "A..", "..B", "A...B", "origin/main..HEAD"] {
+            assert_eq!(
+                parse_target(raw).unwrap(),
+                Target::Range(raw.to_owned()),
+                "expected {raw:?} to parse as Target::Range"
+            );
+        }
     }
 }

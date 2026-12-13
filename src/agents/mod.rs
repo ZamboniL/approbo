@@ -1010,11 +1010,17 @@ mod tests {
 
         // Empty or whitespace-only env vars are treated as unset.
         assert_eq!(
-            author_from(agents, lookup(&[("CLAUDECODE", ""), ("CODEX_THREAD_ID", " ")])),
+            author_from(
+                agents,
+                lookup(&[("CLAUDECODE", ""), ("CODEX_THREAD_ID", " ")])
+            ),
             None
         );
         assert_eq!(
-            session_from(agents, lookup(&[("CLAUDECODE", ""), ("CLAUDE_CODE_SESSION_ID", "s1")])),
+            session_from(
+                agents,
+                lookup(&[("CLAUDECODE", ""), ("CLAUDE_CODE_SESSION_ID", "s1")])
+            ),
             ""
         );
 
@@ -1024,7 +1030,10 @@ mod tests {
         assert_eq!(author_from(agents, &nested), Some("Codex"));
 
         // Without any session var, falls back to the first active author.
-        assert_eq!(author_from(agents, lookup(&[("CLAUDECODE", "1")])), Some("Claude"));
+        assert_eq!(
+            author_from(agents, lookup(&[("CLAUDECODE", "1")])),
+            Some("Claude")
+        );
     }
 
     #[test]
