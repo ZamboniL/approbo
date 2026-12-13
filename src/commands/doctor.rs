@@ -302,6 +302,9 @@ fn check_repo_config(repo: &Path, report: &mut Report) {
                 "repo checks",
                 format!("trusted ({} command(s))", checks.len()),
             );
+        } else if let Err(e) = config::list_trusted() {
+            // `verdict trust` would fail the same way, so don't send them there.
+            report.warn("repo checks", format!("not trusted: {e}"));
         } else {
             report.warn(
                 "repo checks",

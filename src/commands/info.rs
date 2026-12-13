@@ -207,7 +207,13 @@ pub fn reset(path: Option<&std::path::Path>) -> ExitCode {
 /// from a repository's `.verdict.toml`.
 pub fn trust(path: Option<&std::path::Path>, revoke: bool, list: bool) -> ExitCode {
     if list {
-        let map = crate::config::list_trusted();
+        let map = match crate::config::list_trusted() {
+            Ok(map) => map,
+            Err(e) => {
+                eprintln!("verdict: {e}");
+                return ExitCode::FAILURE;
+            }
+        };
         if map.is_empty() {
             println!("No trusted repositories.");
         } else {

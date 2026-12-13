@@ -282,6 +282,11 @@ commit changes or adds a check in `.verdict.toml`, verdict skips repo checks
 again until you run `verdict trust`. Run `verdict trust --revoke` to remove
 trust, or `verdict trust --list` to see every trusted repository.
 
+If verdict can't read `trusted.json` (say a hand edit left invalid JSON), it
+trusts no repository's checks, and `verdict trust` stops with an error rather
+than overwriting the file. Fix the file, or delete it to start over with no
+trusted repositories.
+
 ## Config versions and migration
 
 Config files use `version = 1`. Configs written by 0.x versions without a

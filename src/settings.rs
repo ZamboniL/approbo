@@ -255,7 +255,6 @@ pub fn apply(text: &str, old: &Settings, new: &Settings) -> Result<String, Strin
             &old.diff_algorithm,
             &new.diff_algorithm,
         ),
-        ("review", "rules_file", &old.rules_file, &new.rules_file),
         ("review", "gate", &old.gate, &new.gate),
     ];
     for (table, key, o, n) in strs {
@@ -270,6 +269,17 @@ pub fn apply(text: &str, old: &Settings, new: &Settings) -> Result<String, Strin
             remove(&mut doc, "ui", "editor");
         } else {
             set(&mut doc, "ui", "editor", trimmed.into())?;
+        }
+    }
+
+    // A blank rules_file is ignored on load (falling back to the default), so
+    // clearing the field removes the key rather than writing a dead value.
+    if old.rules_file.trim() != new.rules_file.trim() {
+        let trimmed = new.rules_file.trim();
+        if trimmed.is_empty() {
+            remove(&mut doc, "review", "rules_file");
+        } else {
+            set(&mut doc, "review", "rules_file", trimmed.into())?;
         }
     }
 
@@ -464,6 +474,32 @@ check = false
                 ("Justfile".into(), "make".into()),
             ]
         );
+    }
+
+    #[test]
+    fn clearing_rules_file_removes_the_key() {
+        let text = "[review]\nrules_file = \"AGENTS.md\" # where rules go\norder = \"path\"\n";
+        let old = parse(text, "dark-plus");
+        assert_eq!(old.rules_file, "AGENTS.md");
+
+        for blank in ["", "   "] {
+            let mut new = old.clone();
+            new.rules_file = blank.into();
+            let out = apply(text, &old, &new).unwrap();
+            assert!(!out.contains("rules_file"), "{blank:?} left the key: {out}");
+            assert!(out.contains("order = \"path\""));
+            assert_eq!(parse(&out, "dark-plus").rules_file, "CLAUDE.md");
+        }
+
+        let mut new = old.clone();
+        new.rules_file = "  docs/RULES.md ".into();
+        let out = apply(text, &old, &new).unwrap();
+        assert!(out.contains("rules_file = \"docs/RULES.md\" # where rules go"));
+        assert_eq!(parse(&out, "dark-plus").rules_file, "docs/RULES.md");
+
+        // Only whitespace changed: nothing to write.
+        new.rules_file = " AGENTS.md ".into();
+        assert_eq!(apply(text, &old, &new).unwrap(), text);
     }
 
     #[test]

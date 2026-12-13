@@ -290,7 +290,11 @@ pub fn migrate(text: &str) -> Result<Option<String>, String> {
         changed = true;
     }
 
-    if let Some(review) = doc.get_mut("review").and_then(|r| r.as_table_mut())
+    // `as_table_like_mut`, not `as_table_mut`: `inspect` flags `check` in an
+    // inline `review = { check = "..." }` too, and the migration has to clear it.
+    if let Some(review) = doc
+        .get_mut("review")
+        .and_then(toml_edit::Item::as_table_like_mut)
         && review.contains_key("check")
     {
         if !review.contains_key("checks") {
@@ -307,8 +311,11 @@ pub fn migrate(text: &str) -> Result<Option<String>, String> {
     Ok(changed.then(|| doc.to_string()))
 }
 
+/// A string or array of strings, without blank entries. A blank single string
+/// means "none", the same as `[""]` or `[]`.
 fn strings(v: Option<&toml::Value>) -> Option<Vec<String>> {
     match v? {
+        toml::Value::String(s) if s.trim().is_empty() => Some(Vec::new()),
         toml::Value::String(s) => Some(vec![s.clone()]),
         toml::Value::Array(a) => Some(
             a.iter()
@@ -318,6 +325,12 @@ fn strings(v: Option<&toml::Value>) -> Option<Vec<String>> {
         ),
         _ => None,
     }
+}
+
+/// `rules_file`, trimmed, unless it's missing or blank.
+fn rules_file(t: &toml::Table) -> Option<String> {
+    let f = t.get("rules_file")?.as_str()?.trim();
+    (!f.is_empty()).then(|| f.to_owned())
 }
 
 /// Parse the `[review]` table out of a whole config.toml.
@@ -341,12 +354,8 @@ pub fn parse(text: &str) -> ReviewConfig {
     if let Some(ch) = strings(t.get("checks").or_else(|| t.get("check"))) {
         c.checks = ch;
     }
-    if let Some(f) = t
-        .get("rules_file")
-        .and_then(|f| f.as_str())
-        .filter(|f| !f.trim().is_empty())
-    {
-        c.rules_file = f.to_owned();
+    if let Some(f) = rules_file(t) {
+        c.rules_file = f;
     }
     if let Some(o) = t.get("order").and_then(|o| o.as_str()) {
         c.risk_order = o != "path";
@@ -405,12 +414,8 @@ pub fn overlay_repo(base: &ReviewConfig, text: &str, checks_trusted: bool) -> Re
             c.untrusted_repo_checks = ch;
         }
     }
-    if let Some(f) = t
-        .get("rules_file")
-        .and_then(|f| f.as_str())
-        .filter(|f| !f.trim().is_empty())
-    {
-        c.rules_file = f.to_owned();
+    if let Some(f) = rules_file(t) {
+        c.rules_file = f;
     }
     if let Some(o) = t.get("order").and_then(|o| o.as_str()) {
         c.risk_order = o != "path";
@@ -462,40 +467,77 @@ pub fn trust_store_path() -> PathBuf {
     crate::highlight::config_dir().join("trusted.json")
 }
 
-/// Read the map of trusted repositories -> exact trusted `checks` list.
-pub fn list_trusted() -> BTreeMap<String, Vec<String>> {
-    let Ok(text) = std::fs::read_to_string(trust_store_path()) else {
-        return BTreeMap::new();
+/// Map of trusted repositories -> exact trusted `checks` list.
+type TrustMap = BTreeMap<String, Vec<String>>;
+
+/// Read the trust store at `path`. A missing (or blank) file is an empty store;
+/// any other read or parse failure is an error, so callers that write the store
+/// back never replace entries they couldn't read.
+fn read_trusted_map(path: &Path) -> Result<TrustMap, String> {
+    let text = match std::fs::read_to_string(path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(TrustMap::new()),
+        Err(e) => return Err(format!("can't read {}: {e}", path.display())),
     };
-    serde_json::from_str(&text).unwrap_or_default()
+    if text.trim().is_empty() {
+        return Ok(TrustMap::new());
+    }
+    serde_json::from_str(&text).map_err(|e| {
+        format!(
+            "{} is not a valid trust store ({e}); fix it, or delete it to trust no repositories",
+            path.display()
+        )
+    })
 }
 
-/// True when `repo` is trusted for this exact `checks` list.
+fn write_trusted_map(path: &Path, map: &TrustMap) -> Result<(), String> {
+    let json = serde_json::to_string_pretty(map).map_err(|e| e.to_string())?;
+    crate::store::write_atomic(path, format!("{json}\n"))
+        .map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// Read the map of trusted repositories -> exact trusted `checks` list.
+pub fn list_trusted() -> Result<TrustMap, String> {
+    read_trusted_map(&trust_store_path())
+}
+
+/// True when `repo` is trusted for this exact `checks` list. An unreadable
+/// trust store trusts nothing.
 pub fn is_trusted(repo: &Path, checks: &[String]) -> bool {
+    is_trusted_in(&trust_store_path(), repo, checks)
+}
+
+fn is_trusted_in(store: &Path, repo: &Path, checks: &[String]) -> bool {
     if checks.is_empty() {
         return true;
     }
-    let map = list_trusted();
-    map.get(&repo_key(repo))
-        .is_some_and(|saved| saved == checks)
+    read_trusted_map(store).is_ok_and(|map| {
+        map.get(&repo_key(repo))
+            .is_some_and(|saved| saved == checks)
+    })
 }
 
 /// Trust `checks` for `repo` in `trusted.json`.
 pub fn trust_repo(repo: &Path, checks: &[String]) -> Result<(), String> {
-    let mut map = list_trusted();
+    trust_repo_in(&trust_store_path(), repo, checks)
+}
+
+fn trust_repo_in(store: &Path, repo: &Path, checks: &[String]) -> Result<(), String> {
+    let mut map = read_trusted_map(store)?;
     map.insert(repo_key(repo), checks.to_vec());
-    let json = serde_json::to_string_pretty(&map).map_err(|e| e.to_string())?;
-    crate::store::write_atomic(&trust_store_path(), format!("{json}\n")).map_err(|e| e.to_string())
+    write_trusted_map(store, &map)
 }
 
 /// Revoke trust for `repo`. Returns `Ok(true)` if an entry was removed.
 pub fn revoke_trust(repo: &Path) -> Result<bool, String> {
-    let mut map = list_trusted();
+    revoke_trust_in(&trust_store_path(), repo)
+}
+
+fn revoke_trust_in(store: &Path, repo: &Path) -> Result<bool, String> {
+    let mut map = read_trusted_map(store)?;
     let removed = map.remove(&repo_key(repo)).is_some();
     if removed {
-        let json = serde_json::to_string_pretty(&map).map_err(|e| e.to_string())?;
-        crate::store::write_atomic(&trust_store_path(), format!("{json}\n"))
-            .map_err(|e| e.to_string())?;
+        write_trusted_map(store, &map)?;
     }
     Ok(removed)
 }
@@ -660,5 +702,128 @@ mod tests {
         // Unknown values fall back to the default / base without failing.
         let bad = parse("[review]\ndiff_algorithm = \"unknown\"\n");
         assert_eq!(bad.diff_algorithm, DiffAlgorithm::Histogram);
+    }
+
+    #[test]
+    fn migrates_check_in_an_inline_review_table() {
+        let old = "version = 1\nreview = { check = \"cargo test\", order = \"path\" }\n";
+        assert!(inspect(old).needs_migration());
+        let migrated = migrate(old).unwrap().expect("should migrate");
+        assert!(migrated.contains("checks = \"cargo test\""), "{migrated}");
+        assert!(!migrated.contains("check ="), "{migrated}");
+        assert!(!inspect(&migrated).needs_migration());
+        assert_eq!(parse(&migrated).checks, ["cargo test"]);
+        assert!(!parse(&migrated).risk_order);
+        assert_eq!(migrate(&migrated).unwrap(), None);
+
+        // Both keys present: the legacy one is dropped, `checks` wins.
+        let both = "version = 1\nreview = { check = \"old\", checks = [\"new\"] }\n";
+        let migrated = migrate(both).unwrap().expect("should migrate");
+        assert!(!inspect(&migrated).needs_migration());
+        assert_eq!(parse(&migrated).checks, ["new"]);
+    }
+
+    #[test]
+    fn blank_single_strings_mean_none() {
+        for blank in ["\"\"", "\"   \""] {
+            let text = format!("[review]\nchecks = {blank}\nreasons = {blank}\nnoise = {blank}\n");
+            let c = parse(&text);
+            assert!(c.checks.is_empty(), "{blank}");
+            assert!(c.reasons.is_empty(), "{blank}");
+            assert!(c.noise.is_empty(), "{blank}");
+            assert!(parse_checks(&text).is_empty(), "{blank}");
+
+            // A blank repo `checks` isn't an untrusted check to warn about.
+            let base = parse("[review]\nnoise = [\"global/**\"]\n");
+            let repo = overlay_repo(&base, &text, false);
+            assert!(repo.untrusted_repo_checks.is_empty(), "{blank}");
+            assert_eq!(repo.noise, ["global/**"]);
+        }
+        assert_eq!(
+            parse("[review]\ncheck = \"   \"\n").checks,
+            Vec::<String>::new()
+        );
+    }
+
+    #[test]
+    fn rules_file_is_trimmed_and_blank_falls_back() {
+        assert_eq!(
+            parse("[review]\nrules_file = \"  AGENTS.md \"\n").rules_file,
+            "AGENTS.md"
+        );
+        assert_eq!(
+            parse("[review]\nrules_file = \"  \"\n").rules_file,
+            "CLAUDE.md"
+        );
+        let base = parse("[review]\nrules_file = \"AGENTS.md\"\n");
+        assert_eq!(
+            overlay_repo(&base, "[review]\nrules_file = \"\"\n", true).rules_file,
+            "AGENTS.md"
+        );
+    }
+
+    #[test]
+    fn trust_store_round_trips_and_treats_missing_as_empty() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = dir.path().join("verdict").join("trusted.json");
+        let (a, b) = (dir.path().join("a"), dir.path().join("b"));
+        let checks = vec!["cargo test".to_owned()];
+
+        assert!(read_trusted_map(&store).unwrap().is_empty());
+        assert!(!is_trusted_in(&store, &a, &checks));
+        assert!(is_trusted_in(&store, &a, &[]));
+
+        trust_repo_in(&store, &a, &checks).unwrap();
+        trust_repo_in(&store, &b, &checks).unwrap();
+        assert!(is_trusted_in(&store, &a, &checks));
+        assert!(!is_trusted_in(&store, &a, &["cargo build".to_owned()]));
+        assert_eq!(read_trusted_map(&store).unwrap().len(), 2);
+
+        assert!(revoke_trust_in(&store, &a).unwrap());
+        assert!(!revoke_trust_in(&store, &a).unwrap());
+        assert!(!is_trusted_in(&store, &a, &checks));
+        assert!(is_trusted_in(&store, &b, &checks));
+
+        // A blank file (e.g. created by hand) is an empty store, not an error.
+        std::fs::write(&store, "\n").unwrap();
+        trust_repo_in(&store, &a, &checks).unwrap();
+        assert!(is_trusted_in(&store, &a, &checks));
+    }
+
+    #[test]
+    fn corrupt_trust_store_is_never_overwritten() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = dir.path().join("trusted.json");
+        let (a, b) = (dir.path().join("a"), dir.path().join("b"));
+        let checks = vec!["cargo test".to_owned()];
+        trust_repo_in(&store, &a, &checks).unwrap();
+
+        // A hand edit leaves a trailing comma: the old entries must survive.
+        let good = std::fs::read_to_string(&store).unwrap();
+        let broken = good.replacen("]", "],", 1);
+        std::fs::write(&store, &broken).unwrap();
+
+        let err = trust_repo_in(&store, &b, &checks).unwrap_err();
+        assert!(err.contains("trusted.json"), "{err}");
+        assert!(revoke_trust_in(&store, &a).is_err());
+        assert!(read_trusted_map(&store).is_err());
+        assert_eq!(std::fs::read_to_string(&store).unwrap(), broken);
+
+        // Reading stays fail-closed: nothing is trusted while the store is broken.
+        assert!(!is_trusted_in(&store, &a, &checks));
+        assert!(!is_trusted_in(&store, &b, &checks));
+    }
+
+    #[test]
+    fn unreadable_trust_store_is_an_error() {
+        // A directory where the file should be: a read error other than NotFound.
+        let dir = tempfile::tempdir().unwrap();
+        let store = dir.path().join("trusted.json");
+        std::fs::create_dir(&store).unwrap();
+        let repo = dir.path().join("a");
+        assert!(read_trusted_map(&store).is_err());
+        assert!(trust_repo_in(&store, &repo, &["x".to_owned()]).is_err());
+        assert!(revoke_trust_in(&store, &repo).is_err());
+        assert!(store.is_dir());
     }
 }

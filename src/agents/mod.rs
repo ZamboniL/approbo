@@ -860,7 +860,7 @@ fn session_from(agents: &[Agent], env: impl Fn(&str) -> Option<String>) -> Strin
         .unwrap_or_default()
 }
 
-fn author_from<'a>(agents: &'a [Agent], env: impl Fn(&str) -> Option<String>) -> Option<&'a str> {
+fn author_from(agents: &[Agent], env: impl Fn(&str) -> Option<String>) -> Option<&str> {
     let authors: Vec<&Author> = agents
         .iter()
         .filter_map(|a| a.author.as_ref())
