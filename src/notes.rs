@@ -184,12 +184,22 @@ struct BatchItem {
     author: String,
 }
 
+/// Normalize a repo-relative path from a JSON batch: convert Windows separators
+/// before stripping leading `./` prefixes, and trim surrounding whitespace.
+pub(crate) fn normalize_batch_path(path: &str) -> String {
+    let mut s = path.trim().replace('\\', "/");
+    while let Some(rest) = s.strip_prefix("./") {
+        s = rest.to_owned();
+    }
+    s
+}
+
 /// Parse notes in any of the accepted formats: the sidecar file, Hunk's batch of
 /// live comments, or a bare list of `{ "path", ... }` file entries.
 pub fn parse(text: &str) -> Result<NoteFile, String> {
     let v: serde_json::Value =
         serde_json::from_str(text).map_err(|e| format!("not valid JSON: {e}"))?;
-    let nf = if v.get("comments").is_some() {
+    let mut nf = if v.get("comments").is_some() {
         let b: Batch = serde_json::from_value(v).map_err(|e| format!("comments: {e}"))?;
         let mut nf = NoteFile::default();
         for c in b.comments {
@@ -203,7 +213,7 @@ pub fn parse(text: &str) -> Result<NoteFile, String> {
                 confidence: String::new(),
                 session: String::new(),
             };
-            nf.add(&c.file_path, note);
+            nf.add(&normalize_batch_path(&c.file_path), note);
         }
         nf
     } else if v.is_array() {
@@ -215,6 +225,12 @@ pub fn parse(text: &str) -> Result<NoteFile, String> {
     } else {
         serde_json::from_value(v).map_err(|e| e.to_string())?
     };
+    for f in &mut nf.files {
+        f.path = normalize_batch_path(&f.path);
+    }
+    for s in &mut nf.tour {
+        s.path = normalize_batch_path(&s.path);
+    }
     nf.validate()?;
     Ok(nf)
 }

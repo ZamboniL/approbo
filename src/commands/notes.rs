@@ -149,20 +149,7 @@ fn note_inner(args: NoteArgs) -> Result<String, String> {
             })?;
             return Ok(format!("verdict: added {n} tour step(s)"));
         }
-        let mut batch = notes::parse(&text)?;
-        for f in &mut batch.files {
-            // Paths in a batch are repo-relative already; tidy "./x" and "\" spellings.
-            f.path = f.path.trim_start_matches("./").replace('\\', "/");
-            for n in &mut f.annotations {
-                if n.author.is_empty() {
-                    n.author.clone_from(&author);
-                }
-            }
-        }
-        for step in &mut batch.tour {
-            step.path = step.path.trim_start_matches("./").replace('\\', "/");
-        }
-        batch.tag_session(&session);
+        let batch = parse_note_batch(&text, &author, &session)?;
         let n = batch.count();
         notes::update(&repo, |all| all.merge(batch))?;
         return Ok(format!("verdict: added {n} note(s)"));
@@ -229,6 +216,21 @@ fn note_inner(args: NoteArgs) -> Result<String, String> {
     })
 }
 
+/// Parse a JSON batch of notes from `verdict note --stdin`, applying default
+/// author and session metadata after path normalization and validation.
+fn parse_note_batch(text: &str, author: &str, session: &str) -> Result<NoteFile, String> {
+    let mut batch = notes::parse(text)?;
+    for f in &mut batch.files {
+        for n in &mut f.annotations {
+            if n.author.is_empty() {
+                n.author = author.to_owned();
+            }
+        }
+    }
+    batch.tag_session(session);
+    Ok(batch)
+}
+
 /// Parse a batch of tour steps from stdin: either a JSON array of `TourStep`
 /// (or a `NoteFile` JSON with `tour`), or lines of `PATH[:LINE[-END]] | title [| description]`.
 fn parse_tour_batch(repo: &Path, cwd: &Path, text: &str) -> Result<Vec<notes::TourStep>, String> {
@@ -239,24 +241,21 @@ fn parse_tour_batch(repo: &Path, cwd: &Path, text: &str) -> Result<Vec<notes::To
     if trimmed.starts_with('[') {
         let mut steps: Vec<notes::TourStep> =
             serde_json::from_str(trimmed).map_err(|e| format!("invalid tour JSON: {e}"))?;
-        for s in &mut steps {
-            s.path = s.path.trim_start_matches("./").replace('\\', "/");
-        }
         if steps.is_empty() {
             return Err("tour JSON array is empty".into());
         }
+        for s in &mut steps {
+            s.path = notes::normalize_batch_path(&s.path);
+        }
         let nf = NoteFile {
-            tour: steps.clone(),
+            tour: steps,
             ..NoteFile::default()
         };
-        notes::parse(&serde_json::to_string(&nf).map_err(|e| e.to_string())?)?;
-        return Ok(steps);
+        let validated = notes::parse(&serde_json::to_string(&nf).map_err(|e| e.to_string())?)?;
+        return Ok(validated.tour);
     }
     if trimmed.starts_with('{') {
-        let mut batch = notes::parse(trimmed)?;
-        for s in &mut batch.tour {
-            s.path = s.path.trim_start_matches("./").replace('\\', "/");
-        }
+        let batch = notes::parse(trimmed)?;
         if batch.tour.is_empty() {
             return Err("JSON object has no `tour` steps".into());
         }
@@ -443,5 +442,53 @@ mod tour_batch_tests {
         assert_eq!(jsteps.len(), 1);
         assert_eq!(jsteps[0].path, "src/c.rs");
         assert_eq!(jsteps[0].title, "From JSON");
+    }
+
+    #[test]
+    fn normalizes_windows_prefixes_and_rejects_empty_paths_after_normalization() {
+        let repo = crate::testutil::temp_dir("batch-norm");
+
+        // Windows-style `.\` prefix is stripped in note --stdin batches (files and tour).
+        let batch = parse_note_batch(
+            r#"{
+                "files": [{"path": ".\\src\\main.rs", "annotations": [{"summary": "hi"}]}],
+                "tour": [{"path": ".\\src\\lib.rs", "title": "Start"}]
+            }"#,
+            "Claude",
+            "sess1",
+        )
+        .unwrap();
+        assert_eq!(batch.files[0].path, "src/main.rs");
+        assert_eq!(batch.tour[0].path, "src/lib.rs");
+
+        // Windows-style `.\` prefix in both JSON array and JSON object tour batches.
+        let arr = parse_tour_batch(&repo, &repo, r#"[{"path":".\\src\\a.rs","title":"A"}]"#)
+            .unwrap();
+        assert_eq!(arr[0].path, "src/a.rs");
+        let obj = parse_tour_batch(
+            &repo,
+            &repo,
+            r#"{"tour":[{"path":".\\src\\b.rs","title":"B"}]}"#,
+        )
+        .unwrap();
+        assert_eq!(obj[0].path, "src/b.rs");
+
+        // Paths that become empty after stripping `./` or `.\` are rejected.
+        assert!(parse_note_batch(
+            r#"{"files":[{"path":"./","annotations":[{"summary":"hi"}]}]}"#,
+            "Claude",
+            "",
+        )
+        .is_err());
+        assert!(parse_note_batch(
+            r#"{"files":[{"path":".\\","annotations":[{"summary":"hi"}]}]}"#,
+            "Claude",
+            "",
+        )
+        .is_err());
+        assert!(parse_tour_batch(&repo, &repo, r#"{"tour":[{"path":"./","title":"T"}]}"#).is_err());
+        assert!(parse_tour_batch(&repo, &repo, r#"[{"path":".\\","title":"T"}]"#).is_err());
+
+        let _ = std::fs::remove_dir_all(&repo);
     }
 }

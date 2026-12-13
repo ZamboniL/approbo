@@ -62,18 +62,56 @@ pub fn strip_ansi(s: &str) -> String {
     out
 }
 
-/// Whether `text` looks like a diff (it has a file header and a hunk, or a binary
-/// file line).
-pub fn looks_like_diff(text: &str) -> bool {
-    let mut header = false;
-    for l in text.lines() {
-        if l.starts_with("diff --git ") || l.starts_with("--- ") || l.starts_with("+++ ") {
-            header = true;
-        } else if header && (l.starts_with("@@ ") || l.starts_with("Binary files ")) {
-            return true;
+/// Incremental line-by-line diff detector, avoiding O(N^2) re-decoding and
+/// ANSI-stripping when input arrives in small chunks.
+#[derive(Default)]
+pub struct DiffSniffer {
+    scanned: usize,
+    header: bool,
+    found: bool,
+}
+
+impl DiffSniffer {
+    fn check_line(&mut self, raw: &[u8]) {
+        let raw = raw.strip_suffix(b"\r").unwrap_or(raw);
+        let text = String::from_utf8_lossy(raw);
+        let line = strip_ansi(&text);
+        if line.starts_with("diff --git ") || line.starts_with("--- ") || line.starts_with("+++ ") {
+            self.header = true;
+        } else if self.header && (line.starts_with("@@ ") || line.starts_with("Binary files ")) {
+            self.found = true;
         }
     }
-    false
+
+    /// Scan any newly completed `\n`-terminated lines in `buf`.
+    pub fn feed(&mut self, buf: &[u8]) -> bool {
+        while !self.found {
+            let Some(rel_nl) = buf[self.scanned..].iter().position(|&b| b == b'\n') else {
+                break;
+            };
+            let line = &buf[self.scanned..self.scanned + rel_nl];
+            self.scanned += rel_nl + 1;
+            self.check_line(line);
+        }
+        self.found
+    }
+
+    /// Scan all remaining bytes in `buf` (including a final line without `\n`).
+    pub fn finish(&mut self, buf: &[u8]) -> bool {
+        self.feed(buf);
+        if !self.found && self.scanned < buf.len() {
+            self.check_line(&buf[self.scanned..]);
+        }
+        self.found
+    }
+}
+
+/// Whether `text` looks like a diff (it has a file header and a hunk, or a binary
+/// file line).
+#[cfg(test)]
+pub fn looks_like_diff(text: &str) -> bool {
+    let mut s = DiffSniffer::default();
+    s.finish(text.as_bytes())
 }
 
 /// `a/src/x.rs` -> `src/x.rs`; `/dev/null` -> None. Handles git's quoted paths.

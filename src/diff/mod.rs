@@ -27,7 +27,7 @@ pub use hunks::{
 pub use load::load;
 pub(crate) use load::{Versions, build as build_file, pair_renames};
 pub use moves::Mechanical;
-pub use patch::{files_from_pair, files_from_patch, looks_like_diff, strip_ansi};
+pub use patch::{DiffSniffer, files_from_pair, files_from_patch};
 
 use crate::git::{Mode, Status};
 use std::ops::Range;

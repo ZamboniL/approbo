@@ -86,6 +86,43 @@ pub fn filter_entries(entries: &[SessionEntry], query: &str) -> Vec<usize> {
         .collect()
 }
 
+#[cfg(any(feature = "tui", test))]
+struct TerminalGuard<D: FnMut(), L: FnMut()> {
+    disable_raw: D,
+    leave_alt: L,
+    in_alt_screen: bool,
+}
+
+#[cfg(any(feature = "tui", test))]
+impl<D: FnMut(), L: FnMut()> TerminalGuard<D, L> {
+    fn enter<E>(
+        enable_raw: impl FnOnce() -> Result<(), E>,
+        enter_alt: impl FnOnce() -> Result<(), E>,
+        disable_raw: D,
+        leave_alt: L,
+    ) -> Result<Self, (&'static str, E)> {
+        enable_raw().map_err(|e| ("terminal raw mode", e))?;
+        let mut guard = Self {
+            disable_raw,
+            leave_alt,
+            in_alt_screen: false,
+        };
+        enter_alt().map_err(|e| ("alternate screen", e))?;
+        guard.in_alt_screen = true;
+        Ok(guard)
+    }
+}
+
+#[cfg(any(feature = "tui", test))]
+impl<D: FnMut(), L: FnMut()> Drop for TerminalGuard<D, L> {
+    fn drop(&mut self) {
+        (self.disable_raw)();
+        if self.in_alt_screen {
+            (self.leave_alt)();
+        }
+    }
+}
+
 #[cfg(feature = "tui")]
 fn pick_interactive(entries: &[SessionEntry]) -> Result<Option<String>, String> {
     use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
@@ -98,19 +135,18 @@ fn pick_interactive(entries: &[SessionEntry]) -> Result<Option<String>, String> 
     use ratatui::widgets::{Cell, Paragraph, Row, Table, TableState};
     use std::io;
 
-    enable_raw_mode().map_err(|e| format!("terminal raw mode: {e}"))?;
     let mut stdout = io::stdout();
-    crossterm::execute!(stdout, EnterAlternateScreen)
-        .map_err(|e| format!("alternate screen: {e}"))?;
-
-    struct Guard;
-    impl Drop for Guard {
-        fn drop(&mut self) {
+    let _guard = TerminalGuard::enter(
+        enable_raw_mode,
+        || crossterm::execute!(stdout, EnterAlternateScreen),
+        || {
             let _ = disable_raw_mode();
+        },
+        || {
             let _ = crossterm::execute!(io::stdout(), LeaveAlternateScreen);
-        }
-    }
-    let _guard = Guard;
+        },
+    )
+    .map_err(|(what, e)| format!("{what}: {e}"))?;
 
     let backend = ratatui::backend::CrosstermBackend::new(stdout);
     let mut terminal = ratatui::Terminal::new(backend).map_err(|e| format!("terminal: {e}"))?;
@@ -310,5 +346,41 @@ mod tests {
         assert_eq!(filter_entries(&rows, "4f2a"), vec![0]);
         assert_eq!(filter_entries(&rows, "panic diff"), vec![1]);
         assert_eq!(filter_entries(&rows, "missing"), Vec::<usize>::new());
+    }
+
+    #[test]
+    fn terminal_guard_restores_raw_mode_if_alt_screen_fails() {
+        use std::cell::Cell;
+
+        let raw_disabled = Cell::new(false);
+        let alt_left = Cell::new(false);
+        let err = TerminalGuard::enter(
+            || Ok::<(), &str>(()),
+            || Err("alt screen failed"),
+            || raw_disabled.set(true),
+            || alt_left.set(true),
+        )
+        .err()
+        .unwrap();
+        assert_eq!(err, ("alternate screen", "alt screen failed"));
+        assert!(raw_disabled.get(), "raw mode must be disabled on error");
+        assert!(!alt_left.get(), "should not leave alt screen if never entered");
+
+        // When both succeed, dropping restores both.
+        raw_disabled.set(false);
+        alt_left.set(false);
+        {
+            let _g = TerminalGuard::enter(
+                || Ok::<(), &str>(()),
+                || Ok(()),
+                || raw_disabled.set(true),
+                || alt_left.set(true),
+            )
+            .unwrap();
+            assert!(!raw_disabled.get());
+            assert!(!alt_left.get());
+        }
+        assert!(raw_disabled.get());
+        assert!(alt_left.get());
     }
 }

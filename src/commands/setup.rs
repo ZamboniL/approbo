@@ -139,10 +139,17 @@ verdict note --summary "Proportional refill, plus tracing for the next step."
 review that's open but not submitted yet.
 "##;
 
-fn home() -> Option<PathBuf> {
-    std::env::var_os("HOME")
-        .or_else(|| std::env::var_os("USERPROFILE"))
+fn resolve_home(
+    home: Option<std::ffi::OsString>,
+    userprofile: Option<std::ffi::OsString>,
+) -> Option<PathBuf> {
+    home.filter(|v| !v.is_empty())
+        .or_else(|| userprofile.filter(|v| !v.is_empty()))
         .map(PathBuf::from)
+}
+
+fn home() -> Option<PathBuf> {
+    resolve_home(std::env::var_os("HOME"), std::env::var_os("USERPROFILE"))
 }
 
 /// The agent's directory (`~/.claude` for Claude Code) in the home directory, or
@@ -280,6 +287,39 @@ pub fn edit_settings(
         }
         Layout::MatcherGroups => {}
     }
+    if remove {
+        let Some(hooks) = settings
+            .as_object_mut()
+            .and_then(|obj| obj.get_mut("hooks"))
+            .and_then(Value::as_object_mut)
+        else {
+            return false;
+        };
+        hooks.retain(|_, val| {
+            let Some(list) = val.as_array_mut() else {
+                return true;
+            };
+            // Only verdict's commands go: an entry that also runs something else
+            // keeps it.
+            *list = std::mem::take(list)
+                .into_iter()
+                .filter_map(|e| {
+                    if is_our_hook(&e) {
+                        None
+                    } else if is_ours(&e) {
+                        without_ours(e)
+                    } else {
+                        Some(e)
+                    }
+                })
+                .collect();
+            !list.is_empty()
+        });
+        if hooks.is_empty() {
+            settings.as_object_mut().expect("an object").remove("hooks");
+        }
+        return *settings != before && settings != &Value::Null;
+    }
     let hooks = settings
         .as_object_mut()
         .expect("an object")
@@ -300,62 +340,47 @@ pub fn edit_settings(
             *list = json!([]);
         }
         let list = list.as_array_mut().expect("an array");
-        if remove {
-            // Only verdict's commands go: an entry that also runs something else
-            // keeps it.
-            *list = std::mem::take(list)
-                .into_iter()
-                .filter_map(|e| {
-                    if is_ours(&e) {
-                        without_ours(e)
-                    } else {
-                        Some(e)
-                    }
-                })
-                .collect();
-        } else {
-            // A hook added by hand or by an older version may point at a binary
-            // that moved, or time out too soon: the first one becomes this
-            // program with verdict's timeout, and any others go.
-            let mut kept = false;
-            *list = std::mem::take(list)
-                .into_iter()
-                .filter_map(|mut e| {
-                    if !is_ours(&e) {
-                        return Some(e);
-                    }
-                    let mut updated_here = false;
-                    let hs = e["hooks"].as_array_mut()?;
-                    hs.retain_mut(|h| {
-                        if !is_our_hook(h) {
-                            return true;
-                        }
-                        if kept {
-                            return false;
-                        }
-                        kept = true;
-                        updated_here = true;
-                        h["type"] = json!("command");
-                        h["command"] = json!(command);
-                        h["timeout"] = json!(timeout);
-                        true
-                    });
-                    let empty = hs.is_empty();
-                    if updated_here && let Some(m) = matcher {
-                        e["matcher"] = json!(m);
-                    }
-                    (!empty).then_some(e)
-                })
-                .collect();
-            if !kept {
-                let mut entry = json!({
-                    "hooks": [{ "type": "command", "command": command, "timeout": timeout }]
-                });
-                if let Some(m) = matcher {
-                    entry["matcher"] = json!(m);
+        // A hook added by hand or by an older version may point at a binary
+        // that moved, or time out too soon: the first one becomes this
+        // program with verdict's timeout, and any others go.
+        let mut kept = false;
+        *list = std::mem::take(list)
+            .into_iter()
+            .filter_map(|mut e| {
+                if !is_ours(&e) {
+                    return Some(e);
                 }
-                list.push(entry);
+                let mut updated_here = false;
+                let hs = e["hooks"].as_array_mut()?;
+                hs.retain_mut(|h| {
+                    if !is_our_hook(h) {
+                        return true;
+                    }
+                    if kept {
+                        return false;
+                    }
+                    kept = true;
+                    updated_here = true;
+                    h["type"] = json!("command");
+                    h["command"] = json!(command);
+                    h["timeout"] = json!(timeout);
+                    true
+                });
+                let empty = hs.is_empty();
+                if updated_here && let Some(m) = matcher {
+                    e["matcher"] = json!(m);
+                }
+                (!empty).then_some(e)
+            })
+            .collect();
+        if !kept {
+            let mut entry = json!({
+                "hooks": [{ "type": "command", "command": command, "timeout": timeout }]
+            });
+            if let Some(m) = matcher {
+                entry["matcher"] = json!(m);
             }
+            list.push(entry);
         }
         if list.is_empty() {
             hooks.remove(event.as_str());
@@ -480,8 +505,23 @@ fn write_setup(
     command: &str,
 ) -> Result<(), String> {
     let dir = agent_dir(agent, project)?;
-    let file = settings_file(agent, &dir);
-    let text = std::fs::read_to_string(&file).unwrap_or_default();
+    write_setup_in(agent, &dir, dry, no_skill, remove, command)
+}
+
+fn write_setup_in(
+    agent: &Agent,
+    dir: &Path,
+    dry: bool,
+    no_skill: bool,
+    remove: bool,
+    command: &str,
+) -> Result<(), String> {
+    let file = settings_file(agent, dir);
+    let text = match std::fs::read_to_string(&file) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(format!("{}: {e}", file.display())),
+    };
     let mut settings: serde_json::Value = if text.trim().is_empty() {
         serde_json::json!({})
     } else {
@@ -540,7 +580,7 @@ fn write_setup(
     if remove || no_skill {
         return Ok(());
     }
-    let Some(skill) = skill_path(agent, &dir) else {
+    let Some(skill) = skill_path(agent, dir) else {
         return Ok(());
     };
     if dry {
@@ -690,16 +730,29 @@ fn stale_in(agent: &Agent, dir: &Path, text: &str, project: bool) -> Option<Stal
 /// The settings files (user and project, for each known agent) whose verdict
 /// setup is out of date.
 pub fn stale() -> Vec<Stale> {
+    stale_for(None)
+}
+
+/// Like [`stale`], inspecting project-level hooks in `target`'s repository
+/// (or the current directory's repository when `target` is `None`).
+pub fn stale_for(target: Option<&Path>) -> Vec<Stale> {
+    let project_repo = match target {
+        Some(p) => crate::git::toplevel(p),
+        None => std::env::current_dir()
+            .ok()
+            .and_then(|d| crate::git::toplevel(&d)),
+    };
     let mut out = Vec::new();
     for agent in agents::all() {
         let mut dirs = Vec::new();
         if let Ok(d) = agent_dir(agent, false) {
             dirs.push((d, false));
         }
-        if let Ok(d) = agent_dir(agent, true)
-            && dirs.iter().all(|(u, _)| *u != d)
-        {
-            dirs.push((d, true));
+        if let Some(repo) = &project_repo {
+            let d = repo.join(&agent.install.project_dir);
+            if dirs.iter().all(|(u, _)| *u != d) {
+                dirs.push((d, true));
+            }
         }
         for (dir, project) in dirs {
             let Ok(text) = std::fs::read_to_string(settings_file(agent, &dir)) else {
@@ -791,6 +844,19 @@ fn tilde(path: &Path, home: &Path) -> String {
     }
 }
 
+/// Read a `[Y/n]` answer from `r`. Returns `None` on EOF or read error so
+/// aborting the prompt never modifies settings.
+fn read_confirmation(r: &mut impl std::io::BufRead) -> Option<bool> {
+    let mut answer = String::new();
+    match r.read_line(&mut answer) {
+        Ok(0) | Err(_) => None,
+        Ok(_) => Some(matches!(
+            answer.trim().to_ascii_lowercase().as_str(),
+            "" | "y" | "yes"
+        )),
+    }
+}
+
 /// Before a review in a terminal: ask whether to bring an out-of-date setup up to
 /// date. Asks once per version; "no" waits for the next one.
 pub fn offer_in_terminal() {
@@ -803,14 +869,10 @@ pub fn offer_in_terminal() {
     }
     eprintln!("verdict: {}.", describe(&list));
     eprint!("verdict: update it now? [Y/n] ");
-    let mut answer = String::new();
-    if std::io::stdin().read_line(&mut answer).is_err() {
+    let Some(confirm) = read_confirmation(&mut std::io::stdin().lock()) else {
         return;
-    }
-    if matches!(
-        answer.trim().to_ascii_lowercase().as_str(),
-        "" | "y" | "yes"
-    ) {
+    };
+    if confirm {
         if let Err(e) = refresh(&list) {
             eprintln!("verdict setup: {e}");
         }
@@ -1112,5 +1174,75 @@ mod tests {
         edit_settings(a, &mut s, "verdict hook", false);
         edit_settings(a, &mut s, "verdict hook", true);
         assert_eq!(s, json!({}));
+    }
+
+    #[test]
+    fn remove_cleans_verdict_hooks_from_any_event_not_just_current_install_events() {
+        let a = claude();
+        let mut s = json!({
+            "hooks": {
+                "Notification": [
+                    { "hooks": [{ "type": "command", "command": "verdict hook" }] }
+                ],
+                "LegacyEvent": [
+                    { "hooks": [
+                        { "type": "command", "command": "/opt/verdict hook" },
+                        { "type": "command", "command": "keep-me" }
+                    ] }
+                ]
+            }
+        });
+        assert!(runs_our_hook(a, &s.to_string()));
+        assert!(edit_settings(a, &mut s, "verdict hook", true));
+        assert!(!runs_our_hook(a, &s.to_string()));
+        assert_eq!(
+            s,
+            json!({
+                "hooks": {
+                    "LegacyEvent": [
+                        { "hooks": [{ "type": "command", "command": "keep-me" }] }
+                    ]
+                }
+            })
+        );
+    }
+
+    #[test]
+    fn write_setup_refuses_non_utf8_settings_without_overwriting() {
+        let a = claude();
+        let dir = crate::testutil::temp_dir("setup-non-utf8");
+        let file = settings_file(a, &dir);
+        let original = b"\xff\xfe{\"theme\":\"dark\"}";
+        std::fs::write(&file, original).unwrap();
+
+        let err = write_setup_in(a, &dir, false, true, false, "verdict hook").unwrap_err();
+        assert!(err.contains(&file.display().to_string()), "{err}");
+        assert_eq!(std::fs::read(&file).unwrap(), original);
+        assert!(!file.with_extension("json.bak-verdict").exists());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn confirmation_treats_eof_as_abort_not_yes() {
+        assert_eq!(read_confirmation(&mut &b""[..]), None);
+        assert_eq!(read_confirmation(&mut &b"\n"[..]), Some(true));
+        assert_eq!(read_confirmation(&mut &b"y\n"[..]), Some(true));
+        assert_eq!(read_confirmation(&mut &b"YES\n"[..]), Some(true));
+        assert_eq!(read_confirmation(&mut &b"n\n"[..]), Some(false));
+    }
+
+    #[test]
+    fn resolve_home_ignores_empty_env_values() {
+        assert_eq!(
+            resolve_home(Some("".into()), Some("/fallback".into())),
+            Some(PathBuf::from("/fallback"))
+        );
+        assert_eq!(resolve_home(Some("".into()), Some("".into())), None);
+        assert_eq!(resolve_home(Some("".into()), None), None);
+        assert_eq!(
+            resolve_home(Some("/home/u".into()), Some("/fallback".into())),
+            Some(PathBuf::from("/home/u"))
+        );
     }
 }

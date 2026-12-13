@@ -319,12 +319,15 @@ fn apply(text: &str, old: &Prefs, new: &Prefs) -> Result<String, String> {
     Ok(doc.to_string())
 }
 
-/// Ask for the preferences and write them, then ask where to add the hooks and
-/// add them. `dry` prints what it would write instead.
-pub fn run(dry: bool) -> Result<(), String> {
-    let dir = crate::highlight::config_dir();
-    let file = dir.join("config.toml");
-    let existing = std::fs::read_to_string(&file).ok();
+/// Read `config.toml` if present, propagating non-`NotFound` I/O and UTF-8
+/// errors instead of silently falling back to `EXAMPLE_CONFIG`, and verify the
+/// resulting text is valid TOML before prompting.
+fn load_config_text(file: &std::path::Path) -> Result<(Option<String>, String), String> {
+    let existing = match std::fs::read_to_string(file) {
+        Ok(t) => Some(t),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(format!("{}: {e}", file.display())),
+    };
     let text = existing
         .clone()
         .unwrap_or_else(|| crate::highlight::EXAMPLE_CONFIG.to_owned());
@@ -335,6 +338,15 @@ pub fn run(dry: bool) -> Result<(), String> {
             file.display()
         )
     })?;
+    Ok((existing, text))
+}
+
+/// Ask for the preferences and write them, then ask where to add the hooks and
+/// add them. `dry` prints what it would write instead.
+pub fn run(dry: bool) -> Result<(), String> {
+    let dir = crate::highlight::config_dir();
+    let file = dir.join("config.toml");
+    let (existing, text) = load_config_text(&file)?;
     let reg = crate::highlight::Registry::load();
     let ctx = Ctx {
         themes: reg.themes.iter().map(|(t, _)| t.clone()).collect(),
@@ -764,5 +776,23 @@ mod tests {
         for line in text.lines().filter(|l| l.starts_with('#')) {
             assert!(out.contains(line), "lost {line}");
         }
+    }
+
+    #[test]
+    fn load_config_text_errors_on_non_utf8_instead_of_falling_back() {
+        let dir = crate::testutil::temp_dir("wizard-non-utf8");
+        let missing = dir.join("missing.toml");
+        let (existing, text) = load_config_text(&missing).unwrap();
+        assert!(existing.is_none());
+        assert_eq!(text, crate::highlight::EXAMPLE_CONFIG);
+
+        let bad = dir.join("config.toml");
+        let raw = b"# caf\xe9\n[review]\norder = \"risk\"\n";
+        std::fs::write(&bad, raw).unwrap();
+        let err = load_config_text(&bad).unwrap_err();
+        assert!(err.contains(&bad.display().to_string()), "{err}");
+        assert_eq!(std::fs::read(&bad).unwrap(), raw);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

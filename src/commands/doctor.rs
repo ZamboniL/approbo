@@ -121,7 +121,7 @@ pub fn run(args: DoctorArgs) -> ExitCode {
     }
 
     // 4. Agent hooks & skills.
-    check_hooks(&mut report);
+    check_hooks(Some(target), &mut report);
 
     // 5. Plugins and syntax grammars.
     check_plugins_and_grammars(&mut report);
@@ -142,15 +142,22 @@ pub fn run(args: DoctorArgs) -> ExitCode {
 }
 
 fn check_global_config(path: &Path, fix: bool, report: &mut Report) {
-    let Ok(mut text) = std::fs::read_to_string(path) else {
-        report.ok(
-            "config",
-            format!(
-                "{} (not created yet; run `verdict init` or `verdict setup`)",
-                path.display()
-            ),
-        );
-        return;
+    let mut text = match std::fs::read_to_string(path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            report.ok(
+                "config",
+                format!(
+                    "{} (not created yet; run `verdict init` or `verdict setup`)",
+                    path.display()
+                ),
+            );
+            return;
+        }
+        Err(e) => {
+            report.fail("config", format!("{}: {e}", path.display()));
+            return;
+        }
     };
 
     if fix {
@@ -190,18 +197,29 @@ fn check_global_config(path: &Path, fix: bool, report: &mut Report) {
         );
         return;
     }
-    if let Some(v) = info.version
-        && v > config::CONFIG_VERSION
-    {
-        report.warn(
-            "config",
-            format!(
-                "{}: version = {v} is newer than supported version {}",
-                path.display(),
-                config::CONFIG_VERSION
-            ),
-        );
-        return;
+    if let Some(v) = info.version {
+        if v > config::CONFIG_VERSION {
+            report.warn(
+                "config",
+                format!(
+                    "{}: version = {v} is newer than supported version {}",
+                    path.display(),
+                    config::CONFIG_VERSION
+                ),
+            );
+            return;
+        }
+        if v < config::CONFIG_VERSION {
+            report.warn(
+                "config",
+                format!(
+                    "{}: version = {v} is older than supported version {}",
+                    path.display(),
+                    config::CONFIG_VERSION
+                ),
+            );
+            return;
+        }
     }
     if info.needs_migration() {
         let mut reasons = Vec::new();
@@ -238,12 +256,19 @@ fn check_global_config(path: &Path, fix: bool, report: &mut Report) {
 
 fn check_repo_config(repo: &Path, report: &mut Report) {
     let path = config::repo_config_path(repo);
-    let Ok(text) = std::fs::read_to_string(&path) else {
-        report.ok(
-            "repo config",
-            format!("no {} in {}", config::REPO_CONFIG_FILE, repo.display()),
-        );
-        return;
+    let text = match std::fs::read_to_string(&path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            report.ok(
+                "repo config",
+                format!("no {} in {}", config::REPO_CONFIG_FILE, repo.display()),
+            );
+            return;
+        }
+        Err(e) => {
+            report.fail("repo config", format!("{}: {e}", path.display()));
+            return;
+        }
     };
     let info = config::inspect(&text);
     if let Some(err) = info.parse_error {
@@ -290,8 +315,8 @@ fn check_repo_config(repo: &Path, report: &mut Report) {
     }
 }
 
-fn check_hooks(report: &mut Report) {
-    let stale = setup::stale();
+fn check_hooks(target: Option<&Path>, report: &mut Report) {
+    let stale = setup::stale_for(target);
     if stale.is_empty() {
         report.ok("hooks", "no out-of-date agent hooks found");
     } else {
@@ -419,5 +444,68 @@ mod tests {
         let mut report = Report::new();
         check_global_config(&path, false, &mut report);
         assert_eq!(report.counts(), (0, 0, 1));
+    }
+
+    #[test]
+    fn check_global_and_repo_config_fail_on_non_utf8_read_errors() {
+        let dir = crate::testutil::temp_dir("doctor-non-utf8");
+        let global = dir.join("config.toml");
+        std::fs::write(&global, b"\xff\xfe[review]\n").unwrap();
+
+        let mut report = Report::new();
+        check_global_config(&global, false, &mut report);
+        assert_eq!(report.counts(), (0, 0, 1));
+
+        let repo_file = config::repo_config_path(&dir);
+        std::fs::write(&repo_file, b"\xff\xfe[review]\n").unwrap();
+        let mut repo_report = Report::new();
+        check_repo_config(&dir, &mut repo_report);
+        assert_eq!(repo_report.counts(), (0, 0, 1));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn check_global_config_warns_when_version_is_below_supported() {
+        let dir = crate::testutil::temp_dir("doctor-version-zero");
+        let path = dir.join("config.toml");
+        std::fs::write(&path, "version = 0\n").unwrap();
+
+        let mut report = Report::new();
+        check_global_config(&path, false, &mut report);
+        assert_eq!(report.counts(), (0, 1, 0));
+        assert!(report.lines[0].2.contains("version = 0"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn check_hooks_inspects_target_repo_not_cwd() {
+        let repo = crate::testutil::repo("doctor-target-hooks");
+        let claude_dir = repo.join(".claude");
+        std::fs::create_dir_all(&claude_dir).unwrap();
+        let settings = claude_dir.join("settings.json");
+        // Older Claude setup: only Stop hook, missing newer hooks and commit permission.
+        std::fs::write(
+            &settings,
+            r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"verdict hook"}]}]}}"#,
+        )
+        .unwrap();
+
+        let mut report = Report::new();
+        check_hooks(Some(&repo), &mut report);
+        let expected = settings.display().to_string();
+        assert!(
+            report
+                .lines
+                .iter()
+                .any(|(status, label, detail)| *status == Status::Warn
+                    && label == "hooks"
+                    && detail.contains(&expected)),
+            "expected stale hook warning for {expected}, got: {:?}",
+            report.lines
+        );
+
+        let _ = std::fs::remove_dir_all(&repo);
     }
 }

@@ -211,9 +211,12 @@ impl Hook {
             self.allow(Event::Stop);
             return;
         }
+        let display_map = hook_session::load(sess)
+            .map(|s| s.display_map)
+            .unwrap_or_default();
         let review_cfg = config::load_for(&review_root);
         if state.gate_bounces < review_cfg.gate_max_bounces
-            && let Some(msg) = gate_message(&review_root, sess, &files, &review_cfg)
+            && let Some(msg) = gate_message(&review_root, sess, &files, &display_map, &review_cfg)
         {
             hook_session::record_gate_bounce(sess);
             println!("{}", self.agent.block_reply(&msg));
@@ -329,12 +332,17 @@ pub fn commit(session: &str, message: &str) -> ExitCode {
 }
 
 /// Split `paths` into:
-/// - `to_add`: paths on disk or currently in the index (safe to pass to `git add -A --`);
-/// - `to_commit`: `to_add` plus paths present in `HEAD` whose deletion is already staged
-///   (e.g. from `git mv` or `git rm`), which `git commit --` must name so the removal
-///   isn't left staged behind.
+/// - `to_add`: paths on disk (including dangling symlinks) or currently in the index
+///   (safe to pass to `git add -A --`, which also unstages staged-then-deleted
+///   untracked files);
+/// - `to_commit`: paths on disk or present in `HEAD` (including tracked deletions
+///   already staged by `git mv` or `git rm`, which `git commit --` must name so the
+///   removal isn't left staged behind).
 ///
-/// A file the session created and deleted again is in none of those and is left out.
+/// A file the session created and deleted again without staging is in neither list.
+/// A file created, staged, and deleted before commit is included in `to_add` (to
+/// unstage it) but omitted from `to_commit` so `git commit --` does not fail on a
+/// pathspec unknown to git.
 fn known_paths<'a>(
     repo: &Path,
     paths: &'a [String],
@@ -356,11 +364,13 @@ fn known_paths<'a>(
     let mut to_add = Vec::new();
     let mut to_commit = Vec::new();
     for p in paths {
-        let on_disk_or_index = repo.join(p).exists() || indexed.contains(p.as_bytes());
-        if on_disk_or_index {
+        let on_disk = git::on_disk(repo, p);
+        let in_index = indexed.contains(p.as_bytes());
+        let committed = in_head.contains(p.as_bytes());
+        if on_disk || in_index {
             to_add.push(p.as_str());
-            to_commit.push(p.as_str());
-        } else if in_head.contains(p.as_bytes()) {
+        }
+        if on_disk || committed {
             to_commit.push(p.as_str());
         }
     }
@@ -456,12 +466,78 @@ fn try_commit(session: &str, message: &str) -> Result<Vec<String>, String> {
     Ok(done)
 }
 
+/// Load agent notes for `files` in `session`, resolving each file to its own git
+/// repository when `display_map` spans multiple repositories and remapping
+/// repo-relative note paths to match `FileDiff.path`.
+fn load_gate_notes(
+    review_root: &Path,
+    session: &str,
+    files: &[crate::diff::FileDiff],
+    display_map: &std::collections::BTreeMap<String, String>,
+) -> crate::notes::NoteFile {
+    let mut per_repo: std::collections::BTreeMap<
+        PathBuf,
+        std::collections::HashMap<String, String>,
+    > = Default::default();
+    for file in files {
+        let Some(abs_str) = display_map.get(&file.path) else {
+            continue;
+        };
+        let abs = hook_session::normalize_path(Path::new(abs_str));
+        let Some(repo_root) = abs
+            .ancestors()
+            .skip(1)
+            .find(|d| d.is_dir())
+            .and_then(git::toplevel)
+            .map(|r| hook_session::normalize_path(&r))
+        else {
+            continue;
+        };
+        let Ok(rel) = abs.strip_prefix(&repo_root) else {
+            continue;
+        };
+        let rel = rel.to_string_lossy().replace('\\', "/");
+        per_repo
+            .entry(repo_root)
+            .or_default()
+            .insert(rel, file.path.clone());
+    }
+    if per_repo.is_empty() {
+        return crate::notes::Live::new(review_root, crate::notes::NoteFile::default())
+            .for_session(Some(session))
+            .read();
+    }
+    let mut combined = crate::notes::NoteFile::default();
+    for (repo_root, rel_to_display) in per_repo {
+        let mut nf = crate::notes::Live::new(&repo_root, crate::notes::NoteFile::default())
+            .for_session(Some(session))
+            .read();
+        nf.files.retain_mut(|f| {
+            let Some(display) = rel_to_display.get(&f.path) else {
+                return false;
+            };
+            f.path.clone_from(display);
+            true
+        });
+        nf.tour.retain_mut(|s| {
+            let Some(display) = rel_to_display.get(&s.path) else {
+                return false;
+            };
+            s.path.clone_from(display);
+            true
+        });
+        combined.merge(nf);
+    }
+    combined
+}
+
 /// Build the pre-stop gate message when `cfg.gate` is enabled and at least one
 /// flag at or above its threshold has no agent note explaining it.
 fn gate_message(
     repo: &Path,
     session: &str,
     files: &[crate::diff::FileDiff],
+    display_map: &std::collections::BTreeMap<String, String>,
     cfg: &config::ReviewConfig,
 ) -> Option<String> {
     let min_sev = match cfg.gate {
@@ -473,12 +549,8 @@ fn gate_message(
         return None;
     }
     let insights = crate::risk::analyze(Some(repo), files, cfg);
-    let placed = crate::notes::place(
-        &crate::notes::Live::new(repo, crate::notes::NoteFile::default())
-            .for_session(Some(session))
-            .read(),
-        files,
-    );
+    let note_file = load_gate_notes(repo, session, files, display_map);
+    let placed = crate::notes::place(&note_file, files);
 
     let mut items = Vec::new();
     for (fi, (file, insight)) in files.iter().zip(&insights).enumerate() {
@@ -595,5 +667,140 @@ mod tests {
             String::from_utf8_lossy(&st)
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn staged_then_deleted_untracked_file_is_unstaged_and_omitted_from_commit() {
+        let dir = repo("hook_staged_deleted_untracked");
+        std::fs::write(dir.join("base.rs"), "fn main() {}\n").unwrap();
+        git(&dir, &["add", "-A"]);
+        git(&dir, &["commit", "-qm", "base"]);
+
+        // Create and stage a new file, then delete it before commit; also edit a real file.
+        std::fs::write(dir.join("ephemeral.rs"), "temp\n").unwrap();
+        git(&dir, &["add", "ephemeral.rs"]);
+        std::fs::remove_file(dir.join("ephemeral.rs")).unwrap();
+        std::fs::write(dir.join("real.rs"), "pub fn ok() {}\n").unwrap();
+
+        let paths: Vec<String> = ["ephemeral.rs", "real.rs"].map(String::from).into();
+        let (to_add, to_commit) = known_paths(&dir, &paths).unwrap();
+        assert_eq!(to_add, ["ephemeral.rs", "real.rs"]);
+        assert_eq!(to_commit, ["real.rs"]);
+
+        let mut add = vec!["add", "-A", "--"];
+        add.extend(&to_add);
+        git(&dir, &add);
+        let mut commit = vec!["commit", "-qm", "commit real only", "--"];
+        commit.extend(&to_commit);
+        git(&dir, &commit);
+
+        let st = crate::git::run(&dir, &["status", "--porcelain"]).unwrap();
+        assert!(
+            st.trim_ascii().is_empty(),
+            "expected clean status, got: {}",
+            String::from_utf8_lossy(&st)
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn includes_untracked_dangling_symlink_in_known_paths() {
+        let dir = repo("hook_dangling_symlink");
+        std::fs::write(dir.join("base.rs"), "fn main() {}\n").unwrap();
+        git(&dir, &["add", "-A"]);
+        git(&dir, &["commit", "-qm", "base"]);
+
+        std::os::unix::fs::symlink("does_not_exist", dir.join("dangling")).unwrap();
+        let paths = vec!["dangling".to_owned()];
+        let (to_add, to_commit) = known_paths(&dir, &paths).unwrap();
+        assert_eq!(to_add, ["dangling"]);
+        assert_eq!(to_commit, ["dangling"]);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn gate_message_loads_and_matches_notes_across_multiple_repos() {
+        let ws = crate::testutil::temp_dir("hook_multi_repo_gate");
+        let frontend = ws.join("frontend");
+        let backend = ws.join("backend");
+        for r in [&frontend, &backend] {
+            std::fs::create_dir_all(r.join("src")).unwrap();
+            git(r, &["init", "-q", "-b", "main"]);
+            git(r, &["config", "user.email", "t@t"]);
+            git(r, &["config", "user.name", "t"]);
+            std::fs::write(r.join("README.md"), "init\n").unwrap();
+            git(r, &["add", "-A"]);
+            git(r, &["commit", "-qm", "init"]);
+        }
+        let fe_file = frontend.join("src/lib.rs");
+        let be_file = backend.join("src/lib.rs");
+        let flagged_body = "#[test]\n#[ignore]\nfn skipped() {}\n";
+        std::fs::write(&fe_file, flagged_body).unwrap();
+        std::fs::write(&be_file, flagged_body).unwrap();
+
+        let make_diff = |display: &str, body: &str| {
+            crate::diff::build_file(crate::diff::Versions {
+                path: display.to_owned(),
+                old_path: None,
+                status: crate::git::Status::Untracked,
+                mode: crate::git::Mode::Regular,
+                old_mode: None,
+                old: Vec::new(),
+                new: Some(body.as_bytes().to_vec()),
+            })
+            .unwrap()
+        };
+        let files = vec![
+            make_diff("frontend/src/lib.rs", flagged_body),
+            make_diff("backend/src/lib.rs", flagged_body),
+        ];
+        let mut display_map = std::collections::BTreeMap::new();
+        display_map.insert(
+            "frontend/src/lib.rs".to_owned(),
+            fe_file.to_string_lossy().into_owned(),
+        );
+        display_map.insert(
+            "backend/src/lib.rs".to_owned(),
+            be_file.to_string_lossy().into_owned(),
+        );
+
+        let cfg = config::ReviewConfig {
+            gate: config::GateLevel::High,
+            gate_max_bounces: 1,
+            ..config::ReviewConfig::default()
+        };
+        let session = "multi-repo-gate-sess";
+
+        // Without notes, both files are flagged even though `ws` is not a git repo.
+        let msg = gate_message(&ws, session, &files, &display_map, &cfg).expect("should gate");
+        assert!(msg.contains("frontend/src/lib.rs"), "{msg}");
+        assert!(msg.contains("backend/src/lib.rs"), "{msg}");
+
+        // Add a note in frontend only: frontend clears, backend remains flagged.
+        crate::notes::update(&frontend, |nf| {
+            nf.set_file_summary("src/lib.rs", "Skip flaky test intentionally");
+        })
+        .unwrap();
+        let msg = gate_message(&ws, session, &files, &display_map, &cfg).expect("backend still");
+        assert!(!msg.contains("frontend/src/lib.rs"), "{msg}");
+        assert!(msg.contains("backend/src/lib.rs"), "{msg}");
+
+        // Add a session-scoped note in backend: gate passes cleanly.
+        crate::notes::update(&backend, |nf| {
+            nf.add(
+                "src/lib.rs",
+                crate::notes::Note {
+                    summary: "Skip backend test until fixture lands".into(),
+                    session: session.into(),
+                    ..crate::notes::Note::default()
+                },
+            );
+        })
+        .unwrap();
+        assert_eq!(gate_message(&ws, session, &files, &display_map, &cfg), None);
+
+        let _ = std::fs::remove_dir_all(&ws);
     }
 }

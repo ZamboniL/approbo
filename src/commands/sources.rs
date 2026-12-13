@@ -95,16 +95,20 @@ pub fn show(repo: &Path, rev: &str) -> Result<Source, String> {
     })
 }
 
+fn read_patch_from(r: &mut dyn Read) -> Result<String, String> {
+    let mut bytes = Vec::new();
+    r.read_to_end(&mut bytes)
+        .map_err(|e| format!("reading stdin: {e}"))?;
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
 /// The text of a patch file, or of stdin.
 pub fn read_patch(file: Option<&str>) -> Result<(String, String), String> {
     match file {
-        None | Some("-") => {
-            let mut t = String::new();
-            std::io::stdin()
-                .read_to_string(&mut t)
-                .map_err(|e| format!("reading stdin: {e}"))?;
-            Ok((t, "a patch from stdin".into()))
-        }
+        None | Some("-") => Ok((
+            read_patch_from(&mut std::io::stdin())?,
+            "a patch from stdin".into(),
+        )),
         Some(p) => {
             let bytes = std::fs::read(p).map_err(|e| format!("{p}: {e}"))?;
             Ok((
@@ -141,6 +145,8 @@ pub struct PrRef {
     pub number: u64,
     pub slug: Option<String>,
     pub host: Option<String>,
+    /// True when the URL explicitly used GitLab's `merge_requests` path.
+    pub gitlab: bool,
 }
 
 /// `123`, `#123`, `owner/repo#123`, or `https://github.com/owner/repo/pull/123`.
@@ -154,12 +160,13 @@ pub fn parse_pr(spec: &str) -> Result<PrRef, String> {
         // A link copied from the page can carry `?w=1` or `#issuecomment-…`.
         let rest = rest.split(['?', '#']).next().unwrap_or(rest);
         let parts: Vec<&str> = rest.trim_end_matches('/').split('/').collect();
-        // host/owner/repo/pull/N[/files...]
+        // host/owner/repo/pull/N[/files...] or host/owner/repo/merge_requests/N
         if parts.len() >= 5 && (parts[3] == "pull" || parts[3] == "merge_requests") {
             return Ok(PrRef {
                 number: parts[4].parse().map_err(|_| bad())?,
                 slug: Some(format!("{}/{}", parts[1], parts[2])),
                 host: Some(parts[0].to_owned()),
+                gitlab: parts[3] == "merge_requests",
             });
         }
         // GitLab: host/group/project/-/merge_requests/N
@@ -175,6 +182,7 @@ pub fn parse_pr(spec: &str) -> Result<PrRef, String> {
                     .map_err(|_| bad())?,
                 slug: Some(parts[1..i - 1].join("/")),
                 host: Some(parts[0].to_owned()),
+                gitlab: true,
             });
         }
         return Err(bad());
@@ -184,11 +192,13 @@ pub fn parse_pr(spec: &str) -> Result<PrRef, String> {
             number: n.parse().map_err(|_| bad())?,
             slug: Some(slug.to_owned()),
             host: None,
+            gitlab: false,
         }),
         _ => Ok(PrRef {
             number: spec.trim_start_matches('#').parse().map_err(|_| bad())?,
             slug: None,
             host: None,
+            gitlab: false,
         }),
     }
 }
@@ -281,25 +291,28 @@ pub fn pr(
             .map(|(n, _)| n.clone())
             .ok_or("this repository has no remote to fetch the pull request from")?,
     };
-    let gitlab = r.host.as_deref().is_some_and(|h| h.contains("gitlab"))
-        || all
-            .iter()
-            .any(|(n, u)| *n == remote && u.contains("gitlab"));
+    let gitlab = is_gitlab(&r, &remote, &all);
     let refspec = if gitlab {
         format!("refs/merge-requests/{}/head", r.number)
     } else {
         format!("refs/pull/{}/head", r.number)
     };
     eprintln!("verdict: fetching {refspec} from {remote}");
-    git::run(repo, &["fetch", "--quiet", "--no-tags", &remote, &refspec])
+    git::run(repo, &["fetch", "--quiet", "--no-tags", "--", &remote, &refspec])
         .map_err(|e| format!("could not fetch pull request {}: {e}", r.number))?;
     let head = rev_parse(repo, "FETCH_HEAD")?;
     let base = match base {
         Some(b) => b.to_owned(),
-        None => gh_base(repo, &r).unwrap_or_else(|| default_branch(repo, &remote)),
+        None => (!gitlab)
+            .then(|| gh_base(repo, &r))
+            .flatten()
+            .unwrap_or_else(|| default_branch(repo, &remote)),
     };
+    if base.starts_with('-') {
+        return Err(format!("invalid base branch name `{base}`"));
+    }
     // Fetch the base too, so the merge base is current.
-    let base_rev = if git::run(repo, &["fetch", "--quiet", "--no-tags", &remote, &base]).is_ok() {
+    let base_rev = if git::run(repo, &["fetch", "--quiet", "--no-tags", "--", &remote, &base]).is_ok() {
         rev_parse(repo, "FETCH_HEAD")?
     } else {
         rev_parse(repo, &base)
@@ -331,6 +344,16 @@ pub fn pr(
         },
         github,
     ))
+}
+
+/// Whether `r` targets a GitLab merge request (either explicitly via its URL
+/// path, or via a host/remote URL containing `"gitlab"`).
+fn is_gitlab(r: &PrRef, remote: &str, all: &[(String, String)]) -> bool {
+    r.gitlab
+        || r.host.as_deref().is_some_and(|h| h.contains("gitlab"))
+        || all
+            .iter()
+            .any(|(n, u)| n == remote && u.contains("gitlab"))
 }
 
 /// The remote's default branch name: from `refs/remotes/R/HEAD`, else main or
@@ -489,16 +512,15 @@ pub fn read_pager(r: &mut dyn Read, sniff: usize, max: usize) -> Paged {
             }
         }
     };
-    let is_diff =
-        |buf: &[u8]| diff::looks_like_diff(&diff::strip_ansi(&String::from_utf8_lossy(buf)));
+    let mut sniffer = diff::DiffSniffer::default();
     let mut done = false;
-    while !is_diff(&buf) && buf.len() < sniff {
+    while !sniffer.feed(&buf) && buf.len() < sniff {
         if !more(&mut buf) {
             done = true;
             break;
         }
     }
-    if !is_diff(&buf) {
+    if !sniffer.finish(&buf) {
         return Paged::Text {
             head: buf,
             done,
@@ -588,7 +610,8 @@ mod tests {
             PrRef {
                 number: 123,
                 slug: None,
-                host: None
+                host: None,
+                gitlab: false,
             }
         );
         assert_eq!(parse_pr("#7").unwrap().number, 7);
@@ -743,5 +766,101 @@ mod tests {
                 .number,
             9
         );
+    }
+
+    #[test]
+    fn self_hosted_gitlab_mr_urls_are_identified_as_gitlab() {
+        let r = parse_pr("https://git.company.com/team/app/-/merge_requests/42").unwrap();
+        assert_eq!(r.number, 42);
+        assert_eq!(r.slug.as_deref(), Some("team/app"));
+        assert_eq!(r.host.as_deref(), Some("git.company.com"));
+        assert!(r.gitlab);
+        assert!(is_gitlab(
+            &r,
+            "origin",
+            &[("origin".into(), "https://git.company.com/team/app.git".into())]
+        ));
+
+        let r2 = parse_pr("https://git.company.com/team/app/merge_requests/7").unwrap();
+        assert!(r2.gitlab);
+        assert!(is_gitlab(&r2, "origin", &[]));
+
+        let gh = parse_pr("https://git.company.com/team/app/pull/7").unwrap();
+        assert!(!gh.gitlab);
+        assert!(!is_gitlab(&gh, "origin", &[]));
+    }
+
+    #[test]
+    fn pr_rejects_option_like_base_branch_names() {
+        let up = testutil::repo("pr-flag-up");
+        std::fs::write(up.join("a.txt"), "base\n").unwrap();
+        git(&up, &["add", "."]);
+        git(&up, &["commit", "-qm", "base"]);
+        git(&up, &["checkout", "-qb", "feature"]);
+        std::fs::write(up.join("a.txt"), "feature\n").unwrap();
+        git(&up, &["commit", "-qam", "feature"]);
+        git(&up, &["update-ref", "refs/pull/1/head", "feature"]);
+        git(&up, &["checkout", "-q", "main"]);
+        let me = testutil::temp_dir("pr-flag-me");
+        git(&me, &["clone", "-q", up.to_str().unwrap(), "."]);
+
+        let err = pr(&me, "1", Some("--upload-pack=false")).unwrap_err();
+        assert!(err.contains("invalid base branch"), "{err}");
+
+        let _ = std::fs::remove_dir_all(&up);
+        let _ = std::fs::remove_dir_all(&me);
+    }
+
+    #[test]
+    fn read_patch_from_accepts_non_utf8_bytes() {
+        let raw = b"diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n-caf\xe9\n+caf\xe9!\n";
+        let text = read_patch_from(&mut &raw[..]).unwrap();
+        assert!(text.contains("diff --git a/x b/x"));
+        assert!(text.contains('\u{FFFD}'));
+    }
+
+    #[test]
+    fn read_pager_sniffs_incrementally_across_tiny_chunks() {
+        struct TinyReader<'a> {
+            data: &'a [u8],
+            step: usize,
+        }
+        impl Read for TinyReader<'_> {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                let n = self.data.len().min(self.step).min(buf.len());
+                buf[..n].copy_from_slice(&self.data[..n]);
+                self.data = &self.data[n..];
+                Ok(n)
+            }
+        }
+
+        // Colored diff arriving 7 bytes at a time, including a final line without trailing `\n`.
+        let colored = "\x1b[1mdiff --git a/x b/x\x1b[m\n\x1b[36m@@ -1 +1 @@\x1b[m";
+        let mut r = TinyReader {
+            data: colored.as_bytes(),
+            step: 7,
+        };
+        assert_eq!(
+            read_pager(&mut r, 4096, 1 << 20),
+            Paged::Diff(colored.to_owned())
+        );
+
+        // Large non-diff text arriving in small chunks stops promptly at `sniff`.
+        let text = "plain log line\n".repeat(4000);
+        let mut r = TinyReader {
+            data: text.as_bytes(),
+            step: 13,
+        };
+        match read_pager(&mut r, 4096, 1 << 20) {
+            Paged::Text {
+                head,
+                done,
+                too_big,
+            } => {
+                assert!(head.len() >= 4096 && head.len() < 4096 + 64);
+                assert!(!done && !too_big);
+            }
+            other => panic!("expected Text, got {other:?}"),
+        }
     }
 }

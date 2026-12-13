@@ -199,11 +199,10 @@ pub fn run(opts: Opts) -> Result<(), String> {
             }
         }
     }
-    let Some(ui::Outcome {
-        message: Some(m),
-        asked,
-        ..
-    }) = outcome
+    let Some(outcome) = outcome else {
+        return Ok(());
+    };
+    let Some(m) = finish_session_outcome(picked.as_ref().map(|(id, _)| id.as_str()), outcome)
     else {
         return Ok(());
     };
@@ -214,14 +213,24 @@ pub fn run(opts: Opts) -> Result<(), String> {
         }
     }
     match &picked {
-        Some((id, state)) => {
-            hook_session::set_asked(id, asked);
+        Some((_, state)) => {
             let said = hook_session::deliver(state, &m, &cfg.terminal);
             eprintln!("verdict: {said}");
         }
         None => print!("{m}"),
     }
     Ok(())
+}
+
+/// Persist the session's `asked` follow-ups from a submitted review `outcome`
+/// (clearing stale entries when approved without feedback) and return the
+/// feedback message to deliver, if any.
+fn finish_session_outcome(session_id: Option<&str>, outcome: ui::Outcome) -> Option<String> {
+    let ui::Outcome { message, asked, .. } = outcome;
+    if let Some(id) = session_id {
+        hook_session::set_asked(id, if message.is_some() { asked } else { Vec::new() });
+    }
+    message
 }
 
 /// `pathspec` (paths relative to the current directory) as repo paths.
@@ -235,4 +244,57 @@ fn repo_paths(pathspec: &[String], repo: &Path) -> Vec<String> {
                 .unwrap_or_else(|| p.trim_start_matches("./").to_owned())
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn approved_session_review_clears_stale_asked_follow_ups() {
+        let dir = crate::testutil::repo("manual_clear_asked");
+        let id = format!(
+            "manual-clear-asked-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        );
+        hook_session::prompt_submit(&id, "claude", &dir, None, "hi");
+        let stale = vec![crate::followup::Asked {
+            path: "a.rs".into(),
+            kind: crate::followup::AskKind::Comment,
+            note: "why?".into(),
+            line: Some(1),
+        }];
+        hook_session::set_asked(&id, stale.clone());
+        assert_eq!(hook_session::load(&id).unwrap().asked, stale);
+
+        // Submitting an approval with no feedback clears prior asked items.
+        let msg = finish_session_outcome(
+            Some(&id),
+            ui::Outcome {
+                message: None,
+                asked: Vec::new(),
+                github: None,
+            },
+        );
+        assert_eq!(msg, None);
+        assert!(hook_session::load(&id).unwrap().asked.is_empty());
+
+        // Submitting feedback persists the new asked items.
+        let msg = finish_session_outcome(
+            Some(&id),
+            ui::Outcome {
+                message: Some("please fix".into()),
+                asked: stale.clone(),
+                github: None,
+            },
+        );
+        assert_eq!(msg.as_deref(), Some("please fix"));
+        assert_eq!(hook_session::load(&id).unwrap().asked, stale);
+
+        hook_session::remove(&id);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
