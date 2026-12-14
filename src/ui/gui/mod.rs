@@ -2,6 +2,7 @@
 //! egui review window.
 
 mod backend;
+mod badge;
 mod capture;
 mod chrome;
 mod code;
@@ -438,6 +439,7 @@ fn run_with_inbox(
                 inbox,
                 update,
                 git_panel: GitPanelState::default(),
+                badge: badge::Badge::default(),
                 pending_inbox_reload: false,
             }))
         }),
@@ -615,6 +617,8 @@ struct App {
     update: UpdateState,
     /// Read-only Git history sidebar tab state.
     git_panel: GitPanelState,
+    /// The count of files left to review, shown on the window's icon.
+    badge: badge::Badge,
 }
 
 /// Where the diff view was scrolled, by file. The scroll offset is in pixels, so a
@@ -1686,6 +1690,9 @@ impl eframe::App for App {
         }
         self.r.poll();
         self.update.poll();
+        if self.capture.is_none() {
+            self.badge.sync(&ctx, self.r.files_pending());
+        }
         if self.r.auto_reload
             || self.r.live_active()
             || self.update.is_busy()
@@ -2047,6 +2054,7 @@ mod tests {
             inbox: None,
             update: UpdateState::idle(),
             git_panel: GitPanelState::default(),
+            badge: badge::Badge::default(),
             pending_inbox_reload: false,
         };
         let ctx = egui::Context::default();
@@ -2123,6 +2131,7 @@ mod tests {
             inbox: None,
             update: UpdateState::idle(),
             git_panel: GitPanelState::default(),
+            badge: badge::Badge::default(),
             pending_inbox_reload: false,
         }
     }

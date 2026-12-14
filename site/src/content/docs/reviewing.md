@@ -98,6 +98,11 @@ wide enough) in [`[ui]`](configuration.md#ui).
 
 ![The split view](images/split.png)
 
+While files are still waiting for your decision, the window's icon in the
+taskbar or dock shows how many (99 at most, then `9+`). It goes back to the
+normal icon once every file is decided. The terminal interface has no icon, so
+this is window-only.
+
 In the window, the sun/moon button in the top bar toggles between the dark
 **Graphite** and light **Stone Light** themes and remembers your choice between
 runs.
