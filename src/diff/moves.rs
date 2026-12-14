@@ -586,16 +586,8 @@ mod tests {
         assert_eq!(line_counts(&lines), [("}", 3), ("x", 1)]);
         // Four closing braces don't make a block with one brace a move.
         let mut files = vec![
-            make_file(
-                "a.rs",
-                "keep\n}\n}\n}\n}\nalpha();\n",
-                "keep\n",
-            ),
-            make_file(
-                "b.rs",
-                "keep\n",
-                "keep\nbeta();\n}\ngamma();\ndelta();\n",
-            ),
+            make_file("a.rs", "keep\n}\n}\n}\n}\nalpha();\n", "keep\n"),
+            make_file("b.rs", "keep\n", "keep\nbeta();\n}\ngamma();\ndelta();\n"),
         ];
         annotate(&mut files);
         assert_eq!(files[0].hunks[0].mechanical, None);

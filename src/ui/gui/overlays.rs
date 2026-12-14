@@ -1091,8 +1091,7 @@ mod tests {
         // Frame 1: focus the TextEdit.
         let mut out1 = ctx.run_ui(egui::RawInput::default(), |ui| {
             let resp = ui.add(
-                egui::TextEdit::singleline(&mut cp.query)
-                    .id(egui::Id::unique("test_cp_input")),
+                egui::TextEdit::singleline(&mut cp.query).id(egui::Id::unique("test_cp_input")),
             );
             if std::mem::take(&mut focus_picker) {
                 resp.request_focus();
@@ -1113,8 +1112,7 @@ mod tests {
         let mut out2 = ctx.run_ui(raw, |ui| {
             let enter = ui.input(|i| i.key_pressed(Key::Enter));
             let resp = ui.add(
-                egui::TextEdit::singleline(&mut cp.query)
-                    .id(egui::Id::unique("test_cp_input")),
+                egui::TextEdit::singleline(&mut cp.query).id(egui::Id::unique("test_cp_input")),
             );
             if resp.changed() {
                 cp.edited();

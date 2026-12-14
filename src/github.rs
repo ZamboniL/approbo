@@ -477,7 +477,8 @@ mod tests {
         };
 
         // Comment-only on a placeholder hunk must still produce a review.
-        let f_comment = placeholder_file("logo.png", "binary file", Decision::Comment, "looks crisp");
+        let f_comment =
+            placeholder_file("logo.png", "binary file", Decision::Comment, "looks crisp");
         let r = review(&[f_comment], "", &target()).unwrap();
         assert_eq!(r["event"], "COMMENT");
         let body = r["body"].as_str().unwrap();
@@ -495,7 +496,8 @@ mod tests {
         assert!(body.contains("why +x?"), "{body}");
 
         // Reject on a placeholder hunk must request changes and include note in body.
-        let f_reject = placeholder_file("empty.txt", "new empty file", Decision::Reject, "drop this");
+        let f_reject =
+            placeholder_file("empty.txt", "new empty file", Decision::Reject, "drop this");
         let r = review(&[f_reject], "", &target()).unwrap();
         assert_eq!(r["event"], "REQUEST_CHANGES");
         let body = r["body"].as_str().unwrap();

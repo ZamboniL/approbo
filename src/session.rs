@@ -307,7 +307,9 @@ pub fn repo_path(repo: &Path, path: &Path) -> Option<String> {
     let abs = if let Ok(c) = std::fs::canonicalize(path) {
         c
     } else {
-        let base = path.ancestors().find(|a| !a.as_os_str().is_empty() && a.exists())?;
+        let base = path
+            .ancestors()
+            .find(|a| !a.as_os_str().is_empty() && a.exists())?;
         let rest = path.strip_prefix(base).ok()?;
         let mut abs = std::fs::canonicalize(base).ok()?;
         for c in rest.components() {
@@ -324,7 +326,8 @@ pub fn repo_path(repo: &Path, path: &Path) -> Option<String> {
         }
         abs
     };
-    let rel = abs.strip_prefix(repo).ok()?;
+    let repo = std::fs::canonicalize(repo).unwrap_or_else(|_| repo.to_path_buf());
+    let rel = abs.strip_prefix(&repo).ok()?;
     let mut parts = Vec::new();
     for c in rel.components() {
         match c {
@@ -675,7 +678,10 @@ mod tests {
             Some("a/c/new.rs")
         );
         // `..` after a missing directory must never escape the repo root.
-        assert_eq!(repo_path(&repo, &repo.join("nonexistent/../../outside.txt")), None);
+        assert_eq!(
+            repo_path(&repo, &repo.join("nonexistent/../../outside.txt")),
+            None
+        );
         assert_eq!(repo_path(&repo, &repo.join("../outside.txt")), None);
 
         #[cfg(unix)]

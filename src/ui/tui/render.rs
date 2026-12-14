@@ -349,11 +349,7 @@ impl App {
                 _ => ("✗", pal::RED),
             };
             buf.set_string(area.x, area.y, sym, fg(col));
-        } else if h
-            .comments
-            .iter()
-            .any(|c| (c.first..=c.last).contains(&li))
-        {
+        } else if h.comments.iter().any(|c| (c.first..=c.last).contains(&li)) {
             buf.set_string(area.x, area.y, "●", fg(pal::AMBER));
         }
     }

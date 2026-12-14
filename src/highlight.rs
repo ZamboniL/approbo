@@ -1202,7 +1202,10 @@ mod tests {
 
         let r = Registry::load_from(&dir);
         let joined = r.warnings.join("\n");
-        assert!(joined.contains("arr.json") && joined.contains("JSON object"), "{joined}");
+        assert!(
+            joined.contains("arr.json") && joined.contains("JSON object"),
+            "{joined}"
+        );
         assert!(
             joined.contains("arr.tmLanguage") && joined.contains("JSON object"),
             "{joined}"
@@ -1246,7 +1249,10 @@ mod tests {
             .collect();
         assert_eq!(rust_entries.len(), 1, "{rust_entries:?}");
         assert_eq!(rust_entries[0].0, "Rust");
-        assert!(rust_entries[0].1.iter().any(|a| a == "rs"), "{rust_entries:?}");
+        assert!(
+            rust_entries[0].1.iter().any(|a| a == "rs"),
+            "{rust_entries:?}"
+        );
 
         let dark_plus: Vec<_> = r
             .themes
@@ -1273,8 +1279,14 @@ mod tests {
         )
         .unwrap();
         let r = Registry::load_from(&dir);
-        assert_eq!(r.lang_for(r"dir\Dockerfile", None).as_deref(), Some("docker"));
-        assert_eq!(r.lang_for(r"dir.py\Makefile", None).as_deref(), Some("make"));
+        assert_eq!(
+            r.lang_for(r"dir\Dockerfile", None).as_deref(),
+            Some("docker")
+        );
+        assert_eq!(
+            r.lang_for(r"dir.py\Makefile", None).as_deref(),
+            Some("make")
+        );
         assert_eq!(r.lang_for(r"src\main.rs", None).as_deref(), Some("rust"));
         assert_eq!(
             r.lang_for(r"docker\a\x.env", None).as_deref(),

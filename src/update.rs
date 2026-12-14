@@ -1106,10 +1106,7 @@ mod tests {
         // Multi-digit numeric prerelease identifiers compare numerically.
         assert!(is_newer("0.5.0-rc.2", "0.5.0-rc.10"));
         assert!(!is_newer("0.5.0-rc.10", "0.5.0-rc.2"));
-        assert!(is_newer(
-            "0.5.0-rc.100",
-            "0.5.0-rc.999999999999999999999"
-        ));
+        assert!(is_newer("0.5.0-rc.100", "0.5.0-rc.999999999999999999999"));
 
         // Canonical SemVer 2.0.0 §11.4 precedence chain.
         let chain = [
@@ -1157,7 +1154,11 @@ mod tests {
             ]
         );
         // Neither path is interpolated into the PowerShell command arguments.
-        assert!(!args.iter().any(|a| a.contains("Jane Doe") || a.contains("calc")));
+        assert!(
+            !args
+                .iter()
+                .any(|a| a.contains("Jane Doe") || a.contains("calc"))
+        );
 
         let envs: std::collections::HashMap<_, _> = cmd
             .get_envs()
@@ -1238,11 +1239,13 @@ mod tests {
         }
 
         // Valid tags with prerelease / build metadata pass.
-        assert!(parse_release_json(
-            r#"{"tag_name":"v0.5.0-rc.1+build.42"}"#,
-            Some("x86_64-unknown-linux-gnu")
-        )
-        .is_ok());
+        assert!(
+            parse_release_json(
+                r#"{"tag_name":"v0.5.0-rc.1+build.42"}"#,
+                Some("x86_64-unknown-linux-gnu")
+            )
+            .is_ok()
+        );
 
         // Non-HTTPS asset URL in release JSON is rejected.
         let bad_asset = r#"{
@@ -1300,9 +1303,11 @@ mod tests {
             Some("--")
         );
         assert!(get_args.windows(2).any(|w| w == ["--proto", "=http,https"]));
-        assert!(get_args
-            .windows(2)
-            .any(|w| w == ["--proto-redir", "=http,https"]));
+        assert!(
+            get_args
+                .windows(2)
+                .any(|w| w == ["--proto-redir", "=http,https"])
+        );
 
         let dl_url = "https://example.test/archive.tar.gz";
         let dl_args: Vec<_> = build_curl_download_cmd(dl_url, Path::new("out.tar.gz"))

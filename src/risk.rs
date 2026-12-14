@@ -2241,7 +2241,12 @@ mod tests {
 
         // analyze_fast passes None and still flags known deleted test files.
         let fast = analyze_fast(&[del_test], &ReviewConfig::default());
-        assert!(fast[0].flags.iter().any(|f| f.kind == FlagKind::TestRemoved));
+        assert!(
+            fast[0]
+                .flags
+                .iter()
+                .any(|f| f.kind == FlagKind::TestRemoved)
+        );
     }
 
     #[test]

@@ -177,7 +177,11 @@ mod tests {
 
     #[test]
     fn terminal_array_discards_empty_command_and_trims_program() {
-        assert!(parse_ui_config("[ui]\nterminal = [\"\"]\n").terminal.is_empty());
+        assert!(
+            parse_ui_config("[ui]\nterminal = [\"\"]\n")
+                .terminal
+                .is_empty()
+        );
         assert!(
             parse_ui_config("[ui]\nterminal = [\"   \"]\n")
                 .terminal

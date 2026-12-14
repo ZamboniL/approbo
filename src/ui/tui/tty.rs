@@ -295,26 +295,35 @@ mod tests {
     #[test]
     fn leave_writer_clears_kbd_and_does_not_double_pop() {
         let mut pop_seq = Vec::new();
-        execute!(&mut pop_seq, PopKeyboardEnhancementFlags).unwrap();
-        let pop_s = String::from_utf8(pop_seq).unwrap();
+        // Legacy Windows consoles without VT support return Unsupported here;
+        // `leave_writer` ignores that error and still clears `kbd`.
+        let pop_s = match execute!(&mut pop_seq, PopKeyboardEnhancementFlags) {
+            Ok(()) => Some(String::from_utf8(pop_seq).unwrap()),
+            Err(e) if e.kind() == std::io::ErrorKind::Unsupported => None,
+            Err(e) => panic!("unexpected PopKeyboardEnhancementFlags error: {e}"),
+        };
 
         let mut kbd = true;
         let mut first = Vec::new();
         leave_writer(&mut first, &mut kbd);
         assert!(!kbd);
-        let first_s = String::from_utf8_lossy(&first);
-        assert!(
-            first_s.contains(&pop_s),
-            "expected PopKeyboardEnhancementFlags ({pop_s:?}) on first leave: {first_s:?}"
-        );
+        if let Some(ref pop_s) = pop_s {
+            let first_s = String::from_utf8_lossy(&first);
+            assert!(
+                first_s.contains(pop_s),
+                "expected PopKeyboardEnhancementFlags ({pop_s:?}) on first leave: {first_s:?}"
+            );
+        }
 
         let mut second = Vec::new();
         leave_writer(&mut second, &mut kbd);
         assert!(!kbd);
-        let second_s = String::from_utf8_lossy(&second);
-        assert!(
-            !second_s.contains(&pop_s),
-            "PopKeyboardEnhancementFlags emitted twice: {second_s:?}"
-        );
+        if let Some(ref pop_s) = pop_s {
+            let second_s = String::from_utf8_lossy(&second);
+            assert!(
+                !second_s.contains(pop_s),
+                "PopKeyboardEnhancementFlags emitted twice: {second_s:?}"
+            );
+        }
     }
 }

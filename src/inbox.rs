@@ -70,6 +70,14 @@ impl LaunchLock {
     }
 }
 
+impl Drop for LaunchLock {
+    fn drop(&mut self) {
+        // Unlock explicitly before closing the fd so an in-flight forked child
+        // (between fork and exec) cannot keep the advisory lock held.
+        let _ = self._file.unlock();
+    }
+}
+
 fn spawn_detached_inbox() -> bool {
     let Ok(exe) = std::env::current_exe() else {
         return false;
@@ -641,7 +649,7 @@ pub struct Inbox {
 }
 
 impl Inbox {
-    #[cfg(test)]
+    #[cfg(all(test, feature = "gui"))]
     pub fn for_test(items: Vec<InboxItem>, active_id: Option<String>) -> Self {
         Self {
             lease: None,

@@ -1488,7 +1488,11 @@ mod tests {
             &f,
             [
                 user(r#""do both""#),
-                tool("1", "Agent", r#"{"description":"helper","prompt":"edit sub"}"#),
+                tool(
+                    "1",
+                    "Agent",
+                    r#"{"description":"helper","prompt":"edit sub"}"#,
+                ),
                 started("1", "helper1"),
                 tool("2", "Edit", &format!(r#"{{"file_path":"{main_f}"}}"#)),
             ]
@@ -1509,7 +1513,10 @@ mod tests {
 
         let t = read(&f, &repo, None, None).unwrap();
         let seqs: Vec<usize> = t.edits.iter().map(|e| e.seq).collect();
-        assert!(seqs.windows(2).all(|w| w[0] <= w[1]), "edits not sorted: {t:?}");
+        assert!(
+            seqs.windows(2).all(|w| w[0] <= w[1]),
+            "edits not sorted: {t:?}"
+        );
         assert_eq!(t.unchecked(), vec!["sub.rs", "main.rs"]);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1544,12 +1551,20 @@ mod tests {
         // Historical named file + unrelated unnamed file.
         std::fs::write(
             sub.join("agent-old.jsonl"),
-            [user(r#""old task""#), tool("8", "Write", r#"{"file_path":"/x"}"#)].join("\n"),
+            [
+                user(r#""old task""#),
+                tool("8", "Write", r#"{"file_path":"/x"}"#),
+            ]
+            .join("\n"),
         )
         .unwrap();
         std::fs::write(
             sub.join("agent-orphan.jsonl"),
-            [user(r#""orphan""#), tool("7", "Write", r#"{"file_path":"/y"}"#)].join("\n"),
+            [
+                user(r#""orphan""#),
+                tool("7", "Write", r#"{"file_path":"/y"}"#),
+            ]
+            .join("\n"),
         )
         .unwrap();
         std::fs::write(

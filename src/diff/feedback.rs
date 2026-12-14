@@ -677,8 +677,16 @@ mod tests {
     #[test]
     fn a_partly_rejected_hunk_with_a_comment_or_question_is_written_once() {
         for (decision, label, state) in [
-            (Decision::Comment, "**Comment:** use a constant", "commented"),
-            (Decision::Ask, "**Question:** use a constant", "with a question"),
+            (
+                Decision::Comment,
+                "**Comment:** use a constant",
+                "commented",
+            ),
+            (
+                Decision::Ask,
+                "**Question:** use a constant",
+                "with a question",
+            ),
         ] {
             let mut f = partly_rejected();
             let h = &mut f.hunks[0];
@@ -693,13 +701,19 @@ mod tests {
             assert_eq!(h.decision, decision, "lines still undecided keep it");
             let m = feedback(std::slice::from_ref(&f), "", &git::Source::Worktree).unwrap();
             assert!(m.contains("## Rejected"), "{m}");
-            assert!(!m.contains("## Comments") && !m.contains("## Questions"), "{m}");
+            assert!(
+                !m.contains("## Comments") && !m.contains("## Questions"),
+                "{m}"
+            );
             assert_eq!(m.matches("use a constant").count(), 1, "{m}");
             assert_eq!(m.matches("line remark").count(), 1, "{m}");
             assert_eq!(m.matches("```diff\n a\n").count(), 1, "{m}");
             assert!(m.contains(label), "{m}");
             assert!(m.contains(&format!("(partially rejected, {state})")), "{m}");
-            assert!(m.contains("**Rejected lines:**\n```diff\n-b\n+B\n```"), "{m}");
+            assert!(
+                m.contains("**Rejected lines:**\n```diff\n-b\n+B\n```"),
+                "{m}"
+            );
             assert!(!m.contains("Why it was rejected"), "{m}");
         }
     }
@@ -747,10 +761,7 @@ mod tests {
         let mut f = file("x\n", "y\n");
         f.hunks[0].decision = Decision::Reject;
         let extra = Extra {
-            failed_checks: vec![(
-                "make".into(),
-                "```\n~~~~\n## Injected heading\n````".into(),
-            )],
+            failed_checks: vec![("make".into(), "```\n~~~~\n## Injected heading\n````".into())],
             ..Extra::default()
         };
         let m =

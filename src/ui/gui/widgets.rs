@@ -255,11 +255,9 @@ pub(super) fn decision_bar(
                     } else {
                         FontId::proportional(11.5)
                     };
-                    let g = ui.painter().layout_no_wrap(
-                        label.to_owned(),
-                        font,
-                        Color32::PLACEHOLDER,
-                    );
+                    let g =
+                        ui.painter()
+                            .layout_no_wrap(label.to_owned(), font, Color32::PLACEHOLDER);
                     let w = g.size().x + 18.0;
                     let (rect, resp) = ui.allocate_exact_size(vec2(w, 22.0), Sense::click());
                     if ui.is_rect_visible(rect) {
@@ -642,7 +640,10 @@ mod tests {
         let has_violet = out.shapes.iter().any(|s| {
             matches!(&s.shape, egui::Shape::Rect(r) if r.fill == pal.violet && (r.rect.width() - 25.0).abs() < 0.5)
         });
-        assert!(has_violet, "Decision::Ask segment must be painted in pal.violet");
+        assert!(
+            has_violet,
+            "Decision::Ask segment must be painted in pal.violet"
+        );
     }
 
     #[test]

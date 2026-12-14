@@ -960,8 +960,8 @@ mod tests {
 
     #[test]
     fn suggest_editor_keeps_apply_and_discard_within_narrow_viewport() {
-        use super::{HunkCtx, HunkOut, suggest_editor_ui};
         use super::super::theme::Palette;
+        use super::{HunkCtx, HunkOut, suggest_editor_ui};
         use eframe::egui;
 
         let ctx = egui::Context::default();
@@ -1044,7 +1044,13 @@ mod tests {
             egui::CentralPanel::default().show(ui, |ui| {
                 ui.set_max_width(narrow_w);
                 let resp = ui.scope(|ui| {
-                    suggest_editor_ui(ui, &mut buf, "lines 10-42 of src/very/long/path.rs", &c, &mut out);
+                    suggest_editor_ui(
+                        ui,
+                        &mut buf,
+                        "lines 10-42 of src/very/long/path.rs",
+                        &c,
+                        &mut out,
+                    );
                 });
                 frame_rect = resp.response.rect;
             });

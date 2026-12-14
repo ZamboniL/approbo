@@ -298,8 +298,11 @@ pub fn pr(
         format!("refs/pull/{}/head", r.number)
     };
     eprintln!("verdict: fetching {refspec} from {remote}");
-    git::run(repo, &["fetch", "--quiet", "--no-tags", "--", &remote, &refspec])
-        .map_err(|e| format!("could not fetch pull request {}: {e}", r.number))?;
+    git::run(
+        repo,
+        &["fetch", "--quiet", "--no-tags", "--", &remote, &refspec],
+    )
+    .map_err(|e| format!("could not fetch pull request {}: {e}", r.number))?;
     let head = rev_parse(repo, "FETCH_HEAD")?;
     let base = match base {
         Some(b) => b.to_owned(),
@@ -312,7 +315,12 @@ pub fn pr(
         return Err(format!("invalid base branch name `{base}`"));
     }
     // Fetch the base too, so the merge base is current.
-    let base_rev = if git::run(repo, &["fetch", "--quiet", "--no-tags", "--", &remote, &base]).is_ok() {
+    let base_rev = if git::run(
+        repo,
+        &["fetch", "--quiet", "--no-tags", "--", &remote, &base],
+    )
+    .is_ok()
+    {
         rev_parse(repo, "FETCH_HEAD")?
     } else {
         rev_parse(repo, &base)
@@ -351,9 +359,7 @@ pub fn pr(
 fn is_gitlab(r: &PrRef, remote: &str, all: &[(String, String)]) -> bool {
     r.gitlab
         || r.host.as_deref().is_some_and(|h| h.contains("gitlab"))
-        || all
-            .iter()
-            .any(|(n, u)| n == remote && u.contains("gitlab"))
+        || all.iter().any(|(n, u)| n == remote && u.contains("gitlab"))
 }
 
 /// The remote's default branch name: from `refs/remotes/R/HEAD`, else main or
@@ -778,7 +784,10 @@ mod tests {
         assert!(is_gitlab(
             &r,
             "origin",
-            &[("origin".into(), "https://git.company.com/team/app.git".into())]
+            &[(
+                "origin".into(),
+                "https://git.company.com/team/app.git".into()
+            )]
         ));
 
         let r2 = parse_pr("https://git.company.com/team/app/merge_requests/7").unwrap();

@@ -758,7 +758,8 @@ fn feedback_quotes_code_that_contains_a_fence() {
     r.reject("README.md", 0, "not this command");
     let msg = r.submit().unwrap();
     // The quoted diff must not end the message's own code block early.
-    assert!(msg.contains("~~~~"), "{msg}");
+    assert!(msg.contains("````diff\n"), "{msg}");
+    assert!(msg.contains("\n````\n"), "{msg}");
     assert!(msg.contains("not this command"), "{msg}");
     r.finish();
 }

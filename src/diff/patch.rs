@@ -450,8 +450,8 @@ const MAX_SPARSE_PADDING: usize = 1_000_000;
 
 /// Both versions rebuilt from the hunks alone. Lines the patch doesn't show are
 /// blank, the same on both sides, so they diff as unchanged. Once `budget` blank
-/// lines are used up, a gap is one blank line: the hunks stay apart, but their
-/// line numbers are no longer the file's.
+/// lines are used up, a gap between hunks is `2 * CONTEXT + 1` blank lines so the
+/// hunks stay apart, even though their line numbers are no longer the file's.
 fn sparse(hunks: &[PHunk], budget: &mut usize) -> (Vec<String>, Vec<String>) {
     let (mut old, mut new) = (Vec::new(), Vec::new());
     for h in hunks {
@@ -464,7 +464,11 @@ fn sparse(hunks: &[PHunk], budget: &mut usize) -> (Vec<String>, Vec<String>) {
         // Pad the gap before the hunk, the same length on both sides.
         let mut gap = o0.saturating_sub(old.len());
         if gap > *budget {
-            gap = 1;
+            gap = if old.is_empty() {
+                0
+            } else {
+                2 * super::CONTEXT + 1
+            };
         }
         *budget = budget.saturating_sub(gap);
         old.resize(old.len() + gap, "\n".to_owned());
@@ -1272,7 +1276,11 @@ new mode 100755
                  @@ -2000000000,1 +2000000000,1 @@\n-c\n+d\n";
         let f = files_from_patch(p, None).unwrap();
         assert_eq!(f.len(), 1);
-        assert!(f[0].old.len() < 10 && f[0].new.len() < 10, "{}", f[0].old.len());
+        assert!(
+            f[0].old.len() < 10 && f[0].new.len() < 10,
+            "{}",
+            f[0].old.len()
+        );
         assert_eq!(f[0].hunks.len(), 2, "the hunks stay apart");
         // Small gaps keep the file's line numbers.
         let p = "--- a/x\n+++ b/x\n@@ -1000,1 +1000,1 @@\n-a\n+b\n";
@@ -1302,10 +1310,16 @@ new mode 100755
         assert_eq!(rows(&files), ["f Modified"]);
         let f = &files[0];
         assert_eq!((f.old_mode, f.mode), (Some(Mode::Regular), Mode::Symlink));
-        assert_eq!((f.old_bytes.as_slice(), f.new_bytes.as_slice()), (&b"x\n"[..], &b"a.txt"[..]));
+        assert_eq!(
+            (f.old_bytes.as_slice(), f.new_bytes.as_slice()),
+            (&b"x\n"[..], &b"a.txt"[..])
+        );
         // Oldest first too.
         let rev = git(&dir, &["log", "-p", "-2", "--reverse"]);
-        assert_eq!(rows(&files_from_patch(&rev, Some(&dir)).unwrap()), ["f Modified"]);
+        assert_eq!(
+            rows(&files_from_patch(&rev, Some(&dir)).unwrap()),
+            ["f Modified"]
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1332,7 +1346,11 @@ new mode 100755
         }
         let merged = merge_repeats(texts);
         assert_eq!(merged.len(), 3000);
-        assert!(merged.iter().all(|v| v.old == b"0\n" && v.new.as_deref() == Some(&b"2\n"[..])));
+        assert!(
+            merged
+                .iter()
+                .all(|v| v.old == b"0\n" && v.new.as_deref() == Some(&b"2\n"[..]))
+        );
     }
 
     #[test]

@@ -1472,20 +1472,32 @@ fn orphaned_inbox_request_falls_back_to_session_delivery() {
     inbox.quit();
     inbox.finish();
 
-    let resp_path = cfg_dir.join("inbox").join("responses").join("orphan-sess.json");
+    let resp_path = cfg_dir
+        .join("inbox")
+        .join("responses")
+        .join("orphan-sess.json");
     assert!(!resp_path.exists(), "must not leak response for dead hook");
 
-    let state_path = cfg_dir.join("sessions").join("orphan-sess").join("state.json");
-    let state: Value = serde_json::from_str(&std::fs::read_to_string(&state_path).unwrap()).unwrap();
+    let state_path = cfg_dir
+        .join("sessions")
+        .join("orphan-sess")
+        .join("state.json");
+    let state: Value =
+        serde_json::from_str(&std::fs::read_to_string(&state_path).unwrap()).unwrap();
     assert_eq!(state["open"], true);
     let asked = state["asked"].as_array().unwrap();
     assert!(
-        asked.iter().any(|a| a["note"].as_str() == Some("fix orphan")),
+        asked
+            .iter()
+            .any(|a| a["note"].as_str() == Some("fix orphan")),
         "finish_stop should persist asked: {state}"
     );
 
     // Feedback was queued via hook_session::deliver rather than silently dropped.
-    let pending_path = cfg_dir.join("sessions").join("orphan-sess").join("pending.md");
+    let pending_path = cfg_dir
+        .join("sessions")
+        .join("orphan-sess")
+        .join("pending.md");
     let pending = std::fs::read_to_string(&pending_path).unwrap();
     assert!(pending.contains("fix orphan"), "{pending}");
 }
@@ -1518,7 +1530,12 @@ fn inbox_scan_cache_invalidates_on_disk_edit_after_pre_edit() {
             .stderr(std::process::Stdio::piped())
             .spawn()
             .unwrap();
-        child.stdin.take().unwrap().write_all(pre.as_bytes()).unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(pre.as_bytes())
+            .unwrap();
         child.wait_with_output().unwrap()
     };
     assert!(out.status.success(), "{out:?}");
@@ -1598,7 +1615,10 @@ fn hook_routed_submit_finalizes_state_before_reload() {
 
     // Immediately after `submitted` (before quitting or waiting for the hook),
     // `state.json` must already be finalized with `asked` and `turn_to`.
-    let state_path = cfg_dir.join("sessions").join("sync-sess").join("state.json");
+    let state_path = cfg_dir
+        .join("sessions")
+        .join("sync-sess")
+        .join("state.json");
     let state: Value =
         serde_json::from_str(&std::fs::read_to_string(&state_path).unwrap()).unwrap();
     assert_eq!(state["open"], true);

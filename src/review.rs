@@ -1124,22 +1124,22 @@ impl Review {
                 match flag.hunk {
                     Some(h) if h > hi => flag.hunk = Some(h + added),
                     Some(h) if h == hi => {
-                        let remapped = flag
-                            .line
-                            .and_then(|li| old_hunk.lines.get(li))
-                            .and_then(|ol| {
-                                (hi..=hi + added).find_map(|sub| {
-                                    hunks[sub]
-                                        .lines
-                                        .iter()
-                                        .position(|nl| {
-                                            nl.kind == ol.kind
-                                                && nl.old_no == ol.old_no
-                                                && nl.new_no == ol.new_no
-                                        })
-                                        .map(|new_li| (sub, new_li))
-                                })
-                            });
+                        let remapped =
+                            flag.line
+                                .and_then(|li| old_hunk.lines.get(li))
+                                .and_then(|ol| {
+                                    (hi..=hi + added).find_map(|sub| {
+                                        hunks[sub]
+                                            .lines
+                                            .iter()
+                                            .position(|nl| {
+                                                nl.kind == ol.kind
+                                                    && nl.old_no == ol.old_no
+                                                    && nl.new_no == ol.new_no
+                                            })
+                                            .map(|new_li| (sub, new_li))
+                                    })
+                                });
                         match remapped {
                             Some((sub, new_li)) => {
                                 flag.hunk = Some(sub);
@@ -1741,6 +1741,7 @@ impl Review {
     /// Switch the line-diffing algorithm used for all files, recomputing hunks
     /// while preserving decisions and notes on matching hunks. Returns `true`
     /// if the algorithm changed.
+    #[cfg(any(feature = "gui", test))]
     pub fn set_diff_algorithm(&mut self, alg: crate::config::DiffAlgorithm) -> bool {
         if self.diff_algorithm == alg {
             return false;
@@ -2882,10 +2883,18 @@ pub(crate) mod tests {
         };
         r.prepare_fast(&dir);
 
-        let rename_fi = r.files.iter().position(|f| f.path == "new_name.rs").unwrap();
+        let rename_fi = r
+            .files
+            .iter()
+            .position(|f| f.path == "new_name.rs")
+            .unwrap();
         let code_fi = r.files.iter().position(|f| f.path == "code.rs").unwrap();
         assert_eq!(r.files[code_fi].hunks.len(), 2);
-        assert!(r.insight[code_fi].hunk_flags(1).any(|f| f.kind == risk::FlagKind::Todo));
+        assert!(
+            r.insight[code_fi]
+                .hunk_flags(1)
+                .any(|f| f.kind == risk::FlagKind::Todo)
+        );
         assert_eq!(r.notes.on_hunk(code_fi, 1).count(), 1);
 
         // Decide on hunk 0 (the whitespace-only hunk) and set jump_line.
@@ -2897,7 +2906,10 @@ pub(crate) mod tests {
         // Toggle ignore_ws: hunk 0 disappears, hunk 1 becomes hunk 0, unmatched
         // decision is dropped so rev must bump, and renamed file keeps its header.
         r.toggle_ignore_ws();
-        assert!(r.rev > rev_before, "dropping unmatched decision must bump rev");
+        assert!(
+            r.rev > rev_before,
+            "dropping unmatched decision must bump rev"
+        );
         assert_eq!(r.jump_line, None);
         assert_eq!(
             r.files[rename_fi].hunks[0].header,
@@ -2906,7 +2918,9 @@ pub(crate) mod tests {
         assert_eq!(r.files[rename_fi].hunks[0].decision, Approve);
         assert_eq!(r.files[code_fi].hunks.len(), 1);
         assert!(
-            r.insight[code_fi].hunk_flags(0).any(|f| f.kind == risk::FlagKind::Todo),
+            r.insight[code_fi]
+                .hunk_flags(0)
+                .any(|f| f.kind == risk::FlagKind::Todo),
             "risk flag must re-anchor to hunk 0"
         );
         assert_eq!(
@@ -2938,8 +2952,16 @@ pub(crate) mod tests {
         let mut r = Review::new(vec![file("a.rs", old, new)], false, Source::Worktree);
         r.prepare_fast(&dir);
         assert_eq!(r.files[0].hunks.len(), 2);
-        assert!(r.insight[0].hunk_flags(0).any(|f| f.kind == risk::FlagKind::Todo));
-        assert!(r.insight[0].hunk_flags(1).any(|f| f.kind == risk::FlagKind::Todo));
+        assert!(
+            r.insight[0]
+                .hunk_flags(0)
+                .any(|f| f.kind == risk::FlagKind::Todo)
+        );
+        assert!(
+            r.insight[0]
+                .hunk_flags(1)
+                .any(|f| f.kind == risk::FlagKind::Todo)
+        );
 
         // Simulate a background risk pass started before the split.
         let (tx, rx) = mpsc::channel();
@@ -2954,8 +2976,16 @@ pub(crate) mod tests {
         // The TODO from the second half of hunk 0 now lives on sub-hunk 1,
         // and the TODO from old hunk 1 shifted to hunk 2.
         assert_eq!(r.insight[0].hunk_flags(0).count(), 0);
-        assert!(r.insight[0].hunk_flags(1).any(|f| f.kind == risk::FlagKind::Todo));
-        assert!(r.insight[0].hunk_flags(2).any(|f| f.kind == risk::FlagKind::Todo));
+        assert!(
+            r.insight[0]
+                .hunk_flags(1)
+                .any(|f| f.kind == risk::FlagKind::Todo)
+        );
+        assert!(
+            r.insight[0]
+                .hunk_flags(2)
+                .any(|f| f.kind == risk::FlagKind::Todo)
+        );
 
         // Even if a stale channel result were polled with an older generation,
         // poll() must discard it rather than clobbering remapped flags.
@@ -2971,7 +3001,11 @@ pub(crate) mod tests {
         drop(tx);
         assert!(!r.poll());
         assert_eq!(r.insight[0].hunk_flags(0).count(), 0);
-        assert!(r.insight[0].hunk_flags(1).any(|f| f.kind == risk::FlagKind::Todo));
+        assert!(
+            r.insight[0]
+                .hunk_flags(1)
+                .any(|f| f.kind == risk::FlagKind::Todo)
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -3128,7 +3162,7 @@ pub(crate) mod tests {
         ];
         let mut r = Review::new(vec![f], true, Source::Worktree);
         r.toggle_lines();
-        assert_eq!(r.lines.unwrap().right, false);
+        assert!(!r.lines.unwrap().right);
 
         // Stepping down enters Add-only hunk 1 and switches `right` to true.
         r.move_line(true, false);

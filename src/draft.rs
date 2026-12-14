@@ -884,8 +884,10 @@ mod tests {
         d2.reloaded(&mut step1, &before1);
         // Intentionally do not call d2.save(&step1) before the next reload.
         let before2: HashSet<String> = step1.files.iter().map(|f| f.path.clone()).collect();
-        let mut step2 =
-            step1.reloaded_fast(&dir, vec![file("a.txt", OLD, NEW), file("b.txt", "x\n", "y\n")]);
+        let mut step2 = step1.reloaded_fast(
+            &dir,
+            vec![file("a.txt", OLD, NEW), file("b.txt", "x\n", "y\n")],
+        );
         d2.reloaded(&mut step2, &before2);
         assert_eq!(step2.files[0].hunks[0].decision, Decision::Pending);
         let _ = std::fs::remove_dir_all(&dir);
@@ -917,7 +919,13 @@ mod tests {
         }
 
         let files: Vec<FileDiff> = (0..4)
-            .map(|i| file(&format!("f{i}.txt"), &format!("old-{i}\n"), &format!("new-{i}\n")))
+            .map(|i| {
+                file(
+                    &format!("f{i}.txt"),
+                    &format!("old-{i}\n"),
+                    &format!("new-{i}\n"),
+                )
+            })
             .collect();
         let mut all = review(files);
         let (_, restored) = Drafts::open(&dir, &mut all);

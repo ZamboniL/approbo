@@ -213,6 +213,7 @@ const ROUTINE_RUN: usize = 3;
 const NOTES_LISTED: usize = 30;
 
 /// Whether [`sections`] would return at least one section, without allocating.
+#[cfg(any(feature = "tui", test))]
 pub fn has_sections(r: &Review) -> bool {
     r.turn.is_some()
         || !r.notes.tour.is_empty()
@@ -226,6 +227,7 @@ pub fn has_sections(r: &Review) -> bool {
         || r.agent_message.is_some()
 }
 
+#[cfg(any(feature = "tui", test))]
 fn has_agent_notes(r: &Review) -> bool {
     if !r.notes.summary.trim().is_empty() {
         return true;
@@ -234,8 +236,7 @@ fn has_agent_notes(r: &Review) -> bool {
         return false;
     }
     (0..r.files.len()).any(|fi| {
-        r.notes.summary_of(fi).is_some()
-            || r.notes.by_file.get(fi).is_some_and(|n| !n.is_empty())
+        r.notes.summary_of(fi).is_some() || r.notes.by_file.get(fi).is_some_and(|n| !n.is_empty())
     })
 }
 
@@ -905,14 +906,16 @@ mod tests {
             .iter()
             .find(|s| s.title == "Did the agent check its work?")
             .unwrap();
-        assert!(tl
-            .lines
-            .iter()
-            .any(|l| l.text == "edited f39.rs" && l.target == Some(Target::File(39))));
-        assert!(tl
-            .lines
-            .iter()
-            .any(|l| l.text == "edited outside.rs" && l.target.is_none()));
+        assert!(
+            tl.lines
+                .iter()
+                .any(|l| l.text == "edited f39.rs" && l.target == Some(Target::File(39)))
+        );
+        assert!(
+            tl.lines
+                .iter()
+                .any(|l| l.text == "edited outside.rs" && l.target.is_none())
+        );
         let g = glance(&r);
         assert_eq!(
             g[0],

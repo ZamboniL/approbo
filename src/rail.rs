@@ -133,9 +133,7 @@ impl Rail {
             }
         }
         let matcher = cache.matcher.as_ref().unwrap();
-        let visible = self
-            .filter
-            .filter_files_with(&r.files, &r.insight, matcher);
+        let visible = self.filter.filter_files_with(&r.files, &r.insight, matcher);
         let rows: Arc<[RailRow]> = build_rail_rows(
             &r.files,
             &r.insight,
@@ -674,7 +672,10 @@ mod tests {
         let (rows2, shown2) = rail.rows(&r);
         assert_eq!(shown1, 2);
         assert_eq!(shown2, 2);
-        assert!(Arc::ptr_eq(&rows1, &rows2), "repeated frame must reuse cached rows");
+        assert!(
+            Arc::ptr_eq(&rows1, &rows2),
+            "repeated frame must reuse cached rows"
+        );
         assert_eq!(rail.cache.borrow().row_builds, 1);
         assert_eq!(rail.cache.borrow().matcher_compiles, 1);
 
@@ -686,7 +687,11 @@ mod tests {
         assert_eq!(rail.cache.borrow().matcher_compiles, 1);
         assert!(matches!(
             &rows3[0],
-            RailRow::Dir { decided: 1, total: 2, .. }
+            RailRow::Dir {
+                decided: 1,
+                total: 2,
+                ..
+            }
         ));
 
         // Folding a file invalidates the rows cache (updating `all_folded`).
@@ -697,7 +702,10 @@ mod tests {
         assert_eq!(rail.cache.borrow().matcher_compiles, 1);
         assert!(matches!(
             &rows4[0],
-            RailRow::Dir { all_folded: true, .. }
+            RailRow::Dir {
+                all_folded: true,
+                ..
+            }
         ));
 
         // Changing path_query recompiles the matcher and rebuilds rows.

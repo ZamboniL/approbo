@@ -475,7 +475,13 @@ pub(super) struct CommitInspectBackup {
 
 /// What the Git tab's context depends on: `(active_session_id, cur_file, repo,
 /// selected_repo, inspecting_commit)`.
-type GitCtxKey = (Option<String>, Option<String>, PathBuf, Option<PathBuf>, bool);
+type GitCtxKey = (
+    Option<String>,
+    Option<String>,
+    PathBuf,
+    Option<PathBuf>,
+    bool,
+);
 
 /// Which repo and file a Git tab snapshot was loaded for.
 type GitSnapshotKey = (PathBuf, Option<String>);

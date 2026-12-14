@@ -462,8 +462,8 @@ mod tour_batch_tests {
         assert_eq!(batch.tour[0].path, "src/lib.rs");
 
         // Windows-style `.\` prefix in both JSON array and JSON object tour batches.
-        let arr = parse_tour_batch(&repo, &repo, r#"[{"path":".\\src\\a.rs","title":"A"}]"#)
-            .unwrap();
+        let arr =
+            parse_tour_batch(&repo, &repo, r#"[{"path":".\\src\\a.rs","title":"A"}]"#).unwrap();
         assert_eq!(arr[0].path, "src/a.rs");
         let obj = parse_tour_batch(
             &repo,
@@ -474,18 +474,22 @@ mod tour_batch_tests {
         assert_eq!(obj[0].path, "src/b.rs");
 
         // Paths that become empty after stripping `./` or `.\` are rejected.
-        assert!(parse_note_batch(
-            r#"{"files":[{"path":"./","annotations":[{"summary":"hi"}]}]}"#,
-            "Claude",
-            "",
-        )
-        .is_err());
-        assert!(parse_note_batch(
-            r#"{"files":[{"path":".\\","annotations":[{"summary":"hi"}]}]}"#,
-            "Claude",
-            "",
-        )
-        .is_err());
+        assert!(
+            parse_note_batch(
+                r#"{"files":[{"path":"./","annotations":[{"summary":"hi"}]}]}"#,
+                "Claude",
+                "",
+            )
+            .is_err()
+        );
+        assert!(
+            parse_note_batch(
+                r#"{"files":[{"path":".\\","annotations":[{"summary":"hi"}]}]}"#,
+                "Claude",
+                "",
+            )
+            .is_err()
+        );
         assert!(parse_tour_batch(&repo, &repo, r#"{"tour":[{"path":"./","title":"T"}]}"#).is_err());
         assert!(parse_tour_batch(&repo, &repo, r#"[{"path":".\\","title":"T"}]"#).is_err());
 

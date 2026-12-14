@@ -457,7 +457,11 @@ impl App {
     }
 
     /// Launch an external editor for a source file at `file:line`.
-    fn launch_editor(&mut self, tty: &mut Tty, plan: &crate::nav::EditorPlan) -> Result<(), String> {
+    fn launch_editor(
+        &mut self,
+        tty: &mut Tty,
+        plan: &crate::nav::EditorPlan,
+    ) -> Result<(), String> {
         let (res, tty_err) = if plan.is_terminal {
             let run = run_editor_plan(tty, plan);
             (run.result, run.tty_err)

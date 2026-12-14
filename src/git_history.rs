@@ -138,8 +138,11 @@ pub fn load_commit_diff(
         return Err(format!("{hash}: not a commit"));
     }
     let commit_spec = format!("{hash}^{{commit}}");
-    let new_out = git::run(repo_root, &["rev-parse", "--verify", "--quiet", &commit_spec])
-        .map_err(|e| format!("{hash}: not a commit ({e})"))?;
+    let new_out = git::run(
+        repo_root,
+        &["rev-parse", "--verify", "--quiet", &commit_spec],
+    )
+    .map_err(|e| format!("{hash}: not a commit ({e})"))?;
     let new = String::from_utf8_lossy(&new_out).trim().to_owned();
     if new.is_empty() {
         return Err(format!("{hash}: not a commit"));

@@ -489,7 +489,11 @@ mod tests {
         f.hunks.push(stand_in);
         let v = versions(&f);
         assert_eq!(v.len(), 1);
-        assert_eq!(v[0].1.as_ref().unwrap().1, f.new_bytes, "the new file is approved");
+        assert_eq!(
+            v[0].1.as_ref().unwrap().1,
+            f.new_bytes,
+            "the new file is approved"
+        );
 
         // A real change plus a hidden whitespace change elsewhere, both approved.
         let mut g = file(

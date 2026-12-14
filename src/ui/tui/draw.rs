@@ -1508,9 +1508,7 @@ mod tests {
             .unwrap();
         let buf = term.backend().buffer().clone();
         let cursor = term.backend_mut().get_cursor_position().unwrap();
-        let row_text: String = (0..80)
-            .map(|x| buf[(x, cursor.y)].symbol())
-            .collect();
+        let row_text: String = (0..80).map(|x| buf[(x, cursor.y)].symbol()).collect();
         assert!(row_text.contains("1004  abcd"), "row was: {row_text:?}");
         // The cell under the cursor should be 'c' (col 2 of "abcd").
         assert_eq!(buf[(cursor.x, cursor.y)].symbol(), "c");

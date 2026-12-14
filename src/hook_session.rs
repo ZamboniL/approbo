@@ -859,9 +859,7 @@ pub fn load_diffs(
             continue;
         };
         let old_bytes = read_blob(&sdir, base);
-        let exec_bit = roots
-            .get(key)
-            .is_some_and(|r| git::tracks_exec_bit(r));
+        let exec_bit = roots.get(key).is_some_and(|r| git::tracks_exec_bit(r));
         let tracked = base
             .existed
             .then(|| Mode::parse(&base.mode).unwrap_or(Mode::Regular));
@@ -1646,7 +1644,11 @@ mod tests {
 
         let state = load(&id).unwrap();
         assert_eq!(state.committable.len(), count - 4 + 1);
-        assert!(state.committable.contains(&path_key(&normalize_file_path(&extra))));
+        assert!(
+            state
+                .committable
+                .contains(&path_key(&normalize_file_path(&extra)))
+        );
 
         remove(&id);
         let _ = std::fs::remove_dir_all(&repo);
@@ -1704,7 +1706,10 @@ mod tests {
         );
 
         let (_, diffs) = load_diffs(&id, false, None).unwrap();
-        let ext_diff = diffs.iter().find(|d| d.path == "link_ext").expect("link_ext diff");
+        let ext_diff = diffs
+            .iter()
+            .find(|d| d.path == "link_ext")
+            .expect("link_ext diff");
         assert_eq!(ext_diff.mode, Mode::Symlink);
 
         remove(&id);
@@ -1854,7 +1859,11 @@ mod tests {
 
         let state = load(&id).unwrap();
         assert_eq!(state.files.len(), 1);
-        assert!(state.files.contains_key(&path_key(&normalize_file_path(&kept))));
+        assert!(
+            state
+                .files
+                .contains_key(&path_key(&normalize_file_path(&kept)))
+        );
 
         remove(&id);
         let _ = std::fs::remove_dir_all(&repo);

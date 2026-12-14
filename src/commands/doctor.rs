@@ -497,7 +497,12 @@ mod tests {
 
         let mut report = Report::new();
         check_hooks(Some(&repo), &mut report);
-        let expected = settings.display().to_string();
+        let expected = crate::git::toplevel(&repo)
+            .unwrap()
+            .join(".claude")
+            .join("settings.json")
+            .display()
+            .to_string();
         assert!(
             report
                 .lines

@@ -364,7 +364,10 @@ mod tests {
         .unwrap();
         assert_eq!(err, ("alternate screen", "alt screen failed"));
         assert!(raw_disabled.get(), "raw mode must be disabled on error");
-        assert!(!alt_left.get(), "should not leave alt screen if never entered");
+        assert!(
+            !alt_left.get(),
+            "should not leave alt screen if never entered"
+        );
 
         // When both succeed, dropping restores both.
         raw_disabled.set(false);

@@ -387,7 +387,10 @@ fn distribute_suggestion(h: &Hunk, sug: &SuggestedEdit, subs: &mut [Hunk]) -> bo
         if o.is_empty() {
             // An insertion goes to the first sub-hunk it touches, even at its
             // very edge: on a boundary between two, the earlier one.
-            let Some(i) = spans.iter().position(|&(s, e)| s <= o.start && o.start <= e) else {
+            let Some(i) = spans
+                .iter()
+                .position(|&(s, e)| s <= o.start && o.start <= e)
+            else {
                 return false;
             };
             edits[i].push((o.start, o.start, repl));

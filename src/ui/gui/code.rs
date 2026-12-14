@@ -73,7 +73,10 @@ pub(super) fn cache_gen(ctx: &egui::Context) -> u64 {
 /// Clear all cached diff-line galleys (call when files, highlights, gaps, or theme change).
 pub(super) fn clear_galley_cache(ctx: &egui::Context) {
     let cache = ctx.data_mut(|d| {
-        let next_gen = d.get_temp::<u64>(cache_gen_id()).unwrap_or(0).wrapping_add(1);
+        let next_gen = d
+            .get_temp::<u64>(cache_gen_id())
+            .unwrap_or(0)
+            .wrapping_add(1);
         d.insert_temp(cache_gen_id(), next_gen);
         d.get_temp::<GalleyCache>(galley_cache_id())
     });

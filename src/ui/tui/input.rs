@@ -1131,8 +1131,7 @@ pub(super) mod tests {
 
         // Even if `visible` somehow retains stale out-of-bounds indices, clicking
         // the gutter or code pane must not panic.
-        app.visible
-            .push((0, Some(0), (Some(0), Some(0))));
+        app.visible.push((0, Some(0), (Some(0), Some(0))));
         app.mouse(MouseEventKind::Down(MouseButton::Left), 2, 2, false);
         app.mouse(MouseEventKind::Down(MouseButton::Left), 12, 2, false);
 
