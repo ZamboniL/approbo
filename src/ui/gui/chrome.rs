@@ -61,10 +61,13 @@ fn maximized(ctx: &egui::Context) -> bool {
 /// Maximize or restore the window.
 fn set_maximized(ctx: &egui::Context, on: bool) {
     let mut w = wslg(ctx);
-    if !on && let Some(r) = w.restore.take() {
-        place(ctx, r);
+    if !on && (w.restore.is_some() || w.stage != Stage::Idle) {
+        let restore = w.cancel();
         ctx.data_mut(|d| d.insert_temp(wslg_id(), w));
-        return;
+        if let Some(r) = restore {
+            place(ctx, r);
+            return;
+        }
     }
     ctx.send_viewport_cmd(ViewportCommand::Maximized(on));
 }
@@ -91,20 +94,31 @@ struct Wslg {
     stage: Stage,
 }
 
-#[derive(Clone, Copy, Default, PartialEq)]
+impl Wslg {
+    /// Cancel any in-progress WSLg maximize/restore transition and take the saved restore rect.
+    fn cancel(&mut self) -> Option<Rect> {
+        self.stage = Stage::Idle;
+        self.target = None;
+        self.restore.take()
+    }
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Debug)]
 enum Stage {
     #[default]
     Idle,
     /// Maximized: waiting for its place to settle.
     Maximized,
-    /// Asked the window manager to restore it.
-    Restoring,
+    /// Asked the window manager to restore it; counts frames waited so far.
+    Restoring(u8),
     /// Moved to `target`, this many times so far.
     Placing(u8),
 }
 
 /// Times to move the window before giving up on it landing on `target`.
 const PLACE_TRIES: u8 = 5;
+/// Frames to wait for the WM to clear `maximized` before giving up.
+const RESTORE_TRIES: u8 = 20;
 
 fn wslg_id() -> egui::Id {
     egui::Id::unique("verdict wslg maximize")
@@ -112,6 +126,58 @@ fn wslg_id() -> egui::Id {
 
 fn wslg(ctx: &egui::Context) -> Wslg {
     ctx.data(|d| d.get_temp(wslg_id())).unwrap_or_default()
+}
+
+/// Pure state transition for [`wslg_maximize`]; returns viewport commands to emit.
+fn step_wslg(w: &mut Wslg, max: bool, inner: Rect) -> Vec<ViewportCommand> {
+    let mut cmds = Vec::new();
+    let settled = w.last == Some(inner);
+    w.last = Some(inner);
+    match w.stage {
+        Stage::Idle if max => w.stage = Stage::Maximized,
+        Stage::Idle => {
+            if w.restore.is_none() {
+                w.normal = Some(inner);
+            }
+        }
+        Stage::Maximized if !max => {
+            w.stage = Stage::Idle;
+        }
+        Stage::Maximized if settled => {
+            w.target = Some(inner);
+            w.restore = w.normal.or(Some(inner));
+            w.stage = Stage::Restoring(0);
+            cmds.push(ViewportCommand::Maximized(false));
+        }
+        Stage::Restoring(_) if !max && settled => {
+            if let Some(t) = w.target {
+                cmds.push(ViewportCommand::OuterPosition(t.min));
+                cmds.push(ViewportCommand::InnerSize(t.size()));
+            }
+            w.stage = Stage::Placing(1);
+        }
+        Stage::Restoring(n) if n >= RESTORE_TRIES => {
+            w.stage = Stage::Idle;
+            w.target = None;
+            if max {
+                w.restore = None;
+            }
+        }
+        Stage::Restoring(n) => {
+            w.stage = Stage::Restoring(n + 1);
+        }
+        Stage::Placing(n) if settled => {
+            if Some(inner) == w.target || n >= PLACE_TRIES {
+                w.stage = Stage::Idle;
+            } else if let Some(t) = w.target {
+                cmds.push(ViewportCommand::OuterPosition(t.min));
+                cmds.push(ViewportCommand::InnerSize(t.size()));
+                w.stage = Stage::Placing(n + 1);
+            }
+        }
+        _ => {}
+    }
+    cmds
 }
 
 /// Turns the window manager's maximize into a normal window of the same size, on
@@ -122,36 +188,8 @@ pub(super) fn wslg_maximize(ctx: &egui::Context) {
         return;
     };
     let mut w = wslg(ctx);
-    let settled = w.last == Some(inner);
-    w.last = Some(inner);
-    match w.stage {
-        Stage::Idle if max => w.stage = Stage::Maximized,
-        Stage::Idle => {
-            if w.restore.is_none() {
-                w.normal = Some(inner);
-            }
-        }
-        Stage::Maximized if settled => {
-            w.target = Some(inner);
-            w.restore = w.normal.or(Some(inner));
-            w.stage = Stage::Restoring;
-            ctx.send_viewport_cmd(ViewportCommand::Maximized(false));
-        }
-        Stage::Restoring if !max && settled => {
-            if let Some(t) = w.target {
-                place(ctx, t);
-            }
-            w.stage = Stage::Placing(1);
-        }
-        Stage::Placing(n) if settled => {
-            if Some(inner) == w.target || n >= PLACE_TRIES {
-                w.stage = Stage::Idle;
-            } else if let Some(t) = w.target {
-                place(ctx, t);
-                w.stage = Stage::Placing(n + 1);
-            }
-        }
-        _ => {}
+    for cmd in step_wslg(&mut w, max, inner) {
+        ctx.send_viewport_cmd(cmd);
     }
     if w.stage != Stage::Idle {
         ctx.request_repaint_after(std::time::Duration::from_millis(80));
@@ -177,7 +215,8 @@ pub(super) fn drag_area(ui: &mut egui::Ui, rect: Rect) {
     } else if r.drag_started() {
         // Dragged away, a window standing in for a maximized one is a normal one.
         let mut w = wslg(ui.ctx());
-        if w.restore.take().is_some() {
+        if w.restore.is_some() || w.stage != Stage::Idle {
+            w.cancel();
             ui.ctx().data_mut(|d| d.insert_temp(wslg_id(), w));
         }
         ui.ctx().send_viewport_cmd(ViewportCommand::StartDrag);
@@ -351,5 +390,59 @@ mod tests {
             resize_dir(s, pos2(98.0, 98.0), 5.0),
             Some(ResizeDirection::SouthEast)
         ));
+    }
+
+    #[test]
+    fn wslg_maximize_resets_when_unmaximized_before_settling() {
+        let normal = Rect::from_min_max(pos2(10.0, 10.0), pos2(810.0, 610.0));
+        let mid = Rect::from_min_max(pos2(0.0, 0.0), pos2(1200.0, 800.0));
+        let mut w = Wslg::default();
+        // Normal frame records w.normal.
+        assert!(step_wslg(&mut w, false, normal).is_empty());
+        // WM maximizes: enters Stage::Maximized.
+        assert!(step_wslg(&mut w, true, mid).is_empty());
+        assert_eq!(w.stage, Stage::Maximized);
+        // WM unmaximizes before settling: must reset to Idle without capturing restore/target.
+        assert!(step_wslg(&mut w, false, mid).is_empty());
+        assert_eq!(w.stage, Stage::Idle);
+        assert!(w.restore.is_none());
+        assert!(w.target.is_none());
+    }
+
+    #[test]
+    fn wslg_restoring_times_out_and_clears_restore_when_wm_ignores_unmaximize() {
+        let max_rect = Rect::from_min_max(pos2(0.0, 0.0), pos2(1920.0, 1080.0));
+        let mut w = Wslg {
+            restore: Some(Rect::from_min_max(pos2(10.0, 10.0), pos2(810.0, 610.0))),
+            target: Some(max_rect),
+            last: Some(max_rect),
+            normal: None,
+            stage: Stage::Restoring(0),
+        };
+        for _ in 0..=RESTORE_TRIES {
+            let _ = step_wslg(&mut w, true, max_rect);
+        }
+        assert_eq!(w.stage, Stage::Idle);
+        assert!(w.target.is_none());
+        assert!(w.restore.is_none());
+    }
+
+    #[test]
+    fn wslg_cancel_resets_stage_and_target_so_restore_is_not_re_maximized() {
+        let normal = Rect::from_min_max(pos2(10.0, 10.0), pos2(810.0, 610.0));
+        let max_rect = Rect::from_min_max(pos2(0.0, 0.0), pos2(1920.0, 1080.0));
+        let mut w = Wslg {
+            restore: Some(normal),
+            target: Some(max_rect),
+            last: Some(max_rect),
+            normal: Some(normal),
+            stage: Stage::Placing(2),
+        };
+        assert_eq!(w.cancel(), Some(normal));
+        assert_eq!(w.stage, Stage::Idle);
+        assert!(w.target.is_none());
+        assert!(w.restore.is_none());
+        // Subsequent step does not emit placement commands back to max_rect.
+        assert!(step_wslg(&mut w, false, normal).is_empty());
     }
 }

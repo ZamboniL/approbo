@@ -765,25 +765,27 @@ fn suggested_card_ui(
         .show(ui, |ui| {
             ui.set_width((content_w - 26.0).max(0.0));
             ui.spacing_mut().item_spacing.y = 4.0;
-            ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new(format!("Suggested edit · {scope}"))
-                        .font(sans_semibold(11.5))
-                        .color(pal.green),
-                );
-                ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                    ui.spacing_mut().item_spacing.x = 8.0;
-                    if icon_button(ui, Icon::Trash, "Delete this suggested edit", false, pal)
-                        .clicked()
-                    {
-                        out.suggest_remove = Some(si);
-                    }
-                    if text_link(ui, "Edit", pal.muted, pal.text)
-                        .on_hover_text("Edit this suggestion  (E)")
-                        .clicked()
-                    {
-                        out.suggest_open = Some(Some(si));
-                    }
+            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                if icon_button(ui, Icon::Trash, "Delete this suggested edit", false, pal).clicked()
+                {
+                    out.suggest_remove = Some(si);
+                }
+                if text_link(ui, "Edit", pal.muted, pal.text)
+                    .on_hover_text("Edit this suggestion  (E)")
+                    .clicked()
+                {
+                    out.suggest_open = Some(Some(si));
+                }
+                ui.with_layout(egui::Layout::left_to_right(Align::Center), |ui| {
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(format!("Suggested edit · {scope}"))
+                                .font(sans_semibold(11.5))
+                                .color(pal.green),
+                        )
+                        .truncate(),
+                    );
                 });
             });
             for line in diff_text.lines() {
@@ -816,28 +818,31 @@ fn suggest_editor_ui(
         .show(ui, |ui| {
             ui.set_width((c.content_w - 26.0).max(0.0));
             ui.spacing_mut().item_spacing.y = 8.0;
-            ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new(format!(
-                        "Suggest edit · {label}  (sent as diff; files on disk unchanged)"
-                    ))
-                    .font(sans_semibold(11.5))
-                    .color(pal.blue),
-                );
-                ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                    ui.spacing_mut().item_spacing.x = 8.0;
-                    if super::widgets::toggle_button(ui, "Apply", None, true, true, pal)
-                        .on_hover_text("Save this suggested edit to feedback")
-                        .clicked()
-                    {
-                        out.suggest_commit = true;
-                    }
-                    if text_link(ui, "Discard", pal.muted, pal.red)
-                        .on_hover_text("Discard edits in this buffer")
-                        .clicked()
-                    {
-                        out.suggest_discard = true;
-                    }
+            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                if super::widgets::toggle_button(ui, "Apply", None, true, true, pal)
+                    .on_hover_text("Save this suggested edit to feedback")
+                    .clicked()
+                {
+                    out.suggest_commit = true;
+                }
+                if text_link(ui, "Discard", pal.muted, pal.red)
+                    .on_hover_text("Discard edits in this buffer")
+                    .clicked()
+                {
+                    out.suggest_discard = true;
+                }
+                ui.with_layout(egui::Layout::left_to_right(Align::Center), |ui| {
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(format!(
+                                "Suggest edit · {label}  (sent as diff; files on disk unchanged)"
+                            ))
+                            .font(sans_semibold(11.5))
+                            .color(pal.blue),
+                        )
+                        .truncate(),
+                    );
                 });
             });
             let id = egui::Id::unique(("suggest_edit_box", c.id_salt.0, c.id_salt.1));
@@ -951,5 +956,104 @@ mod tests {
         assert_eq!(hunk_context("@@ -10,5 +10,6 @@"), "");
         assert_eq!(hunk_context("mode changed"), "mode changed");
         assert_eq!(hunk_context("binary file"), "binary file");
+    }
+
+    #[test]
+    fn suggest_editor_keeps_apply_and_discard_within_narrow_viewport() {
+        use super::{HunkCtx, HunkOut, suggest_editor_ui};
+        use super::super::theme::Palette;
+        use eframe::egui;
+
+        let ctx = egui::Context::default();
+        let mono = egui::FontId::monospace(12.0);
+        let reasons: Vec<String> = Vec::new();
+        let narrow_w = 240.0;
+        let c = HunkCtx {
+            pal: &Palette::GRAPHITE,
+            hl: None,
+            selected: true,
+            row_h: 20.0,
+            char_w: 7.0,
+            digits: 3,
+            widest: 20.0,
+            content_w: narrow_w,
+            mono: &mono,
+            label: None,
+            file_reason: false,
+            focus_note: false,
+            split: false,
+            split_ratio: 0.5,
+            wrap: false,
+            sync_scroll: false,
+            hscroll_cmd: None,
+            gap: false,
+            picked: None,
+            cursor: None,
+            scroll_to_cursor: false,
+            focus_comment: None,
+            pinned_h: 0.0,
+            pin_y: 0.0,
+            note_hidden: false,
+            notes: Vec::new(),
+            notes_expanded: false,
+            reasons: &reasons,
+            id_salt: (0, 0),
+            search: None,
+            search_lines: &[],
+            active_match: None,
+            active_nth: None,
+            scroll_to_match: false,
+            highlight_ident: None,
+            collapsed: false,
+            mechanical_banner: None,
+            can_split: false,
+            suggest_label: Some("very long hunk scope label".into()),
+            suggest_editing: None,
+            focus_suggest: false,
+        };
+        let mut buf = "let x = 1;".to_owned();
+        let mut out = HunkOut {
+            rect: egui::Rect::NOTHING,
+            head: egui::Rect::NOTHING,
+            clicked: false,
+            action: None,
+            clear: false,
+            toggle_notes: false,
+            toggle_note_hide: false,
+            toggle_fold: false,
+            line_click: None,
+            remove_comment: None,
+            split: false,
+            suggest_open: None,
+            suggest_commit: false,
+            suggest_discard: false,
+            suggest_remove: None,
+            split_ratio: None,
+            scroll_target: None,
+            ruler_marks: Vec::new(),
+        };
+        let mut frame_rect = egui::Rect::NOTHING;
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::pos2(0.0, 0.0),
+                egui::vec2(narrow_w, 300.0),
+            )),
+            ..Default::default()
+        };
+        let mut full = ctx.run_ui(raw, |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                ui.set_max_width(narrow_w);
+                let resp = ui.scope(|ui| {
+                    suggest_editor_ui(ui, &mut buf, "lines 10-42 of src/very/long/path.rs", &c, &mut out);
+                });
+                frame_rect = resp.response.rect;
+            });
+        });
+        full.textures_delta.clear();
+        assert!(
+            frame_rect.width() <= narrow_w + 1.0,
+            "suggest editor must not overflow narrow layout: got width {}",
+            frame_rect.width()
+        );
     }
 }

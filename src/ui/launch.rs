@@ -99,14 +99,16 @@ fn child_review(
     // Launchers differ: tmux waits for the popup, most terminal emulators return at
     // once. So wait on the files the child writes rather than on the launcher.
     let start = std::time::Instant::now();
-    let mut launcher_done = false;
+    let mut launcher_status: Option<std::process::ExitStatus> = None;
     loop {
         if let Ok(text) = std::fs::read_to_string(&out) {
             let _ = launcher.try_wait();
             return parse_result(&text);
         }
-        if !launcher_done && let Ok(Some(_)) = launcher.try_wait() {
-            launcher_done = true;
+        if launcher_status.is_none()
+            && let Ok(Some(status)) = launcher.try_wait()
+        {
+            launcher_status = Some(status);
         }
         match std::fs::read_to_string(&pid)
             .ok()
@@ -120,10 +122,21 @@ fn child_review(
                 };
             }
             Some(_) => {}
-            None if launcher_done && start.elapsed().as_secs() > 15 => {
-                return Err("the terminal interface did not start".into());
+            None => {
+                if let Some(status) = launcher_status {
+                    if !status.success() {
+                        if let Ok(text) = std::fs::read_to_string(&out) {
+                            return parse_result(&text);
+                        }
+                        return Err(format!(
+                            "the terminal interface failed to start (launcher exited with {status})"
+                        ));
+                    }
+                    if start.elapsed().as_secs() > 15 {
+                        return Err("the terminal interface did not start".into());
+                    }
+                }
             }
-            None => {}
         }
         std::thread::sleep(std::time::Duration::from_millis(150));
     }
@@ -196,11 +209,11 @@ pub fn tui_child(repo: &Path, dir: &Path) -> std::process::ExitCode {
         let path = dir.join("files");
         let list = std::fs::read_to_string(&path).map_err(io_err(&path))?;
         let only = list.lines().map(String::from).collect();
-        let ctx: Context = std::fs::read_to_string(dir.join("context.json"))
+        let mut ctx: Context = std::fs::read_to_string(dir.join("context.json"))
             .ok()
             .and_then(|t| serde_json::from_str(&t).ok())
             .unwrap_or_default();
-        let (files, source) = match ctx.session_id {
+        let (files, source) = match ctx.session_id.take() {
             Some(id) => {
                 let Some((_, f)) = crate::hook_session::load_diffs(&id, false, Some(&only)) else {
                     return Ok(None);
@@ -215,13 +228,8 @@ pub fn tui_child(repo: &Path, dir: &Path) -> std::process::ExitCode {
         if files.is_empty() {
             return Ok(None);
         }
-        let mut review = Review::new(files, ui_config().split, source);
-        review.agent_message = ctx.agent_message;
-        review.session = ctx.session;
-        review.turn = ctx.turn;
-        review.prior = ctx.prior;
-        review.cfg = crate::config::load_for(repo);
-        review.prepare(repo);
+        let ui_cfg = ui_config();
+        let review = build_child_review(repo, files, source, ctx, &ui_cfg);
         run_tui(repo.to_path_buf(), review, Mode::Hook)
     })();
     let v = match result {
@@ -239,4 +247,79 @@ pub fn tui_child(repo: &Path, dir: &Path) -> std::process::ExitCode {
 /// A failed file operation on `path`, as a message that names it.
 fn io_err(path: &Path) -> impl FnOnce(std::io::Error) -> String + '_ {
     move |e| format!("{}: {e}", path.display())
+}
+
+fn build_child_review(
+    repo: &Path,
+    files: Vec<crate::diff::FileDiff>,
+    source: Source,
+    ctx: Context,
+    ui_cfg: &UiConfig,
+) -> Review {
+    let mut review = Review::new(files, ui_cfg.split, source);
+    review.auto_split = ui_cfg.auto_split;
+    review.agent_message = ctx.agent_message;
+    review.session = ctx.session;
+    review.turn = ctx.turn;
+    review.prior = ctx.prior;
+    review.cfg = crate::config::load_for(repo);
+    review.watch = Some(crate::watch::Watch::lazy(repo, None, Vec::new()));
+    review.prepare_fast(repo);
+    review
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn build_child_review_sets_auto_split_watch_and_defers_risk() {
+        let dir = tempfile::tempdir().unwrap();
+        let ui_cfg = UiConfig {
+            split: false,
+            auto_split: true,
+            ..UiConfig::default()
+        };
+        let review = build_child_review(
+            dir.path(),
+            Vec::new(),
+            Source::Worktree,
+            Context::default(),
+            &ui_cfg,
+        );
+        assert!(review.auto_split);
+        assert!(review.watch.is_some());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn child_review_fails_fast_on_nonzero_launcher_exit() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = tempfile::tempdir().unwrap();
+        let review = Review::new(Vec::new(), false, Source::Worktree);
+        let cfg = UiConfig {
+            terminal: vec!["sh".into(), "-c".into(), "exit 7".into(), "--".into()],
+            ..UiConfig::default()
+        };
+        let start = std::time::Instant::now();
+        let Err(err) = child_review(
+            repo.path(),
+            &review,
+            &cfg,
+            false,
+            Path::new("/bin/true"),
+            dir.path(),
+        ) else {
+            panic!("expected launcher failure");
+        };
+        assert!(
+            start.elapsed().as_secs() < 5,
+            "should fail immediately instead of stalling 15s: elapsed {:?}",
+            start.elapsed()
+        );
+        assert!(
+            err.contains("7") || err.contains("exit"),
+            "error should report launcher exit status: {err}"
+        );
+    }
 }

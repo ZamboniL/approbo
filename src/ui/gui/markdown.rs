@@ -30,14 +30,10 @@ pub(super) fn show(ui: &mut egui::Ui, text: &str, pal: &Palette) {
         }
         first = false;
         gap = false;
-        if let Some(fence) = t
-            .strip_prefix("```")
-            .map(|_| t.len() - t.trim_start_matches('`').len())
-        {
-            let lang = t[fence..].split_whitespace().next().unwrap_or("");
+        if let Some((fence, lang)) = open_code_fence(t) {
             let mut code = Vec::new();
             for l in lines.by_ref() {
-                if l.trim_start().starts_with(&"`".repeat(fence)) {
+                if is_closing_code_fence(l, fence) {
                     break;
                 }
                 code.push(l);
@@ -283,11 +279,13 @@ fn inline(job: &mut LayoutJob, text: &str, font: FontId, color: Color32, pal: &P
             continue;
         }
         if c == '['
-            && let Some(close) = rest.find("](")
-            && let Some(end) = rest[close..].find(')')
+            && let Some(close) = rest[1..].find(']')
+            && !rest[1..1 + close].contains('[')
+            && rest[1 + close + 1..].starts_with('(')
+            && let Some(end) = rest[1 + close + 2..].find(')')
         {
-            buf.push_str(&rest[1..close]);
-            rest = &rest[close + end + 1..];
+            buf.push_str(&rest[1..1 + close]);
+            rest = &rest[1 + close + 2 + end + 1..];
             continue;
         }
         buf.push(c);
@@ -296,9 +294,57 @@ fn inline(job: &mut LayoutJob, text: &str, font: FontId, color: Color32, pal: &P
     flush(job, &mut buf);
 }
 
+/// If `trimmed` opens a backtick code fence (3+ backticks with no backticks in the
+/// info string), returns `(fence_len, lang)`.
+fn open_code_fence(trimmed: &str) -> Option<(usize, &str)> {
+    let fence = trimmed.bytes().take_while(|&b| b == b'`').count();
+    if fence < 3 {
+        return None;
+    }
+    let info = &trimmed[fence..];
+    if info.contains('`') {
+        return None;
+    }
+    let lang = info.split_whitespace().next().unwrap_or("");
+    Some((fence, lang))
+}
+
+/// Whether `line` closes a backtick code fence of length `fence`: at least `fence`
+/// leading backticks followed only by optional whitespace.
+fn is_closing_code_fence(line: &str, fence: usize) -> bool {
+    let trimmed = line.trim_start();
+    let n = trimmed.bytes().take_while(|&b| b == b'`').count();
+    n >= fence && trimmed[n..].trim().is_empty()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn inline_link_does_not_span_unrelated_brackets() {
+        let pal = Palette::GRAPHITE;
+        let mut job = LayoutJob::default();
+        inline(
+            &mut job,
+            "See [1] and arr[0] in [docs](https://example.com) now",
+            FontId::proportional(BODY),
+            pal.text,
+            &pal,
+        );
+        assert_eq!(job.text, "See [1] and arr[0] in docs now");
+    }
+
+    #[test]
+    fn code_fence_rejects_inline_triple_backticks_and_nonempty_close() {
+        assert_eq!(open_code_fence("```foo```"), None);
+        assert_eq!(open_code_fence("```rust"), Some((3, "rust")));
+        assert_eq!(open_code_fence("````"), Some((4, "")));
+        assert!(!is_closing_code_fence("```x", 3));
+        assert!(!is_closing_code_fence("``", 3));
+        assert!(is_closing_code_fence("```", 3));
+        assert!(is_closing_code_fence("  ````  ", 3));
+    }
 
     #[test]
     fn reads_list_items() {

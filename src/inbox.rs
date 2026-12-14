@@ -641,6 +641,17 @@ pub struct Inbox {
 }
 
 impl Inbox {
+    #[cfg(test)]
+    pub fn for_test(items: Vec<InboxItem>, active_id: Option<String>) -> Self {
+        Self {
+            lease: None,
+            items,
+            active_id,
+            cache: HashMap::new(),
+            last_poll: Instant::now(),
+        }
+    }
+
     /// Open an inbox, optionally claiming the live heartbeat lease for hook routing.
     pub fn open(acquire_lease: bool) -> Self {
         let mut inbox = Self {

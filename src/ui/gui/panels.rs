@@ -293,8 +293,8 @@ impl App {
                 ui.spacing_mut().item_spacing.y = 4.0;
 
                 // ── Commits ──
-                let has_branch_commits = !snap.branch_commits.is_empty();
-                if self.git_panel.commits_filter == GitCommitsFilter::Branch && !has_branch_commits
+                if self.git_panel.commits_filter == GitCommitsFilter::Branch
+                    && snap.base_ref.is_none()
                 {
                     self.git_panel.commits_filter = GitCommitsFilter::Recent;
                 }
@@ -2035,8 +2035,16 @@ fn turn_line(
         let col = if r.hovered() { pal.muted } else { pal.faint };
         ui.painter()
             .add(egui::Shape::convex_polygon(pts, col, Stroke::NONE));
+        let mut navigated = None;
         if r.clicked() {
-            ui.data_mut(|m| m.insert_temp(id, !open));
+            let hit_chevron = r
+                .interact_pointer_pos()
+                .is_some_and(|p| p.x < r.rect.left() + 14.0);
+            if l.target.is_some() && !hit_chevron {
+                navigated = l.target;
+            } else {
+                ui.data_mut(|m| m.insert_temp(id, !open));
+            }
         }
         if open {
             let lines: Vec<&str> = d.lines().collect();
@@ -2049,7 +2057,7 @@ fn turn_line(
             });
             ui.add_space(4.0);
         }
-        return None;
+        return navigated;
     }
     r.clicked().then_some(l.target).flatten()
 }
@@ -2784,5 +2792,63 @@ mod tests {
         let body_pos = pos2(card_rect.left() + 20.0, card_rect.bottom() - 10.0);
         let action = click_at(&ctx, body_pos, &item, false);
         assert_eq!(action, InboxCardAction::Pick);
+    }
+
+    #[test]
+    fn turn_line_with_target_and_detail_navigates_on_text_click() {
+        let ctx = egui::Context::default();
+        let pal = Palette::GRAPHITE;
+        let line = brief::Line {
+            text: "Step 1: update auth".into(),
+            meta: None,
+            tone: brief::Tone::Text,
+            target: Some(brief::Target::Hunk(0, 1)),
+            detail: Some("Explains why auth changed".into()),
+            open: true,
+            minor: false,
+        };
+        let mut row_rect = Rect::NOTHING;
+        let mut out1 = ctx.run_ui(egui::RawInput::default(), |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                let top = ui.cursor().min;
+                let _ = turn_line(ui, (0, 0), &line, &pal);
+                row_rect = Rect::from_min_size(top, vec2(200.0, 18.0));
+            });
+        });
+        out1.textures_delta.clear();
+
+        // Click on the text area (x > left + 14.0): must navigate to Target::Hunk(0, 1).
+        let text_pos = pos2(row_rect.left() + 50.0, row_rect.top() + 8.0);
+        let mut press = egui::RawInput::default();
+        press.events.push(egui::Event::PointerMoved(text_pos));
+        press.events.push(egui::Event::PointerButton {
+            pos: text_pos,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        });
+        let mut out2 = ctx.run_ui(press, |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                let _ = turn_line(ui, (0, 0), &line, &pal);
+            });
+        });
+        out2.textures_delta.clear();
+
+        let mut release = egui::RawInput::default();
+        release.events.push(egui::Event::PointerMoved(text_pos));
+        release.events.push(egui::Event::PointerButton {
+            pos: text_pos,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+        let mut navigated = None;
+        let mut out3 = ctx.run_ui(release, |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                navigated = turn_line(ui, (0, 0), &line, &pal);
+            });
+        });
+        out3.textures_delta.clear();
+        assert_eq!(navigated, Some(brief::Target::Hunk(0, 1)));
     }
 }

@@ -22,7 +22,7 @@ pub use config::{Choice, TmuxPlace, UiConfig, choice, inbox_enabled, ui_config};
 pub use highlighter::spawn_highlighter;
 #[cfg(feature = "gui")]
 pub use highlighter::spawn_highlighter_with_theme;
-pub use highlighter::{REG, hl_jobs};
+pub use highlighter::{HlReceiver, REG, hl_jobs};
 pub use launch::tui_child;
 
 use crate::draft::Drafts;

@@ -62,10 +62,8 @@ impl App {
         if down {
             cp.move_by(1);
         }
-        let mut run_cmd = if enter { cp.picked() } else { None };
-        let mut close = run_cmd.is_some();
-        let filtered = cp.matches();
-        let count = filtered.len();
+        let mut run_cmd = None;
+        let mut close = false;
 
         let modal_id = egui::Id::unique("cmd_palette_modal");
         let modal_resp = egui::Modal::new(modal_id)
@@ -96,6 +94,13 @@ impl App {
                 if resp.changed() {
                     cp.edited();
                 }
+
+                if enter {
+                    run_cmd = cp.picked();
+                    close = run_cmd.is_some();
+                }
+                let filtered = cp.matches();
+                let count = filtered.len();
 
                 ui.horizontal(|ui| {
                     ui.label(
@@ -211,6 +216,7 @@ impl App {
         }
         if let Some(cmd) = run_cmd {
             self.run(cmd, ctx);
+            ctx.request_repaint();
         }
     }
 
@@ -243,17 +249,6 @@ impl App {
         if down {
             qo.move_by(1);
         }
-        // Owned, so the text box can edit the query while the list is drawn.
-        let filtered: Vec<(QuickItem, Vec<usize>)> = qo
-            .matches()
-            .into_iter()
-            .map(|(item, pos)| (item.clone(), pos))
-            .collect();
-        let count = filtered.len();
-        if enter && count > 0 {
-            pick = Some(qo.selected());
-        }
-
         let modal_id = egui::Id::unique("quick_open_modal");
         let modal_resp = egui::Modal::new(modal_id)
             .backdrop_color(Color32::from_black_alpha(110))
@@ -287,6 +282,12 @@ impl App {
                         to_palette = Some(q.to_owned());
                         return;
                     }
+                }
+
+                let filtered = qo.matches();
+                let count = filtered.len();
+                if enter && count > 0 {
+                    pick = Some(qo.selected());
                 }
 
                 // Mode hint strip
@@ -375,15 +376,6 @@ impl App {
                                     removed,
                                     ..
                                 } => {
-                                    let job = highlighted_job(
-                                        path,
-                                        positions,
-                                        mono_light(12.5),
-                                        mono_medium(12.5),
-                                        pal.text,
-                                        pal.blue,
-                                    );
-                                    rui.label(job);
                                     rui.with_layout(
                                         egui::Layout::right_to_left(Align::Center),
                                         |ui| {
@@ -401,6 +393,20 @@ impl App {
                                                         .color(pal.green),
                                                 );
                                             }
+                                            ui.with_layout(
+                                                egui::Layout::left_to_right(Align::Center),
+                                                |ui| {
+                                                    let job = highlighted_job(
+                                                        path,
+                                                        positions,
+                                                        mono_light(12.5),
+                                                        mono_medium(12.5),
+                                                        pal.text,
+                                                        pal.blue,
+                                                    );
+                                                    ui.add(egui::Label::new(job).truncate());
+                                                },
+                                            );
                                         },
                                     );
                                 }
@@ -416,15 +422,6 @@ impl App {
                                             .font(mono_medium(11.0))
                                             .color(pal.blue),
                                     );
-                                    let job = highlighted_job(
-                                        name,
-                                        positions,
-                                        mono_medium(12.5),
-                                        mono_medium(12.5),
-                                        pal.text,
-                                        pal.blue,
-                                    );
-                                    rui.label(job);
                                     rui.with_layout(
                                         egui::Layout::right_to_left(Align::Center),
                                         |ui| {
@@ -432,10 +429,27 @@ impl App {
                                                 Some(n) => format!("{path}:{n}"),
                                                 None => path.clone(),
                                             };
-                                            ui.label(
-                                                RichText::new(loc)
-                                                    .font(mono_light(11.0))
-                                                    .color(pal.faint),
+                                            ui.add(
+                                                egui::Label::new(
+                                                    RichText::new(loc)
+                                                        .font(mono_light(11.0))
+                                                        .color(pal.faint),
+                                                )
+                                                .truncate(),
+                                            );
+                                            ui.with_layout(
+                                                egui::Layout::left_to_right(Align::Center),
+                                                |ui| {
+                                                    let job = highlighted_job(
+                                                        name,
+                                                        positions,
+                                                        mono_medium(12.5),
+                                                        mono_medium(12.5),
+                                                        pal.text,
+                                                        pal.blue,
+                                                    );
+                                                    ui.add(egui::Label::new(job).truncate());
+                                                },
                                             );
                                         },
                                     );
@@ -559,7 +573,6 @@ impl App {
             .map_or((0, 0, false), |r| (r.defs.len(), r.refs.len(), r.truncated));
         let active_tab = peek.tab();
         let sel_idx = peek.selected();
-        let hits_owned: Vec<PeekHit> = hits.to_vec();
 
         let modal_resp = egui::Modal::new(egui::Id::unique("peek_modal"))
             .backdrop_color(Color32::from_black_alpha(110))
@@ -641,7 +654,7 @@ impl App {
                     Stroke::new(1.0, pal.border),
                 );
 
-                if hits_owned.is_empty() {
+                if hits.is_empty() {
                     ui.add_space(16.0);
                     let msg = match active_tab {
                         _ if searching => format!("Searching for `{symbol}`…"),
@@ -675,7 +688,7 @@ impl App {
                                 .auto_shrink([false, false])
                                 .show(ui, |ui| {
                                     ui.spacing_mut().item_spacing.y = 2.0;
-                                    for (idx, hit) in hits_owned.iter().enumerate() {
+                                    for (idx, hit) in hits.iter().enumerate() {
                                         let is_sel = idx == sel_idx;
                                         let (rect, resp) = ui.allocate_exact_size(
                                             vec2(ui.available_width(), 38.0),
@@ -753,7 +766,7 @@ impl App {
                         vec2(preview_w, body_h),
                         egui::Layout::top_down(Align::Min),
                         |ui| {
-                            if let Some(hit) = hits_owned.get(sel_idx) {
+                            if let Some(hit) = hits.get(sel_idx) {
                                 ui.horizontal(|ui| {
                                     ui.label(
                                         RichText::new(format!("{}:{}", hit.path, hit.line))
@@ -805,7 +818,10 @@ impl App {
                                             .max_height((body_h - 44.0).max(120.0))
                                             .auto_shrink([false, false])
                                             .show(ui, |ui| {
+                                                ui.style_mut().wrap_mode =
+                                                    Some(egui::TextWrapMode::Extend);
                                                 ui.spacing_mut().item_spacing.y = 2.0;
+                                                let min_w = ui.available_width().max(400.0);
                                                 for (lno, ltext) in &hit.snippet {
                                                     let is_target = *lno == hit.line;
                                                     let bg = if is_target {
@@ -813,38 +829,43 @@ impl App {
                                                     } else {
                                                         Color32::TRANSPARENT
                                                     };
-                                                    let (rect, _) = ui.allocate_exact_size(
-                                                        vec2(ui.available_width().max(400.0), 18.0),
-                                                        Sense::hover(),
-                                                    );
-                                                    if bg != Color32::TRANSPARENT {
-                                                        ui.painter().rect_filled(rect, 2, bg);
-                                                    }
-                                                    let mut line_ui = ui.new_child(
-                                                        egui::UiBuilder::new()
-                                                            .max_rect(rect)
-                                                            .layout(egui::Layout::left_to_right(
-                                                                Align::Center,
-                                                            )),
-                                                    );
-                                                    line_ui.label(
-                                                        RichText::new(format!("{lno:>5}  "))
-                                                            .font(mono_light(11.5))
-                                                            .color(if is_target {
-                                                                pal.blue
-                                                            } else {
-                                                                pal.faint
-                                                            }),
-                                                    );
-                                                    line_ui.label(
-                                                        RichText::new(ltext)
-                                                            .font(if is_target {
-                                                                mono_medium(12.0)
-                                                            } else {
-                                                                mono_light(12.0)
-                                                            })
-                                                            .color(pal.text),
-                                                    );
+                                                    egui::Frame::new()
+                                                        .fill(bg)
+                                                        .corner_radius(2)
+                                                        .show(ui, |ui| {
+                                                            ui.set_min_width(min_w);
+                                                            ui.set_min_height(18.0);
+                                                            ui.horizontal(|ui| {
+                                                                ui.spacing_mut().item_spacing.x =
+                                                                    0.0;
+                                                                ui.add(
+                                                                    egui::Label::new(
+                                                                        RichText::new(format!(
+                                                                            "{lno:>5}  "
+                                                                        ))
+                                                                        .font(mono_light(11.5))
+                                                                        .color(if is_target {
+                                                                            pal.blue
+                                                                        } else {
+                                                                            pal.faint
+                                                                        }),
+                                                                    )
+                                                                    .extend(),
+                                                                );
+                                                                ui.add(
+                                                                    egui::Label::new(
+                                                                        RichText::new(ltext)
+                                                                            .font(if is_target {
+                                                                                mono_medium(12.0)
+                                                                            } else {
+                                                                                mono_light(12.0)
+                                                                            })
+                                                                            .color(pal.text),
+                                                                    )
+                                                                    .extend(),
+                                                                );
+                                                            });
+                                                        });
                                                 }
                                             });
                                     });
@@ -898,13 +919,7 @@ impl App {
         if down {
             picker.move_by(1);
         }
-        let mut picked: Option<String> = if enter { picker.picked() } else { None };
-        let filtered: Vec<(String, Vec<usize>)> = picker
-            .matches()
-            .into_iter()
-            .map(|(c, p)| (c.to_owned(), p))
-            .collect();
-        let picker_sel = picker.selected;
+        let mut picked: Option<String> = None;
         let focus_picker = std::mem::take(&mut self.peek.focus_picker);
 
         let w = 420.0f32.min(screen.width() - 48.0);
@@ -938,6 +953,11 @@ impl App {
                 if resp.changed() {
                     picker.edited();
                 }
+                if enter {
+                    picked = picker.picked();
+                }
+                let filtered = picker.matches();
+                let picker_sel = picker.selected;
                 let picker_h = if filtered.is_empty() {
                     32.0
                 } else {
@@ -989,7 +1009,7 @@ impl App {
                                 pal.blue,
                             ));
                             if r.clicked() {
-                                picked = Some(sym.clone());
+                                picked = Some((*sym).to_owned());
                             }
                         }
                     });
@@ -997,6 +1017,7 @@ impl App {
 
         if let Some(sym) = picked {
             self.open_peek(&sym, PeekTab::Definitions);
+            ctx.request_repaint();
         } else if modal_resp.should_close() {
             self.peek.popup = None;
         }
@@ -1052,4 +1073,107 @@ fn highlighted_job(
         );
     }
     job
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui::keys::CommandPalette;
+
+    #[test]
+    fn command_palette_evaluates_text_edit_before_enter_in_same_frame() {
+        let ctx = egui::Context::default();
+        let pal = Palette::GRAPHITE;
+        let mut cp = CommandPalette::new(true, "");
+        let mut run_cmd = None;
+        let mut focus_picker = true;
+
+        // Frame 1: focus the TextEdit.
+        let mut out1 = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let resp = ui.add(
+                egui::TextEdit::singleline(&mut cp.query)
+                    .id(egui::Id::unique("test_cp_input")),
+            );
+            if std::mem::take(&mut focus_picker) {
+                resp.request_focus();
+            }
+        });
+        out1.textures_delta.clear();
+
+        // Frame 2: type "split" and press Enter in the exact same frame.
+        let mut raw = egui::RawInput::default();
+        raw.events.push(egui::Event::Text("toggle split".into()));
+        raw.events.push(egui::Event::Key {
+            key: Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+        let mut out2 = ctx.run_ui(raw, |ui| {
+            let enter = ui.input(|i| i.key_pressed(Key::Enter));
+            let resp = ui.add(
+                egui::TextEdit::singleline(&mut cp.query)
+                    .id(egui::Id::unique("test_cp_input")),
+            );
+            if resp.changed() {
+                cp.edited();
+            }
+            if enter {
+                run_cmd = cp.picked();
+            }
+        });
+        out2.textures_delta.clear();
+        assert_eq!(run_cmd, Some(crate::ui::keys::Command::ToggleSplit));
+        let _ = pal;
+    }
+
+    #[test]
+    fn peek_snippet_long_line_extends_horizontally_without_wrapping() {
+        let ctx = egui::Context::default();
+        let pal = Palette::GRAPHITE;
+        let long_line = "x".repeat(200);
+        let mut content_w = 0.0_f32;
+        let mut content_h = 0.0_f32;
+        let raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(500.0, 300.0))),
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(raw, |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                let sa = egui::ScrollArea::both()
+                    .id_salt("test_peek_snippet")
+                    .max_height(150.0)
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+                        egui::Frame::new().show(ui, |ui| {
+                            ui.set_min_width(400.0);
+                            ui.set_min_height(18.0);
+                            ui.horizontal(|ui| {
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(&long_line)
+                                            .font(mono_light(12.0))
+                                            .color(pal.text),
+                                    )
+                                    .extend(),
+                                );
+                            });
+                        });
+                    });
+                content_w = sa.content_size.x;
+                content_h = sa.content_size.y;
+            });
+        });
+        out.textures_delta.clear();
+        assert!(
+            content_w > 600.0,
+            "long snippet line should extend horizontally beyond 400px, got {content_w}"
+        );
+        assert!(
+            content_h < 30.0,
+            "single snippet line must not wrap vertically, got height {content_h}"
+        );
+    }
 }

@@ -15,11 +15,11 @@ mod settings;
 mod theme;
 mod widgets;
 
-use crate::diff::{DLine, Decision, FileHl};
+use crate::diff::{DLine, Decision};
 use crate::draft::Drafts;
 use crate::review::{Effect, Review};
 use crate::ui::keys::{self, Command};
-use crate::ui::{Mode, Outcome, hl_jobs, spawn_highlighter_with_theme};
+use crate::ui::{HlReceiver, Mode, Outcome, hl_jobs, spawn_highlighter_with_theme};
 use backend::event_loop_hook;
 use capture::Capture;
 use eframe::egui::{self, Event, Key, Stroke};
@@ -144,7 +144,15 @@ impl UpdateState {
                     self.phase = UpdatePhase::Failed { info: None, error };
                     self.check_rx = None;
                 }
-                Err(mpsc::TryRecvError::Disconnected) => self.check_rx = None,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    if matches!(self.phase, UpdatePhase::Checking) {
+                        self.phase = UpdatePhase::Failed {
+                            info: None,
+                            error: "Update check worker exited unexpectedly.".into(),
+                        };
+                    }
+                    self.check_rx = None;
+                }
                 Err(mpsc::TryRecvError::Empty) => {}
             }
         }
@@ -174,6 +182,13 @@ impl UpdateState {
                         break;
                     }
                     Err(mpsc::TryRecvError::Disconnected) => {
+                        if let UpdatePhase::Updating { info, .. } = &self.phase {
+                            self.phase = UpdatePhase::Failed {
+                                info: Some(info.clone()),
+                                error: "Update install worker exited unexpectedly.".into(),
+                            };
+                            self.show_banner = true;
+                        }
                         clear_install = true;
                         break;
                     }
@@ -360,8 +375,7 @@ fn run_with_inbox(
             let ctx = cc.egui_ctx.clone();
             let jobs = hl_jobs(&review.files);
             let hl_left = jobs.len();
-            let (tx, rx) = mpsc::channel();
-            spawn_highlighter_with_theme(jobs, initial_syntax_theme, tx, move || {
+            let rx = spawn_highlighter_with_theme(jobs, initial_syntax_theme, move || {
                 ctx.request_repaint();
             });
             let update = if capture.is_some() {
@@ -424,6 +438,7 @@ fn run_with_inbox(
                 inbox,
                 update,
                 git_panel: GitPanelState::default(),
+                pending_inbox_reload: false,
             }))
         }),
     )
@@ -459,8 +474,8 @@ pub(super) struct CommitInspectBackup {
 }
 
 /// What the Git tab's context depends on: `(active_session_id, cur_file, repo,
-/// selected_repo)`.
-type GitCtxKey = (Option<String>, Option<String>, PathBuf, Option<PathBuf>);
+/// selected_repo, inspecting_commit)`.
+type GitCtxKey = (Option<String>, Option<String>, PathBuf, Option<PathBuf>, bool);
 
 /// Which repo and file a Git tab snapshot was loaded for.
 type GitSnapshotKey = (PathBuf, Option<String>);
@@ -520,7 +535,7 @@ struct App {
     error: Option<String>,
     result: Rc<RefCell<Option<Outcome>>>,
     done: bool,
-    hl_rx: mpsc::Receiver<(usize, FileHl)>,
+    hl_rx: HlReceiver,
     /// Active top-level tab: diff review or Turn overview.
     tab: Tab,
     /// Currently expanded left sidebar pane (`None` collapses the sidebar).
@@ -586,6 +601,8 @@ struct App {
     diff_scroll: DiffScrollMemo,
     /// Active inline suggested-edit buffer (`E`).
     suggest_edit: Option<SuggestEditState>,
+    /// Deferred `active_changed` inbox reload while the reviewer is typing or editing a suggestion.
+    pending_inbox_reload: bool,
     /// Multi-session inbox controller (`verdict inbox`).
     inbox: Option<crate::inbox::Inbox>,
     /// Background update check and self-update state.
@@ -727,12 +744,10 @@ impl App {
         }
         let jobs = hl_jobs(&self.r.files);
         self.hl_left = jobs.len();
-        let (tx, rx) = mpsc::channel();
         let wake = ctx.clone();
-        spawn_highlighter_with_theme(jobs, self.effective_syntax_theme(), tx, move || {
+        self.hl_rx = spawn_highlighter_with_theme(jobs, self.effective_syntax_theme(), move || {
             wake.request_repaint();
         });
-        self.hl_rx = rx;
     }
 
     /// Switch to `pref` (System, Graphite, or Stone Light), saving it in
@@ -784,8 +799,11 @@ impl App {
 
     /// Read the diff again if it changed (watch mode), or now when asked.
     fn reload(&mut self, ctx: &egui::Context, now: bool) {
-        if now && let Some(inbox) = self.inbox.as_ref() {
-            inbox.refresh_active_turn_meta(&self.repo, &mut self.r);
+        if now {
+            self.commit_suggest_edit();
+            if let Some(inbox) = self.inbox.as_ref() {
+                inbox.refresh_active_turn_meta(&self.repo, &mut self.r);
+            }
         }
         let anchor = self.scroll_anchor();
         let res = crate::ui::reload(&self.repo, &mut self.r, &mut self.drafts, now);
@@ -813,11 +831,11 @@ impl App {
         match res {
             Ok(Some((jobs, msg))) => {
                 self.hl_left = jobs.len();
-                let (tx, rx) = mpsc::channel();
                 let wake = ctx.clone();
-                spawn_highlighter_with_theme(jobs, self.effective_syntax_theme(), tx, move || {
-                    wake.request_repaint();
-                });
+                let rx =
+                    spawn_highlighter_with_theme(jobs, self.effective_syntax_theme(), move || {
+                        wake.request_repaint();
+                    });
                 let wake_risk = ctx.clone();
                 self.r
                     .start_risk(&self.repo, move || wake_risk.request_repaint());
@@ -860,10 +878,11 @@ impl App {
         self.effect(e);
     }
 
-    pub(super) fn split_selected_hunk(&mut self) {
+    pub(super) fn split_selected_hunk(&mut self, ctx: &egui::Context) {
         self.commit_suggest_edit();
         if let Some((fi, hi, count)) = self.r.split_hunk() {
             self.shift_ui_after_split(fi, hi, count.saturating_sub(1));
+            code::clear_galley_cache(ctx);
             self.focus.scroll_to_sel = true;
             self.notice = Some(format!("Split hunk into {count} parts."));
         } else {
@@ -881,6 +900,9 @@ impl App {
     }
 
     pub(super) fn open_suggest_edit(&mut self) {
+        if self.git_panel.inspect_backup.is_some() {
+            return;
+        }
         self.commit_suggest_edit();
         if let Some(target) = self.r.prepare_suggest_edit() {
             let pair = (target.fi, target.hi);
@@ -896,6 +918,9 @@ impl App {
     }
 
     pub(super) fn open_existing_suggestion(&mut self, fi: usize, hi: usize, si: usize) {
+        if self.git_panel.inspect_backup.is_some() {
+            return;
+        }
         self.commit_suggest_edit();
         let Some(target) = self.r.prepare_existing_suggest_edit(fi, hi, si) else {
             return;
@@ -942,6 +967,8 @@ impl App {
                 self.drafts = drafts;
                 self.tab = Tab::Review;
                 self.focus = Focus::default();
+                self.error = None;
+                self.pending_inbox_reload = false;
                 self.expanded_notes.clear();
                 self.hidden_hunk_notes.clear();
                 self.hidden_file_notes.clear();
@@ -958,17 +985,29 @@ impl App {
     }
 
     pub(super) fn remove_inbox_session(&mut self, ctx: &egui::Context, id: &str) {
+        let was_active = self
+            .inbox
+            .as_ref()
+            .is_some_and(|i| i.active_id.as_deref() == Some(id));
+        if was_active {
+            if let Some(backup) = &mut self.git_panel.inspect_backup {
+                backup.drafts.discard();
+            }
+            self.drafts.discard();
+        }
         let Some(inbox) = self.inbox.as_mut() else {
             return;
         };
-        let was_active = inbox.active_id.as_deref() == Some(id);
-        if was_active {
-            self.drafts.discard();
-        }
         let (notice, switch) = inbox.remove_session(id);
         self.notice = Some(notice);
         match switch {
-            Some(Some(next_id)) => self.switch_inbox_session(ctx, &next_id),
+            Some(Some(next_id)) => {
+                if was_active {
+                    self.git_panel.inspect_backup = None;
+                    self.drafts = Drafts::off();
+                }
+                self.switch_inbox_session(ctx, &next_id);
+            }
             Some(None) => self.load_empty_inbox(ctx),
             None => {}
         }
@@ -988,6 +1027,8 @@ impl App {
         self.drafts = Drafts::off();
         self.tab = Tab::Review;
         self.focus = Focus::default();
+        self.error = None;
+        self.pending_inbox_reload = false;
         self.expanded_notes.clear();
         self.hidden_hunk_notes.clear();
         self.hidden_file_notes.clear();
@@ -1001,6 +1042,7 @@ impl App {
     /// cached so the UI thread never spawns `git` or reads disk on every frame.
     pub(super) fn active_git_context(&mut self) -> (Vec<PathBuf>, Option<PathBuf>, Option<String>) {
         let active_id = self.inbox.as_ref().and_then(|i| i.active_id.clone());
+        let inspecting = self.git_panel.inspect_backup.is_some();
         let cur_path = self
             .r
             .cur_file()
@@ -1012,6 +1054,7 @@ impl App {
             cur_path.clone(),
             self.repo.clone(),
             self.git_panel.selected_repo.clone(),
+            inspecting,
         );
         if self.git_panel.ctx_cache_key.as_ref() == Some(&cache_key) {
             return self.git_panel.ctx_cache_val.clone();
@@ -1026,23 +1069,36 @@ impl App {
                 } else {
                     item.repos.clone()
                 };
-                let file_ctx = cur_path
-                    .as_deref()
-                    .and_then(|p| crate::hook_session::repo_and_rel_for_display(&item.id, p));
                 let explicit = self
                     .git_panel
                     .selected_repo
                     .as_ref()
                     .filter(|r| repos.contains(*r))
                     .cloned();
-                let target = explicit
-                    .or_else(|| file_ctx.as_ref().map(|(r, _)| r.clone()))
-                    .or_else(|| repos.first().cloned());
-                let file_rel = match (&target, &file_ctx) {
-                    (Some(t), Some((fr, rel))) if fr == t => Some(rel.clone()),
-                    _ => None,
-                };
-                (repos, target, file_rel)
+                if inspecting {
+                    let inspected_root = crate::git::toplevel(&self.repo)
+                        .map(|p| crate::hook_session::normalize_path(&p))
+                        .unwrap_or_else(|| crate::hook_session::normalize_path(&self.repo));
+                    let target = explicit.unwrap_or_else(|| inspected_root.clone());
+                    let file_rel = if target == inspected_root {
+                        cur_path
+                    } else {
+                        None
+                    };
+                    (repos, Some(target), file_rel)
+                } else {
+                    let file_ctx = cur_path
+                        .as_deref()
+                        .and_then(|p| crate::hook_session::repo_and_rel_for_display(&item.id, p));
+                    let target = explicit
+                        .or_else(|| file_ctx.as_ref().map(|(r, _)| r.clone()))
+                        .or_else(|| repos.first().cloned());
+                    let file_rel = match (&target, &file_ctx) {
+                        (Some(t), Some((fr, rel))) if fr == t => Some(rel.clone()),
+                        _ => None,
+                    };
+                    (repos, target, file_rel)
+                }
             } else {
                 (Vec::new(), None, None)
             }
@@ -1063,6 +1119,18 @@ impl App {
         if let Some(rx) = &self.git_panel.rx {
             match rx.try_recv() {
                 Ok((key, snap)) => {
+                    let repo_changed = self
+                        .git_panel
+                        .loaded_key
+                        .as_ref()
+                        .is_none_or(|prev| prev.0 != key.0);
+                    if snap.base_ref.is_none()
+                        || (repo_changed
+                            && self.git_panel.commits_filter == GitCommitsFilter::Branch
+                            && snap.branch_commits.is_empty())
+                    {
+                        self.git_panel.commits_filter = GitCommitsFilter::Recent;
+                    }
                     self.git_panel.loaded_key = Some(key);
                     self.git_panel.snapshot = Some(snap);
                     self.git_panel.loading = false;
@@ -1130,6 +1198,7 @@ impl App {
             self.repo = repo.to_path_buf();
             self.r = review;
             self.expanded_gaps.clear();
+            self.suggest_edit = None;
         } else {
             self.commit_suggest_edit();
             self.drafts.save(&self.r);
@@ -1164,6 +1233,7 @@ impl App {
         self.mode = backup.mode;
         self.drafts = backup.drafts;
         self.expanded_gaps = backup.expanded_gaps;
+        self.suggest_edit = None;
         self.tab = Tab::Review;
         self.focus = Focus::default();
         self.search.recompute(&self.r.files);
@@ -1178,6 +1248,7 @@ impl App {
             self.notice = Some("Click 'Back to review' before submitting your review.".into());
             return;
         }
+        self.error = None;
         self.commit_suggest_edit();
         if self.inbox.is_some() {
             if self
@@ -1373,7 +1444,7 @@ impl App {
             Command::Clear => self.r.clear(),
             Command::SplitHunk => {
                 self.tab = Tab::Review;
-                self.split_selected_hunk();
+                self.split_selected_hunk(ctx);
             }
             Command::SuggestEdit => {
                 self.tab = Tab::Review;
@@ -1653,7 +1724,12 @@ impl eframe::App for App {
                 if became_waiting {
                     self.mode = Mode::Hook;
                 }
-                self.reload(&ctx, true);
+                if ctx.text_edit_focused() || self.suggest_edit.is_some() {
+                    self.pending_inbox_reload = true;
+                } else {
+                    self.pending_inbox_reload = false;
+                    self.reload(&ctx, true);
+                }
             } else if changed {
                 if let Some(repo_name) = newly_waiting_other {
                     self.notice = Some(format!(
@@ -1664,8 +1740,13 @@ impl eframe::App for App {
             }
         }
         self.refresh_git_panel(&ctx, false);
-        if self.capture.is_none() && !ctx.text_edit_focused() {
-            self.reload(&ctx, false);
+        if !ctx.text_edit_focused() && self.suggest_edit.is_none() {
+            if self.pending_inbox_reload && self.git_panel.inspect_backup.is_none() {
+                self.pending_inbox_reload = false;
+                self.reload(&ctx, true);
+            } else if self.capture.is_none() {
+                self.reload(&ctx, false);
+            }
         }
         self.keyboard(&ctx);
         if self.r.take_moved() {
@@ -1924,7 +2005,7 @@ mod tests {
             error: None,
             result: Rc::default(),
             done: false,
-            hl_rx: mpsc::channel().1,
+            hl_rx: HlReceiver::empty(),
             tab: Tab::Review,
             sidebar: Some(SidebarPane::Files),
             drawer: None,
@@ -1960,6 +2041,7 @@ mod tests {
             inbox: None,
             update: UpdateState::idle(),
             git_panel: GitPanelState::default(),
+            pending_inbox_reload: false,
         };
         let ctx = egui::Context::default();
         let press = |app: &mut App| {
@@ -1987,6 +2069,261 @@ mod tests {
             app.r.files.len(),
             1,
             "Ctrl+R did nothing on an empty review"
+        );
+    }
+
+    fn dummy_app(repo: PathBuf, r: Review) -> App {
+        App {
+            repo,
+            r,
+            mode: Mode::Manual,
+            focus: Focus::default(),
+            error: None,
+            result: Rc::default(),
+            done: false,
+            hl_rx: HlReceiver::empty(),
+            tab: Tab::Review,
+            sidebar: Some(SidebarPane::Files),
+            drawer: None,
+            theme_pref: ThemePref::default(),
+            theme: ThemeKind::default(),
+            expanded_notes: HashSet::new(),
+            hidden_hunk_notes: HashSet::new(),
+            hidden_file_notes: HashSet::new(),
+            hl_left: 0,
+            capture: None,
+            drafts: Drafts::off(),
+            notice: None,
+            setup_offer: Vec::new(),
+            frame: chrome::Frame::System,
+            wslg: false,
+            split_ratio: code::SPLIT_RATIO_DEFAULT,
+            split_ratio_dirty: false,
+            wrap: false,
+            sync_scroll: false,
+            hscroll_cmd: None,
+            expanded_gaps: HashMap::new(),
+            search: crate::search::Search::default(),
+            quick_open: None,
+            cmd_palette: None,
+            settings: None,
+            syntax_theme_override: None,
+            light_syntax_theme: crate::settings::DEFAULT_LIGHT_THEME.to_owned(),
+            peek: overlays::PeekState::default(),
+            rail: crate::rail::Rail::default(),
+            ruler_scroll_y: None,
+            diff_scroll: DiffScrollMemo::default(),
+            suggest_edit: None,
+            inbox: None,
+            update: UpdateState::idle(),
+            git_panel: GitPanelState::default(),
+            pending_inbox_reload: false,
+        }
+    }
+
+    #[test]
+    fn update_state_poll_recovers_from_disconnected_workers() {
+        let (tx_check, rx_check) = mpsc::channel();
+        drop(tx_check);
+        let mut st = UpdateState {
+            phase: UpdatePhase::Checking,
+            show_banner: false,
+            check_rx: Some(rx_check),
+            bg_rx: None,
+            install_rx: None,
+        };
+        assert!(st.is_busy());
+        st.poll();
+        assert!(!st.is_busy());
+        assert!(matches!(st.phase, UpdatePhase::Failed { .. }));
+
+        let (tx_inst, rx_inst) = mpsc::channel();
+        drop(tx_inst);
+        let info = crate::update::ReleaseInfo {
+            version: "0.7.0".into(),
+            tag: "v0.7.0".into(),
+            release_url: "https://example.com".into(),
+            asset_url: None,
+            sha256_url: None,
+        };
+        let mut st2 = UpdateState {
+            phase: UpdatePhase::Updating {
+                info,
+                step: "downloading".into(),
+            },
+            show_banner: false,
+            check_rx: None,
+            bg_rx: None,
+            install_rx: Some(rx_inst),
+        };
+        assert!(st2.is_busy());
+        st2.poll();
+        assert!(!st2.is_busy());
+        assert!(matches!(
+            st2.phase,
+            UpdatePhase::Failed { info: Some(_), .. }
+        ));
+    }
+
+    #[test]
+    fn commit_inspect_clears_suggest_edit_and_load_empty_inbox_clears_error() {
+        let ctx = egui::Context::default();
+        let file = crate::diff::build_file(crate::diff::Versions {
+            path: "a.rs".into(),
+            old_path: None,
+            status: crate::git::Status::Modified,
+            mode: crate::git::Mode::Regular,
+            old_mode: None,
+            old: b"old\n".to_vec(),
+            new: Some(b"new\n".to_vec()),
+        })
+        .unwrap();
+        let mut app = dummy_app(
+            PathBuf::from("/tmp/repo"),
+            Review::new(vec![file], false, Source::Worktree),
+        );
+        app.open_suggest_edit();
+        assert!(app.suggest_edit.is_some());
+
+        // Simulate being in commit inspection with stale suggest_edit.
+        app.git_panel.inspect_backup = Some(CommitInspectBackup {
+            repo: PathBuf::from("/tmp/repo"),
+            review: Review::new(Vec::new(), false, Source::Worktree),
+            mode: Mode::Manual,
+            drafts: Drafts::off(),
+            expanded_gaps: HashMap::new(),
+            commit_short: "abc1234".into(),
+            commit_subject: "test".into(),
+        });
+        app.exit_commit_inspect(&ctx);
+        assert!(
+            app.suggest_edit.is_none(),
+            "exit_commit_inspect must clear suggest_edit"
+        );
+
+        app.error = Some("previous failure".into());
+        app.load_empty_inbox(&ctx);
+        assert!(app.error.is_none(), "load_empty_inbox must clear error");
+    }
+
+    #[test]
+    fn active_git_context_uses_inspected_repo_and_rel_path_in_inbox_mode() {
+        let repo_a = PathBuf::from("/tmp/multi-a");
+        let repo_b = PathBuf::from("/tmp/multi-b");
+        let file = crate::diff::build_file(crate::diff::Versions {
+            path: "src/lib.rs".into(),
+            old_path: None,
+            status: crate::git::Status::Modified,
+            mode: crate::git::Mode::Regular,
+            old_mode: None,
+            old: b"a\n".to_vec(),
+            new: Some(b"b\n".to_vec()),
+        })
+        .unwrap();
+        let mut app = dummy_app(
+            repo_b.clone(),
+            Review::new(vec![file], false, Source::Worktree),
+        );
+        app.inbox = Some(crate::inbox::Inbox::for_test(
+            vec![crate::inbox::InboxItem {
+                id: "sess-1".into(),
+                short_id: "sess".into(),
+                repo_root: repo_a.clone(),
+                repo_name: "multi-a".into(),
+                repos: vec![repo_a.clone(), repo_b.clone()],
+                agent: String::new(),
+                summary: String::new(),
+                files: 1,
+                pending_hunks: 1,
+                high_flags: 0,
+                waiting_hook: false,
+                updated_at: 0,
+            }],
+            Some("sess-1".into()),
+        ));
+        app.git_panel.inspect_backup = Some(CommitInspectBackup {
+            repo: repo_a.clone(),
+            review: Review::new(Vec::new(), false, Source::Worktree),
+            mode: Mode::Hook,
+            drafts: Drafts::off(),
+            expanded_gaps: HashMap::new(),
+            commit_short: "deadbee".into(),
+            commit_subject: "commit in b".into(),
+        });
+        let (repos, target, file_rel) = app.active_git_context();
+        assert_eq!(repos, vec![repo_a, repo_b.clone()]);
+        assert_eq!(target, Some(crate::hook_session::normalize_path(&repo_b)));
+        assert_eq!(file_rel.as_deref(), Some("src/lib.rs"));
+    }
+
+    #[test]
+    fn remove_inbox_session_discards_backed_up_draft_during_commit_inspect() {
+        let ctx = egui::Context::default();
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let git = |args: &[&str]| {
+            assert!(
+                std::process::Command::new("git")
+                    .args(args)
+                    .current_dir(dir)
+                    .output()
+                    .unwrap()
+                    .status
+                    .success()
+            );
+        };
+        git(&["init", "-q"]);
+        git(&["config", "user.email", "t@t"]);
+        git(&["config", "user.name", "t"]);
+        std::fs::write(dir.join("a.txt"), "a\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-qm", "init"]);
+        std::fs::write(dir.join("a.txt"), "b\n").unwrap();
+
+        let files = crate::diff::load(dir, &Source::Worktree, None).unwrap();
+        let mut backed_review = Review::new(files, false, Source::Worktree);
+        let (mut backed_drafts, _) = Drafts::open(dir, &mut backed_review);
+        backed_review.set_decision(Decision::Comment);
+        backed_review.files[0].hunks[0].note = "draft note".into();
+        backed_drafts.save(&backed_review);
+        let draft_file = dir.join(".git").join("verdict").join("draft.json");
+        assert!(draft_file.exists(), "draft should be saved on disk");
+
+        let mut app = dummy_app(
+            dir.to_path_buf(),
+            Review::new(Vec::new(), false, Source::Worktree),
+        );
+        app.inbox = Some(crate::inbox::Inbox::for_test(
+            vec![crate::inbox::InboxItem {
+                id: "sess-1".into(),
+                short_id: "sess".into(),
+                repo_root: dir.to_path_buf(),
+                repo_name: "tmp".into(),
+                repos: vec![dir.to_path_buf()],
+                agent: String::new(),
+                summary: String::new(),
+                files: 1,
+                pending_hunks: 1,
+                high_flags: 0,
+                waiting_hook: false,
+                updated_at: 0,
+            }],
+            Some("sess-1".into()),
+        ));
+        app.git_panel.inspect_backup = Some(CommitInspectBackup {
+            repo: dir.to_path_buf(),
+            review: backed_review,
+            mode: Mode::Hook,
+            drafts: backed_drafts,
+            expanded_gaps: HashMap::new(),
+            commit_short: "abc".into(),
+            commit_subject: "init".into(),
+        });
+
+        app.remove_inbox_session(&ctx, "sess-1");
+        assert!(
+            !draft_file.exists(),
+            "removing active session during commit inspect must discard backed-up draft"
         );
     }
 }

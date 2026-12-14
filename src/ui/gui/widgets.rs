@@ -56,7 +56,7 @@ pub(super) fn toggle_button(
     };
     let g_label = ui
         .painter()
-        .layout_no_wrap(label.to_owned(), label_font, fg);
+        .layout_no_wrap(label.to_owned(), label_font, Color32::PLACEHOLDER);
     let g_key = key.map(|k| {
         ui.painter()
             .layout_no_wrap(k.to_owned(), mono_light(10.5), pal.faint)
@@ -157,9 +157,11 @@ pub(super) fn text_link(
     color: Color32,
     hover_color: Color32,
 ) -> egui::Response {
-    let g = ui
-        .painter()
-        .layout_no_wrap(label.to_owned(), FontId::proportional(12.0), color);
+    let g = ui.painter().layout_no_wrap(
+        label.to_owned(),
+        FontId::proportional(12.0),
+        Color32::PLACEHOLDER,
+    );
     let (rect, resp) = ui.allocate_exact_size(g.size() + vec2(4.0, 4.0), Sense::click());
     if ui.is_rect_visible(rect) {
         let c = if resp.hovered() { hover_color } else { color };
@@ -248,13 +250,16 @@ pub(super) fn decision_bar(
                 ] {
                     let on = current == d;
                     let col = pal.decision_color(d);
-                    let fg = if on { pal.on_accent } else { pal.muted };
                     let font = if on {
                         sans_medium(11.5)
                     } else {
                         FontId::proportional(11.5)
                     };
-                    let g = ui.painter().layout_no_wrap(label.to_owned(), font, fg);
+                    let g = ui.painter().layout_no_wrap(
+                        label.to_owned(),
+                        font,
+                        Color32::PLACEHOLDER,
+                    );
                     let w = g.size().x + 18.0;
                     let (rect, resp) = ui.allocate_exact_size(vec2(w, 22.0), Sense::click());
                     if ui.is_rect_visible(rect) {
@@ -379,7 +384,9 @@ pub(super) fn reason_chips(ui: &mut egui::Ui, reasons: &[String], buf: &mut Stri
             } else {
                 format!("Use this saved reason: {r}")
             };
-            let g = ui.painter().layout_no_wrap(text, font.clone(), pal.muted);
+            let g = ui
+                .painter()
+                .layout_no_wrap(text, font.clone(), Color32::PLACEHOLDER);
             let (rect, resp) =
                 ui.allocate_exact_size(vec2(g.size().x + 18.0, 22.0), Sense::click());
             if ui.is_rect_visible(rect) {
@@ -426,7 +433,7 @@ pub(super) fn split_path(path: &str) -> (&str, &str) {
 /// it when it fits. Cuts at a `/` where it can, so a directory reads `…/on/forever/`
 /// rather than `…ver/on/forever/`. `width` measures a string as it will be drawn.
 pub(super) fn fit_start(text: &str, max_w: f32, width: impl Fn(&str) -> f32) -> String {
-    if width(text) <= max_w {
+    if text.is_empty() || width(text) <= max_w {
         return text.to_owned();
     }
     let starts: Vec<usize> = text.char_indices().map(|(i, _)| i).skip(1).collect();
@@ -447,7 +454,7 @@ pub(super) fn fit_start(text: &str, max_w: f32, width: impl Fn(&str) -> f32) -> 
 /// The longest head of `text` that fits in `max_w` before a trailing `…`, or all of
 /// it when it fits.
 pub(super) fn fit_end(text: &str, max_w: f32, width: impl Fn(&str) -> f32) -> String {
-    if width(text) <= max_w {
+    if text.is_empty() || width(text) <= max_w {
         return text.to_owned();
     }
     let ends: Vec<usize> = text.char_indices().map(|(i, _)| i).collect();
@@ -507,6 +514,7 @@ pub(super) fn paint_progress_segments(
     for (n, col) in [
         (c.approve, pal.green),
         (c.comment, pal.amber),
+        (c.ask, pal.violet),
         (c.reject, pal.red),
     ] {
         if n == 0 {
@@ -555,7 +563,7 @@ pub(super) fn line_stats(ui: &mut egui::Ui, s: diff::LineStats, size: f32, pal: 
 
 #[cfg(test)]
 mod tests {
-    use super::{fit_end, fit_start};
+    use super::*;
 
     /// One unit per character, like a monospace font.
     fn chars(s: &str) -> f32 {
@@ -602,5 +610,70 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn fit_start_and_fit_end_keep_empty_string_when_max_w_negative() {
+        assert_eq!(fit_start("", -10.0, chars), "");
+        assert_eq!(fit_end("", -10.0, chars), "");
+        assert_eq!(fit_start("", -0.1, chars), "");
+        assert_eq!(fit_end("", -0.1, chars), "");
+    }
+
+    #[test]
+    fn paint_progress_segments_draws_ask_segment_in_violet() {
+        let ctx = egui::Context::default();
+        let pal = Palette::GRAPHITE;
+        let counts = diff::Counts {
+            total: 4,
+            pending: 0,
+            approve: 1,
+            reject: 1,
+            comment: 1,
+            ask: 1,
+        };
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(100.0, 4.0));
+                paint_progress_segments(ui.painter(), rect, &counts, 0.0, &pal);
+            });
+        });
+        out.textures_delta.clear();
+        let has_violet = out.shapes.iter().any(|s| {
+            matches!(&s.shape, egui::Shape::Rect(r) if r.fill == pal.violet && (r.rect.width() - 25.0).abs() < 0.5)
+        });
+        assert!(has_violet, "Decision::Ask segment must be painted in pal.violet");
+    }
+
+    #[test]
+    fn text_link_hover_applies_hover_color_via_placeholder_galley() {
+        let ctx = egui::Context::default();
+        let normal = Color32::from_rgb(10, 20, 30);
+        let hover = Color32::from_rgb(200, 50, 60);
+        let mut link_center = pos2(0.0, 0.0);
+        let mut out1 = ctx.run_ui(egui::RawInput::default(), |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                let r = text_link(ui, "Edit", normal, hover);
+                link_center = r.rect.center();
+            });
+        });
+        out1.textures_delta.clear();
+
+        let mut raw = egui::RawInput::default();
+        raw.events.push(egui::Event::PointerMoved(link_center));
+        let mut out2 = ctx.run_ui(raw, |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                let _ = text_link(ui, "Edit", normal, hover);
+            });
+        });
+        out2.textures_delta.clear();
+        let painted_with_hover = out2.shapes.iter().any(|s| {
+            matches!(&s.shape, egui::Shape::Text(t) if t.fallback_color == hover
+                && t.galley.job.sections.iter().all(|sec| sec.format.color == Color32::PLACEHOLDER))
+        });
+        assert!(
+            painted_with_hover,
+            "hovered text_link must use Color32::PLACEHOLDER in galley with hover fallback_color"
+        );
     }
 }

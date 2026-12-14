@@ -525,12 +525,13 @@ fn open_editor(repo: &Path, r: &mut Review, c: &Value) -> Result<Value, String> 
         cursor: li as usize,
         right: true,
     });
-    let target = crate::nav::current_editor_target(repo, r)?;
+    let target = crate::nav::current_editor_target(repo, r);
+    r.lines = None;
+    let target = target?;
     let cfg = crate::ui::ui_config();
     let spec = crate::nav::resolve_editor_spec(cfg.editor.as_deref())
         .ok_or("no editor: set [ui] editor or $EDITOR")?;
     let plan = crate::nav::build_editor_plan(&spec, &target).ok_or("empty editor command")?;
-    r.lines = None;
     Ok(json!({
         "program": plan.program,
         "args": plan.args,
@@ -748,5 +749,34 @@ pub fn run_inbox(
             ),
         }
         drafts.save(&review);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::git::Source;
+
+    #[test]
+    fn open_editor_clears_lines_when_target_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        // Deleted file has no on-disk file, so current_editor_target fails.
+        let file = crate::diff::build_file(crate::diff::Versions {
+            path: "deleted.rs".into(),
+            old_path: None,
+            status: crate::git::Status::Deleted,
+            mode: crate::git::Mode::Regular,
+            old_mode: None,
+            old: b"gone\n".to_vec(),
+            new: None,
+        })
+        .unwrap();
+        let mut r = Review::new(vec![file], false, Source::Worktree);
+        let cmd = json!({ "file": "deleted.rs", "hunk": 0, "line": 0 });
+        assert!(open_editor(dir.path(), &mut r, &cmd).is_err());
+        assert!(
+            r.lines.is_none(),
+            "failed open_editor must not leak r.lines"
+        );
     }
 }

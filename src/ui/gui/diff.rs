@@ -795,7 +795,7 @@ impl App {
         }
         if let Some((fi, hi)) = c.split {
             self.r.select_quietly(fi, hi);
-            self.split_selected_hunk();
+            self.split_selected_hunk(ctx);
         }
         if c.suggest_discard {
             self.suggest_edit = None;
@@ -1268,7 +1268,7 @@ fn file_hunks(
     let digits = f.old.len().max(f.new.len()).to_string().len().max(3);
     let file_reason = f.file_mode == Some(Decision::Reject);
     let gaps = sec.gaps;
-    let widest = cached_widest(ui.ctx(), fi, f, gaps);
+    let widest = cached_widest(ui.ctx(), fi, f, gaps, sec.expanded_gaps);
     let one_sided = f.is_one_sided();
     let gap_totals: Vec<usize> = if gaps.is_none() && !f.binary {
         (0..=f.hunks.len()).map(|i| f.gap_span(i).2).collect()
@@ -1484,19 +1484,34 @@ fn file_hunks(
     ruler_marks
 }
 
-/// The widest line of file `fi` in characters, among its hunks and, in full-file
-/// mode, the gaps between them. Kept between frames, so unfolded files aren't scanned
-/// character by character on every frame.
+/// The widest line of file `fi` in characters, among its hunks, full-file gaps,
+/// and incrementally expanded gaps. Kept between frames, so unfolded files aren't
+/// scanned character by character on every frame.
 fn cached_widest(
     ctx: &egui::Context,
     fi: usize,
     f: &FileDiff,
     gaps: Option<&Vec<Vec<DLine>>>,
+    expanded_gaps: &HashMap<(usize, usize), ExpandedGap>,
 ) -> f32 {
     let id = egui::Id::unique(("verdict_widest", fi));
-    let key = (f.hunks.len(), gaps.is_some(), f.old.len(), f.new.len());
+    let (exp_top, exp_bot) = expanded_gaps
+        .iter()
+        .filter(|&((efi, _), _)| *efi == fi)
+        .fold((0usize, 0usize), |(t, b), (_, g)| {
+            (t + g.top.len(), b + g.bottom.len())
+        });
+    let key = (
+        super::code::cache_gen(ctx),
+        f.hunks.len(),
+        gaps.is_some(),
+        f.old.len(),
+        f.new.len(),
+        exp_top,
+        exp_bot,
+    );
     if let Some((_, w)) = ctx
-        .data(|d| d.get_temp::<((usize, bool, usize, usize), f32)>(id))
+        .data(|d| d.get_temp::<((u64, usize, bool, usize, usize, usize, usize), f32)>(id))
         .filter(|(k, _)| *k == key)
     {
         return w;
@@ -1506,6 +1521,12 @@ fn cached_widest(
         .iter()
         .map(|h| max_chars(h.lines.iter()))
         .chain(gaps.into_iter().flatten().map(|g| max_chars(g.iter())))
+        .chain(
+            expanded_gaps
+                .iter()
+                .filter(|&((efi, _), _)| *efi == fi)
+                .flat_map(|(_, g)| [max_chars(g.top.iter()), max_chars(g.bottom.iter())]),
+        )
         .fold(0.0, f32::max);
     ctx.data_mut(|d| d.insert_temp(id, (key, w)));
     w
@@ -1849,5 +1870,46 @@ mod tests {
             ruler_click_scroll_y(850.0, 50.0, 800.0, 2000.0, 800.0),
             Some(1200.0)
         );
+    }
+
+    #[test]
+    fn cached_widest_invalidates_on_cache_clear_and_includes_expanded_gaps() {
+        use super::{ExpandedGap, cached_widest};
+        use crate::diff::{DLine, Kind};
+        use std::collections::HashMap;
+
+        let ctx = eframe::egui::Context::default();
+        let mut f = crate::diff::build_file(crate::diff::Versions {
+            path: "a.rs".into(),
+            old_path: None,
+            status: crate::git::Status::Modified,
+            mode: crate::git::Mode::Regular,
+            old_mode: None,
+            old: b"short\n".to_vec(),
+            new: Some(b"short2\n".to_vec()),
+        })
+        .unwrap();
+        let mut expanded = HashMap::new();
+        assert_eq!(cached_widest(&ctx, 0, &f, None, &expanded), 6.0);
+
+        // In-place line edit with identical line/hunk counts must refresh after clear_galley_cache.
+        f.hunks[0].lines[1].text = "a_much_wider_line_after_reload".into();
+        super::super::code::clear_galley_cache(&ctx);
+        assert_eq!(cached_widest(&ctx, 0, &f, None, &expanded), 30.0);
+
+        // Incrementally expanding a gap with an even wider line must update cached_widest.
+        expanded.insert(
+            (0, 0),
+            ExpandedGap {
+                top: vec![DLine::new(
+                    Kind::Ctx,
+                    Some(1),
+                    Some(1),
+                    "0123456789012345678901234567890123456789".into(),
+                )],
+                bottom: Vec::new(),
+            },
+        );
+        assert_eq!(cached_widest(&ctx, 0, &f, None, &expanded), 40.0);
     }
 }

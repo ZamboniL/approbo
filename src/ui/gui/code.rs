@@ -14,6 +14,7 @@ use eframe::egui::{
 };
 use lru::LruCache;
 use std::borrow::Cow;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex};
 
@@ -31,8 +32,10 @@ impl Default for GalleyCache {
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 struct GalleyKey {
     /// Address of the `DLine` in the active `Review` (invalidated whenever `files`
-    /// or `full` gaps are replaced).
+    /// or `full` gaps are replaced), paired with a content hash to protect against
+    /// heap address reuse.
     line_ptr: usize,
+    content_hash: u64,
     kind: u8,
     has_hl: bool,
     theme_tag: u8,
@@ -41,15 +44,39 @@ struct GalleyKey {
     wrap_px: u32,
 }
 
+fn line_content_hash(l: &DLine) -> u64 {
+    let mut h = DefaultHasher::new();
+    l.text.hash(&mut h);
+    l.emph.hash(&mut h);
+    l.old_no.hash(&mut h);
+    l.new_no.hash(&mut h);
+    h.finish()
+}
+
 const GALLEY_CACHE_MAX: NonZeroUsize = NonZeroUsize::new(4096).unwrap();
 
 fn galley_cache_id() -> egui::Id {
     egui::Id::unique("verdict_galley_cache")
 }
 
+fn cache_gen_id() -> egui::Id {
+    egui::Id::unique("verdict_cache_gen")
+}
+
+/// Monotonic generation bumped by [`clear_galley_cache`], used by width caches
+/// (`split_widest`, `cached_widest`) so reloads, splits, and session switches
+/// never reuse stale measurements.
+pub(super) fn cache_gen(ctx: &egui::Context) -> u64 {
+    ctx.data(|d| d.get_temp::<u64>(cache_gen_id())).unwrap_or(0)
+}
+
 /// Clear all cached diff-line galleys (call when files, highlights, gaps, or theme change).
 pub(super) fn clear_galley_cache(ctx: &egui::Context) {
-    let cache = ctx.data_mut(|d| d.get_temp::<GalleyCache>(galley_cache_id()));
+    let cache = ctx.data_mut(|d| {
+        let next_gen = d.get_temp::<u64>(cache_gen_id()).unwrap_or(0).wrapping_add(1);
+        d.insert_temp(cache_gen_id(), next_gen);
+        d.get_temp::<GalleyCache>(galley_cache_id())
+    });
     if let Some(GalleyCache(m)) = cache
         && let Ok(mut map) = m.lock()
     {
@@ -762,21 +789,25 @@ fn diff_lines(
         ..RowsOut::default()
     };
     let mut gutter_active = false;
+    let gutter_drag_started = resp.drag_started_by(PointerButton::Primary);
+    let gutter_clicked = resp.clicked();
     if !c.gap
-        && resp.drag_started_by(PointerButton::Primary)
+        && (gutter_drag_started || gutter_clicked)
         && let Some(pos) = resp.interact_pointer_pos()
         && gutter_range.contains(pos.x)
     {
         let row = layout.row_at_y(pos.y - rect.top(), rows.len());
         if let Some(li) = row_pick(row) {
             set_code_sel(ui.ctx(), None);
-            set_gutter_drag(
-                ui.ctx(),
-                Some(GutterDrag {
-                    hunk: c.id_salt,
-                    prefer_right: false,
-                }),
-            );
+            if gutter_drag_started {
+                set_gutter_drag(
+                    ui.ctx(),
+                    Some(GutterDrag {
+                        hunk: c.id_salt,
+                        prefer_right: false,
+                    }),
+                );
+            }
             out.line = Some((li, ui.input(|i| i.modifiers.shift)));
             gutter_active = true;
         }
@@ -993,8 +1024,9 @@ fn split_code_width(widest: f32, char_w: f32, code_view_w: f32) -> f32 {
 /// cached per hunk/gap so we don't rescan on every frame.
 fn split_widest(ctx: &egui::Context, lines: &[DLine], salt: (usize, usize)) -> (f32, f32) {
     let cache_id = egui::Id::unique(("verdict_split_widest", salt.0, salt.1));
-    let key = (lines.as_ptr() as usize, lines.len());
-    if let Some((k, widths)) = ctx.data(|d| d.get_temp::<((usize, usize), (f32, f32))>(cache_id))
+    let key = (lines.as_ptr() as usize, lines.len(), cache_gen(ctx));
+    if let Some((k, widths)) =
+        ctx.data(|d| d.get_temp::<((usize, usize, u64), (f32, f32))>(cache_id))
         && k == key
     {
         return widths;
@@ -1263,24 +1295,32 @@ fn synced_hscroll<R>(
         HScrollCmd::Delta(dx) => (prev + dx).clamp(0.0, max_scroll),
         HScrollCmd::Home => 0.0,
     });
+    let synced_target = shared.clamp(0.0, max_scroll);
     let mut area = egui::ScrollArea::horizontal()
         .id_salt(("split_x", salt))
         .max_width(view_w)
         .auto_shrink([false, true]);
     if let Some(target) = cmd_target {
         area = area.horizontal_scroll_offset(target);
-    } else if (shared - prev).abs() > 0.5 {
-        area = area.horizontal_scroll_offset(shared.clamp(0.0, max_scroll));
+    } else if (synced_target - prev).abs() > 0.5 {
+        area = area.horizontal_scroll_offset(synced_target);
     }
     let scroll_out = area.show(ui, add);
     let cur = scroll_out.state.clamped_offset().x;
     paint_hscroll_fades(ui.painter(), scroll_out.inner_rect, cur, max_scroll, c.pal);
     ui.ctx().data_mut(|d| d.insert_temp(seg_id, cur));
-    if (cur - prev).abs() > 0.5 && (cur - shared).abs() > 0.5 {
+    if should_publish_hscroll(cur, prev, synced_target, cmd_target.is_some()) {
         ui.ctx().data_mut(|d| d.insert_temp(shared_id, cur));
         ui.ctx().request_repaint();
     }
     scroll_out.inner
+}
+
+/// Whether `synced_hscroll` should publish `cur` back to the shared scroll offset:
+/// only when the pane actually moved away from `prev` and wasn't simply clamped to
+/// `synced_target` during a sync from a wider sibling.
+fn should_publish_hscroll(cur: f32, prev: f32, synced_target: f32, from_cmd: bool) -> bool {
+    (cur - prev).abs() > 0.5 && (from_cmd || (cur - synced_target).abs() > 0.5)
 }
 
 /// Side-by-side rows: each half has its own fixed line-number gutter, independent
@@ -1428,28 +1468,35 @@ fn split_lines(
         };
         chosen.filter(|&li| lines[li].is_code() && !c.gap)
     };
-    let start_gutter_drag =
+    let interact_gutter =
         |resp: &egui::Response, rect: Rect, prefer_right: bool| -> Option<(usize, bool)> {
-            if c.gap || !resp.drag_started_by(PointerButton::Primary) {
+            if c.gap {
+                return None;
+            }
+            let drag_started = resp.drag_started_by(PointerButton::Primary);
+            let clicked = resp.clicked();
+            if !drag_started && !clicked {
                 return None;
             }
             let pos = resp.interact_pointer_pos()?;
             let row = layout.row_at_y(pos.y - rect.top(), pairs.len());
             let li = pick_line_at_row(row, prefer_right)?;
             set_code_sel(ui.ctx(), None);
-            set_gutter_drag(
-                ui.ctx(),
-                Some(GutterDrag {
-                    hunk: c.id_salt,
-                    prefer_right,
-                }),
-            );
+            if drag_started {
+                set_gutter_drag(
+                    ui.ctx(),
+                    Some(GutterDrag {
+                        hunk: c.id_salt,
+                        prefer_right,
+                    }),
+                );
+            }
             Some((li, ui.input(|i| i.modifiers.shift)))
         };
 
     let mut gutter_active = false;
-    if let Some(pick) = start_gutter_drag(&left_out.gutter_resp, left_out.gutter_rect, false)
-        .or_else(|| start_gutter_drag(&right_out.gutter_resp, right_out.gutter_rect, true))
+    if let Some(pick) = interact_gutter(&left_out.gutter_resp, left_out.gutter_rect, false)
+        .or_else(|| interact_gutter(&right_out.gutter_resp, right_out.gutter_rect, true))
     {
         out.line = Some(pick);
         gutter_active = true;
@@ -1790,27 +1837,51 @@ fn paint_ident_occurrences(
     for br in byte_ranges {
         let c0 = text[..br.start].chars().count();
         let c1 = c0 + text[br].chars().count();
-        let mut row_start = 0usize;
-        for placed in &galley.rows {
-            let row_end = row_start + placed.row.glyphs.len();
-            let s0 = c0.max(row_start);
-            let s1 = c1.min(row_end);
-            if s0 < s1 {
-                let x0 = galley.pos_from_cursor(CCursor::new(s0)).left();
-                let x1 = if s1 == row_end {
-                    placed.rect().right()
-                } else {
-                    galley.pos_from_cursor(CCursor::new(s1)).left()
-                };
-                let hl = Rect::from_min_max(
-                    text_origin + vec2(x0, placed.rect().top()),
-                    text_origin + vec2(x1, placed.rect().bottom()),
-                );
-                p.rect(hl, 2.0, fill, border, egui::StrokeKind::Inside);
-            }
-            row_start = row_end;
+        for hl in galley_range_rects(text_origin, galley, c0, c1) {
+            p.rect(hl, 2.0, fill, border, egui::StrokeKind::Inside);
         }
     }
+}
+
+/// Visual highlight rectangles for character range `c0..c1` across all rows of a
+/// (possibly soft-wrapped) galley. Uses `placed.rect().left()` at row starts and
+/// `prefer_next_row: true` so soft-wrapped continuation rows never anchor at the
+/// previous row's right edge.
+fn galley_range_rects(
+    text_origin: egui::Pos2,
+    galley: &egui::Galley,
+    c0: usize,
+    c1: usize,
+) -> Vec<Rect> {
+    let mut rects = Vec::new();
+    let mut row_start = 0usize;
+    for placed in &galley.rows {
+        let row_end = row_start + placed.row.glyphs.len();
+        let s0 = c0.max(row_start);
+        let s1 = c1.min(row_end);
+        if s0 < s1 {
+            let x0 = if s0 == row_start {
+                placed.rect().left()
+            } else {
+                let mut cur = CCursor::new(s0);
+                cur.prefer_next_row = true;
+                galley.pos_from_cursor(cur).left()
+            };
+            let x1 = if s1 == row_end {
+                placed.rect().right()
+            } else {
+                let mut cur = CCursor::new(s1);
+                cur.prefer_next_row = true;
+                galley.pos_from_cursor(cur).left()
+            };
+            rects.push(Rect::from_min_max(
+                text_origin + vec2(x0, placed.rect().top()),
+                text_origin + vec2(x1, placed.rect().bottom()),
+            ));
+        }
+        row_start = row_end;
+    }
+    rects
 }
 
 /// Paint amber highlights over every match of `search` in `galley`, the `current`th
@@ -1840,25 +1911,8 @@ fn paint_search_matches(
         } else {
             Stroke::NONE
         };
-        let mut row_start = 0usize;
-        for placed in &galley.rows {
-            let row_end = row_start + placed.row.glyphs.len();
-            let s0 = c0.max(row_start);
-            let s1 = c1.min(row_end);
-            if s0 < s1 {
-                let x0 = galley.pos_from_cursor(CCursor::new(s0)).left();
-                let x1 = if s1 == row_end {
-                    placed.rect().right()
-                } else {
-                    galley.pos_from_cursor(CCursor::new(s1)).left()
-                };
-                let hl = Rect::from_min_max(
-                    text_origin + vec2(x0, placed.rect().top()),
-                    text_origin + vec2(x1, placed.rect().bottom()),
-                );
-                p.rect(hl, 2.0, fill, border, egui::StrokeKind::Inside);
-            }
-            row_start = row_end;
+        for hl in galley_range_rects(text_origin, galley, c0, c1) {
+            p.rect(hl, 2.0, fill, border, egui::StrokeKind::Inside);
         }
     }
 }
@@ -1907,26 +1961,8 @@ fn paint_row_selection(
     } else {
         Color32::from_rgba_unmultiplied(0x6c, 0xb4, 0xf5, 72)
     };
-    let mut row_start = 0usize;
-    for placed in &galley.rows {
-        let row_len = placed.row.glyphs.len();
-        let row_end = row_start + row_len;
-        let s0 = c0.max(row_start);
-        let s1 = c1.min(row_end);
-        if s0 < s1 {
-            let x0 = galley.pos_from_cursor(CCursor::new(s0)).left();
-            let x1 = if s1 == row_end {
-                placed.rect().right()
-            } else {
-                galley.pos_from_cursor(CCursor::new(s1)).left()
-            };
-            let hl = Rect::from_min_max(
-                text_origin + vec2(x0, placed.rect().top()),
-                text_origin + vec2(x1, placed.rect().bottom()),
-            );
-            p.rect_filled(hl, 2.0, sel_col);
-        }
-        row_start = row_end;
+    for hl in galley_range_rects(text_origin, galley, c0, c1) {
+        p.rect_filled(hl, 2.0, sel_col);
     }
 }
 
@@ -2061,6 +2097,7 @@ fn shape_line(
     let wrap_px = wrap_w.map_or(0, |w| w.max(1.0).round() as u32);
     let key = GalleyKey {
         line_ptr: std::ptr::from_ref(l) as usize,
+        content_hash: line_content_hash(l),
         kind: l.kind as u8,
         has_hl: c.hl.is_some(),
         theme_tag: pal.canvas.r(),
@@ -2347,5 +2384,254 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn synced_hscroll_narrow_sibling_clamping_does_not_overwrite_shared() {
+        // Shared jumped to 300, narrow sibling clamped to max_scroll = 100 (from prev = 0).
+        assert!(!super::should_publish_hscroll(100.0, 0.0, 100.0, false));
+        // User scrolls narrow sibling left to 40 -> publishes.
+        assert!(super::should_publish_hscroll(40.0, 100.0, 100.0, false));
+        // Explicit keyboard command moving to 100 -> publishes.
+        assert!(super::should_publish_hscroll(100.0, 0.0, 100.0, true));
+    }
+
+    fn run_frame(ctx: &egui::Context, input: egui::RawInput, f: impl FnMut(&mut egui::Ui)) {
+        ctx.run_ui(input, f).textures_delta.clear();
+    }
+
+    #[test]
+    fn galley_range_rects_anchors_wrapped_continuation_rows_at_left_edge() {
+        let ctx = egui::Context::default();
+        run_frame(&ctx, egui::RawInput::default(), |ui| {
+            let text = "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+            let mut job = egui::text::LayoutJob::simple(
+                text.to_owned(),
+                egui::FontId::monospace(12.0),
+                egui::Color32::WHITE,
+                80.0,
+            );
+            job.wrap.break_anywhere = true;
+            let galley = ui.painter().layout_job(job);
+            assert!(
+                galley.rows.len() >= 2,
+                "expected soft-wrapped galley with >=2 rows"
+            );
+            let origin = egui::pos2(10.0, 20.0);
+            let rects = super::galley_range_rects(origin, &galley, 0, text.len());
+            assert_eq!(rects.len(), galley.rows.len());
+            for (idx, r) in rects.iter().enumerate() {
+                assert!(
+                    r.width() > 0.0,
+                    "row {idx} rect must have positive width, got {r:?}"
+                );
+                assert!(
+                    (r.left() - origin.x).abs() < 1.0,
+                    "row {idx} rect should start at text_origin.x, got {r:?}"
+                );
+            }
+        });
+    }
+
+    #[test]
+    fn split_widest_and_galley_key_invalidate_on_cache_clear_and_content_change() {
+        let ctx = egui::Context::default();
+        let l1 = DLine::new(Kind::Ctx, Some(1), Some(1), "short".into());
+        let l2 = DLine::new(Kind::Ctx, Some(1), Some(1), "much_longer_line_here".into());
+        assert_ne!(super::line_content_hash(&l1), super::line_content_hash(&l2));
+
+        let mut lines = vec![l1];
+        let (w_left, _) = super::split_widest(&ctx, &lines, (0, 0));
+        assert_eq!(w_left, 5.0);
+
+        // Mutating in place at the exact same pointer & length without cache clear would hit old entry,
+        // so clearing the galley cache bumps cache_gen and forces recomputation.
+        lines[0].text = "much_longer_line_here".into();
+        super::clear_galley_cache(&ctx);
+        let (w_left2, _) = super::split_widest(&ctx, &lines, (0, 0));
+        assert_eq!(w_left2, 21.0);
+    }
+
+    #[test]
+    fn gutter_click_and_shift_click_select_lines_in_unified_and_split() {
+        use super::super::hunk::HunkCtx;
+        use super::super::theme::Palette;
+
+        let lines = vec![
+            DLine::new(Kind::Ctx, Some(1), Some(1), "let a = 1;".into()),
+            DLine::new(Kind::Add, None, Some(2), "let b = 2;".into()),
+        ];
+        let unified_rows = vec![(Some(0), Some(0)), (None, Some(1))];
+        let pairs = vec![(Some(0), Some(0)), (None, Some(1))];
+        let commented = vec![false, false];
+        let mono = egui::FontId::monospace(12.0);
+        let reasons: Vec<String> = Vec::new();
+
+        // Unified: click on row 1's gutter (x near left edge, y on second row).
+        let ctx = egui::Context::default();
+        let make_ctx = |split: bool| HunkCtx {
+            pal: &Palette::GRAPHITE,
+            hl: None,
+            selected: true,
+            row_h: 20.0,
+            char_w: 7.0,
+            digits: 3,
+            widest: 20.0,
+            content_w: 600.0,
+            mono: &mono,
+            label: None,
+            file_reason: false,
+            focus_note: false,
+            split,
+            split_ratio: 0.5,
+            wrap: false,
+            sync_scroll: false,
+            hscroll_cmd: None,
+            gap: false,
+            picked: None,
+            cursor: None,
+            scroll_to_cursor: false,
+            focus_comment: None,
+            pinned_h: 0.0,
+            pin_y: 0.0,
+            note_hidden: false,
+            notes: Vec::new(),
+            notes_expanded: false,
+            reasons: &reasons,
+            id_salt: (0, 0),
+            search: None,
+            search_lines: &[],
+            active_match: None,
+            active_nth: None,
+            scroll_to_match: false,
+            highlight_ident: None,
+            collapsed: false,
+            mechanical_banner: None,
+            can_split: false,
+            suggest_label: None,
+            suggest_editing: None,
+            focus_suggest: false,
+        };
+        let mut gutter_pos = egui::pos2(20.0, 25.0);
+        // Frame 1: lay out and record row 1 gutter position.
+        run_frame(&ctx, egui::RawInput::default(), |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                let top = ui.cursor().min;
+                gutter_pos = egui::pos2(top.x + 16.0, top.y + 30.0);
+                let _ = super::diff_lines(
+                    ui,
+                    &lines,
+                    &unified_rows,
+                    &make_ctx(false),
+                    &commented,
+                    (true, true),
+                );
+            });
+        });
+        // Frame 2: pointer down on gutter with Shift held.
+        let mut raw = egui::RawInput::default();
+        raw.events.push(egui::Event::PointerMoved(gutter_pos));
+        raw.events.push(egui::Event::PointerButton {
+            pos: gutter_pos,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::SHIFT,
+        });
+        run_frame(&ctx, raw, |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                let _ = super::diff_lines(
+                    ui,
+                    &lines,
+                    &unified_rows,
+                    &make_ctx(false),
+                    &commented,
+                    (true, true),
+                );
+            });
+        });
+        // Frame 3: pointer up at the exact same position (plain Shift+click, no drag).
+        let mut raw = egui::RawInput::default();
+        raw.events.push(egui::Event::PointerButton {
+            pos: gutter_pos,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::SHIFT,
+        });
+        let mut unified_out = None;
+        run_frame(&ctx, raw, |ui| {
+            ui.ctx().input_mut(|i| i.modifiers.shift = true);
+            egui::CentralPanel::default().show(ui, |ui| {
+                unified_out = super::diff_lines(
+                    ui,
+                    &lines,
+                    &unified_rows,
+                    &make_ctx(false),
+                    &commented,
+                    (true, true),
+                )
+                .line;
+            });
+        });
+        assert_eq!(unified_out, Some((1, true)));
+
+        // Split: plain click on left gutter of row 0.
+        let ctx_split = egui::Context::default();
+        let mut split_gutter_pos = egui::pos2(20.0, 10.0);
+        run_frame(&ctx_split, egui::RawInput::default(), |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                let top = ui.cursor().min;
+                split_gutter_pos = egui::pos2(top.x + 12.0, top.y + 10.0);
+                let _ = super::split_lines(
+                    ui,
+                    &lines,
+                    &pairs,
+                    &make_ctx(true),
+                    &commented,
+                    (true, true),
+                );
+            });
+        });
+        let mut raw = egui::RawInput::default();
+        raw.events.push(egui::Event::PointerMoved(split_gutter_pos));
+        raw.events.push(egui::Event::PointerButton {
+            pos: split_gutter_pos,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        });
+        run_frame(&ctx_split, raw, |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                let _ = super::split_lines(
+                    ui,
+                    &lines,
+                    &pairs,
+                    &make_ctx(true),
+                    &commented,
+                    (true, true),
+                );
+            });
+        });
+        let mut raw = egui::RawInput::default();
+        raw.events.push(egui::Event::PointerButton {
+            pos: split_gutter_pos,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+        let mut split_out = None;
+        run_frame(&ctx_split, raw, |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                split_out = super::split_lines(
+                    ui,
+                    &lines,
+                    &pairs,
+                    &make_ctx(true),
+                    &commented,
+                    (true, true),
+                )
+                .line;
+            });
+        });
+        assert_eq!(split_out, Some((0, false)));
     }
 }

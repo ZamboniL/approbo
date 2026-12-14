@@ -230,6 +230,7 @@ impl Review {
     /// wrote each file, put the riskiest files first and the noise last (folded),
     /// and place the previous review's feedback over the hunks that answer it.
     /// Set `turn`, `prior` and `cfg` first.
+    #[cfg(test)]
     pub fn prepare(&mut self, repo: &Path) {
         self.prepare_inner(repo, false, true);
     }

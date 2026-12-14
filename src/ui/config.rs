@@ -15,7 +15,7 @@ pub enum Choice {
 impl Choice {
     fn parse(s: &str) -> Option<Choice> {
         match s.trim().to_ascii_lowercase().as_str() {
-            "auto" | "" => Some(Choice::Auto),
+            "auto" => Some(Choice::Auto),
             "gui" | "window" => Some(Choice::Gui),
             "tui" | "terminal" => Some(Choice::Tui),
             _ => None,
@@ -73,6 +73,10 @@ pub fn ui_config() -> UiConfig {
     let Ok(text) = std::fs::read_to_string(path) else {
         return UiConfig::default();
     };
+    parse_ui_config(&text)
+}
+
+fn parse_ui_config(text: &str) -> UiConfig {
     let Ok(v) = text.parse::<toml::Table>() else {
         return UiConfig::default();
     };
@@ -81,10 +85,21 @@ pub fn ui_config() -> UiConfig {
     };
     let terminal = match ui.get("terminal") {
         Some(toml::Value::String(s)) => s.split_whitespace().map(String::from).collect(),
-        Some(toml::Value::Array(a)) => a
-            .iter()
-            .filter_map(|x| x.as_str().map(String::from))
-            .collect(),
+        Some(toml::Value::Array(a)) => {
+            let mut v: Vec<String> = a
+                .iter()
+                .filter_map(|x| x.as_str().map(String::from))
+                .collect();
+            if let Some(cmd) = v.first_mut() {
+                let trimmed = cmd.trim().to_owned();
+                if trimmed.is_empty() {
+                    v.clear();
+                } else {
+                    *cmd = trimmed;
+                }
+            }
+            v
+        }
         _ => Vec::new(),
     };
     UiConfig {
@@ -129,11 +144,58 @@ pub fn inbox_enabled(cfg: &UiConfig) -> bool {
 
 /// `--gui` / `--tui` flag, then `VERDICT_UI`, then config.toml, then auto.
 pub fn choice(flag: Option<Choice>, cfg: &UiConfig) -> Choice {
-    flag.or_else(|| {
-        std::env::var("VERDICT_UI")
-            .ok()
-            .and_then(|v| Choice::parse(&v))
-    })
-    .or(cfg.mode)
-    .unwrap_or(Choice::Auto)
+    let env = std::env::var("VERDICT_UI").ok();
+    choice_with_env(flag, env.as_deref(), cfg)
+}
+
+fn choice_with_env(flag: Option<Choice>, env: Option<&str>, cfg: &UiConfig) -> Choice {
+    flag.or_else(|| env.and_then(Choice::parse))
+        .or(cfg.mode)
+        .unwrap_or(Choice::Auto)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn empty_verdict_ui_env_falls_back_to_config_mode() {
+        let cfg = UiConfig {
+            mode: Some(Choice::Tui),
+            ..UiConfig::default()
+        };
+        assert_eq!(Choice::parse(""), None);
+        assert_eq!(Choice::parse("   "), None);
+        assert_eq!(choice_with_env(None, Some(""), &cfg), Choice::Tui);
+        assert_eq!(choice_with_env(None, Some("   "), &cfg), Choice::Tui);
+        assert_eq!(choice_with_env(None, Some("auto"), &cfg), Choice::Auto);
+        assert_eq!(
+            choice_with_env(None, Some(""), &UiConfig::default()),
+            Choice::Auto
+        );
+    }
+
+    #[test]
+    fn terminal_array_discards_empty_command_and_trims_program() {
+        assert!(parse_ui_config("[ui]\nterminal = [\"\"]\n").terminal.is_empty());
+        assert!(
+            parse_ui_config("[ui]\nterminal = [\"   \"]\n")
+                .terminal
+                .is_empty()
+        );
+        assert!(
+            parse_ui_config("[ui]\nterminal = [\"\", \"--flag\"]\n")
+                .terminal
+                .is_empty()
+        );
+        assert_eq!(
+            parse_ui_config("[ui]\nterminal = [\"  wezterm  \", \"start\", \"--\"]\n").terminal,
+            vec!["wezterm", "start", "--"]
+        );
+        // Preserves an intentional empty argument after a valid executable.
+        assert_eq!(
+            parse_ui_config("[ui]\nterminal = [\"kitty\", \"--title\", \"\"]\n").terminal,
+            vec!["kitty", "--title", ""]
+        );
+    }
 }

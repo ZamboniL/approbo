@@ -107,6 +107,8 @@ pub(super) struct SettingsModal {
     status: Option<String>,
     /// Focus the sidebar search input on the next frame.
     focus_search: bool,
+    /// Last draft snapshot whose save failed, so we don't retry disk I/O every frame.
+    last_failed: Option<settings::Settings>,
 }
 
 impl SettingsModal {
@@ -148,23 +150,37 @@ impl SettingsModal {
             error,
             status: None,
             focus_search: true,
+            last_failed: None,
         }
     }
 
     /// Persist any changes in `self.draft` to `config.toml`. Returns `true` if
     /// something was written.
     fn persist(&mut self) -> bool {
+        self.persist_with(settings::save)
+    }
+
+    fn persist_with(
+        &mut self,
+        save_fn: impl FnOnce(&settings::Settings, &settings::Settings) -> Result<(), String>,
+    ) -> bool {
         if self.draft == self.saved {
+            self.last_failed = None;
             return false;
         }
-        match settings::save(&self.saved, &self.draft) {
+        if self.last_failed.as_ref() == Some(&self.draft) {
+            return false;
+        }
+        match save_fn(&self.saved, &self.draft) {
             Ok(()) => {
                 self.saved = self.draft.clone();
+                self.last_failed = None;
                 self.error = None;
                 self.status = Some("Saved to config.toml".into());
                 true
             }
             Err(e) => {
+                self.last_failed = Some(self.draft.clone());
                 self.error = Some(e);
                 false
             }
@@ -307,19 +323,21 @@ impl App {
         if saved_now {
             self.apply_review_settings(ctx, &modal.draft);
         }
-        if let Some(pref) = changes.set_theme {
-            self.set_theme_pref(ctx, pref);
-        }
-        if let Some(st) = changes.set_syntax_theme {
-            self.set_syntax_theme(ctx, st);
-        }
-        if let Some(lt) = changes.set_light_syntax_theme {
-            self.set_light_syntax_theme(ctx, lt);
-        }
-        if let Some(split) = changes.set_split
-            && self.r.split != split
-        {
-            self.r.toggle_split();
+        if modal.error.is_none() {
+            if let Some(pref) = changes.set_theme {
+                self.set_theme_pref(ctx, pref);
+            }
+            if let Some(st) = changes.set_syntax_theme {
+                self.set_syntax_theme(ctx, st);
+            }
+            if let Some(lt) = changes.set_light_syntax_theme {
+                self.set_light_syntax_theme(ctx, lt);
+            }
+            if let Some(split) = changes.set_split
+                && self.r.split != split
+            {
+                self.r.toggle_split();
+            }
         }
         if changes.toggle_wrap {
             self.wrap = !self.wrap;
@@ -1400,6 +1418,10 @@ fn draw_search_results(
         "editor",
         "tmux",
         "popup",
+        "inbox",
+        "hook",
+        "hooks",
+        "route",
         "update",
         "upgrade",
         "release",
@@ -1957,6 +1979,7 @@ fn text_input(
     width: f32,
     pal: &Palette,
 ) -> egui::Response {
+    let width = width.min(ui.available_width().max(60.0));
     let (rect, _) = ui.allocate_exact_size(vec2(width, 28.0), Sense::hover());
     if ui.is_rect_visible(rect) {
         ui.painter().rect(
@@ -2123,4 +2146,106 @@ fn short_config_path(path: &std::path::Path) -> String {
         return format!("~/{}", rel.display());
     }
     path.display().to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+
+    #[test]
+    fn persist_does_not_retry_same_failed_draft_every_frame() {
+        let mut modal = SettingsModal::open(None);
+        modal.draft.editor = "hx".into();
+        let calls = Cell::new(0usize);
+        let fail_save = |_: &settings::Settings, _: &settings::Settings| {
+            calls.set(calls.get() + 1);
+            Err("read-only filesystem".into())
+        };
+        // First attempt calls save and records error.
+        assert!(!modal.persist_with(fail_save));
+        assert_eq!(calls.get(), 1);
+        assert!(modal.error.is_some());
+        // Subsequent frames with the same draft must NOT retry disk I/O.
+        assert!(!modal.persist_with(fail_save));
+        assert!(!modal.persist_with(fail_save));
+        assert_eq!(calls.get(), 1);
+        // Editing the draft again retries once.
+        modal.draft.editor = "nvim".into();
+        assert!(!modal.persist_with(fail_save));
+        assert_eq!(calls.get(), 2);
+    }
+
+    #[test]
+    fn text_input_clamps_to_available_width_in_narrow_setting_row() {
+        let ctx = egui::Context::default();
+        let pal = Palette::GRAPHITE;
+        let mut val = "wezterm start --".to_owned();
+        let mut input_rect = Rect::NOTHING;
+        let raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(640.0, 400.0))),
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(raw, |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                // Simulate the 364px inner card width at minimum 640px modal width.
+                ui.set_max_width(364.0);
+                setting_row(
+                    ui,
+                    "Terminal emulator",
+                    "Command prefix for launching terminal reviews.",
+                    &pal,
+                    false,
+                    |right_ui| {
+                        let before = right_ui.max_rect();
+                        let resp = text_input(right_ui, &mut val, "wezterm start --", 220.0, &pal);
+                        input_rect = resp.rect;
+                        assert!(
+                            resp.rect.left() >= before.left() - 1.0,
+                            "text_input overflowed right_rect leftward: input={:?}, right_rect={:?}",
+                            resp.rect,
+                            before
+                        );
+                    },
+                );
+            });
+        });
+        out.textures_delta.clear();
+        assert!(input_rect.is_positive());
+    }
+
+    #[test]
+    fn settings_search_matches_inbox_and_hook_in_general() {
+        let ctx = egui::Context::default();
+        let pal = Palette::GRAPHITE;
+        for query in ["inbox", "hook", "route"] {
+            let mut modal = SettingsModal::open(None);
+            let mut changes = LiveChanges::default();
+            let mut rendered_inbox = false;
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    let before = ui.cursor().top();
+                    draw_search_results(
+                        ui,
+                        &mut modal,
+                        &pal,
+                        query,
+                        ThemePref::System,
+                        false,
+                        false,
+                        false,
+                        false,
+                        &UpdatePhase::Idle,
+                        &mut changes,
+                    );
+                    rendered_inbox = ui.cursor().top() > before + 80.0;
+                });
+            });
+            out.textures_delta.clear();
+            assert!(
+                rendered_inbox,
+                "settings search for {query:?} should render General section"
+            );
+        }
+    }
 }
