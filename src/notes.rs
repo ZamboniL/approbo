@@ -415,14 +415,15 @@ impl NoteFile {
                 .any(|n| n.session == session)
                 || self.tour.iter().any(|s| s.session == session)
         };
-        let stale: Vec<String> = self
-            .session_summaries
-            .keys()
-            .filter(|s| !left(s))
-            .cloned()
-            .collect();
-        for s in stale {
-            self.session_summaries.remove(&s);
+        match id {
+            Some(sid) => {
+                if !left(sid) {
+                    self.session_summaries.remove(sid);
+                }
+            }
+            None => {
+                self.session_summaries.retain(|s, _| left(s));
+            }
         }
         if self.files.is_empty() && self.tour.is_empty() {
             self.summary.clear();
@@ -1083,5 +1084,25 @@ mod tests {
         let text = serde_json::to_string(&batch).unwrap();
         assert!(text.contains("\"sessionSummaries\""), "{text}");
         assert_eq!(parse(&text).unwrap(), batch);
+    }
+
+    #[test]
+    fn forget_for_preserves_other_sessions_summary_only_entries() {
+        let mut n = NoteFile::default();
+        n.add("a", by("s1", "mine"));
+        n.set_summary("s1", "s1 summary");
+        // s2 has written a session summary but no file annotations or tour steps yet.
+        n.set_summary("s2", "s2 summary");
+
+        n.forget_for(&["a"], Some("s1"));
+        assert!(!n.session_summaries.contains_key("s1"));
+        assert_eq!(
+            n.session_summaries.get("s2").map(String::as_str),
+            Some("s2 summary")
+        );
+
+        // Unscoped forget still prunes orphaned session summaries.
+        n.forget_for(&["a"], None);
+        assert!(n.session_summaries.is_empty());
     }
 }

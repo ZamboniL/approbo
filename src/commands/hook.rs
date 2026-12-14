@@ -225,21 +225,26 @@ impl Hook {
         let cfg = ui::ui_config();
         let choice = ui::choice(flag, &cfg);
         if ui::inbox_enabled(&cfg) {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_secs());
             let req = crate::inbox::InboxRequest {
                 id: sess.to_owned(),
                 repo_root: review_root.to_string_lossy().into_owned(),
                 agent_message: self.input.last_message.clone(),
                 transcript: self.input.transcript.clone(),
                 turn_to,
-                created: std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map_or(0, |d| d.as_secs()),
+                created: now,
+                pid: Some(std::process::id()),
+                heartbeat: Some(now),
             };
             match crate::inbox::ensure_running_and_route(&req, ui::can_spawn_gui_inbox(choice)) {
                 crate::inbox::RouteResult::Handled(resp) => {
-                    let continues = resp.message.is_some();
-                    let asked = Some(if continues { resp.asked } else { Vec::new() });
-                    hook_session::finish_stop(sess, continues, asked, turn_to);
+                    if !resp.finalized {
+                        let continues = resp.message.is_some();
+                        let asked = Some(if continues { resp.asked } else { Vec::new() });
+                        hook_session::finish_stop(sess, continues, asked, turn_to);
+                    }
                     if let Some(m) = resp.message {
                         println!("{}", self.agent.block_reply(&m));
                     } else {

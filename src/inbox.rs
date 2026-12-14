@@ -22,7 +22,6 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 const LEASE_STALE_SECS: u64 = 10;
 const LEASE_HEARTBEAT: Duration = Duration::from_secs(2);
 const POLL_INTERVAL: Duration = Duration::from_secs(1);
-const LAUNCH_LOCK_STALE_SECS: u64 = 15;
 const LAUNCH_WAIT_TIMEOUT: Duration = Duration::from_secs(6);
 
 /// `<config_dir>/inbox/`.
@@ -49,7 +48,7 @@ pub enum RouteResult {
 }
 
 struct LaunchLock {
-    path: PathBuf,
+    _file: std::fs::File,
 }
 
 impl LaunchLock {
@@ -57,27 +56,17 @@ impl LaunchLock {
         if let Some(parent) = path.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
-        // Recover stale lockfiles left by a crashed launcher.
-        if let Ok(meta) = std::fs::metadata(&path)
-            && let Ok(mtime) = meta.modified()
-            && mtime
-                .elapsed()
-                .is_ok_and(|d| d.as_secs() > LAUNCH_LOCK_STALE_SECS)
-        {
-            let _ = std::fs::remove_file(&path);
-        }
-        std::fs::OpenOptions::new()
+        // Use an OS advisory lock rather than unlink-then-create: the kernel
+        // releases it automatically if the launcher crashes, avoiding TOCTOU races.
+        let file = std::fs::OpenOptions::new()
+            .read(true)
             .write(true)
-            .create_new(true)
+            .create(true)
+            .truncate(false)
             .open(&path)
             .ok()?;
-        Some(Self { path })
-    }
-}
-
-impl Drop for LaunchLock {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.path);
+        file.try_lock().ok()?;
+        Some(Self { _file: file })
     }
 }
 
@@ -171,6 +160,63 @@ fn now_secs() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
+#[cfg(unix)]
+fn process_alive(pid: u32) -> bool {
+    let Ok(raw) = i32::try_from(pid) else {
+        return false;
+    };
+    let Some(pid) = rustix::process::Pid::from_raw(raw) else {
+        return false;
+    };
+    matches!(
+        rustix::process::test_kill_process(pid),
+        Ok(()) | Err(rustix::io::Errno::PERM)
+    )
+}
+
+#[cfg(not(unix))]
+fn process_alive(pid: u32) -> bool {
+    use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
+    let pid = Pid::from_u32(pid);
+    let Ok(mut sys) = System::new() else {
+        return false;
+    };
+    sys.refresh_processes_specifics(
+        ProcessesToUpdate::Some(&[pid]),
+        true,
+        ProcessRefreshKind::nothing(),
+    );
+    sys.process(pid).is_some()
+}
+
+fn lock_lease_file(active: &Path) -> Option<std::fs::File> {
+    if let Some(parent) = active.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let lock_path = active.with_file_name("active.lock");
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&lock_path)
+        .ok()?;
+    let _ = file.lock();
+    Some(file)
+}
+
+fn active_owner_live(path: &Path, my_pid: u32) -> bool {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return false;
+    };
+    let Ok(cur) = serde_json::from_str::<ActiveLease>(&text) else {
+        return false;
+    };
+    cur.pid != my_pid
+        && now_secs().saturating_sub(cur.updated) <= LEASE_STALE_SECS
+        && process_alive(cur.pid)
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug)]
 struct ActiveLease {
     pid: u32,
@@ -179,25 +225,49 @@ struct ActiveLease {
 
 /// RAII lease advertising a running `verdict inbox` process to hooks.
 pub struct InboxLease {
+    path: PathBuf,
     pid: u32,
-    last_beat: Instant,
+    last_beat: Option<Instant>,
 }
 
 impl InboxLease {
-    /// Claim the inbox lease and write the initial heartbeat.
-    pub fn acquire() -> Self {
-        let lease = Self {
-            pid: std::process::id(),
-            last_beat: Instant::now() - LEASE_HEARTBEAT,
+    /// Claim the inbox lease and write the initial heartbeat, returning `None`
+    /// if another live inbox process already holds a fresh lease.
+    pub fn try_acquire() -> Option<Self> {
+        Self::try_acquire_at(active_path())
+    }
+
+    fn try_acquire_at(path: PathBuf) -> Option<Self> {
+        let pid = std::process::id();
+        let _lock = lock_lease_file(&path);
+        if active_owner_live(&path, pid) {
+            return None;
+        }
+        let body = ActiveLease {
+            pid,
+            updated: now_secs(),
         };
-        let mut lease = lease;
-        lease.beat();
-        lease
+        if let Ok(json) = serde_json::to_vec(&body) {
+            let _ = store::write_atomic(&path, &json);
+        }
+        Some(Self {
+            path,
+            pid,
+            last_beat: Some(Instant::now()),
+        })
     }
 
     /// Refresh the heartbeat file if at least `LEASE_HEARTBEAT` has elapsed.
     pub fn beat(&mut self) {
-        if self.last_beat.elapsed() < LEASE_HEARTBEAT {
+        if self
+            .last_beat
+            .is_some_and(|t| t.elapsed() < LEASE_HEARTBEAT)
+        {
+            return;
+        }
+        let _lock = lock_lease_file(&self.path);
+        if active_owner_live(&self.path, self.pid) {
+            self.last_beat = Some(Instant::now());
             return;
         }
         let body = ActiveLease {
@@ -205,33 +275,37 @@ impl InboxLease {
             updated: now_secs(),
         };
         if let Ok(json) = serde_json::to_vec(&body) {
-            let _ = store::write_atomic(&active_path(), &json);
+            let _ = store::write_atomic(&self.path, &json);
         }
-        self.last_beat = Instant::now();
+        self.last_beat = Some(Instant::now());
     }
 }
 
 impl Drop for InboxLease {
     fn drop(&mut self) {
-        let p = active_path();
-        if let Ok(text) = std::fs::read_to_string(&p)
+        let _lock = lock_lease_file(&self.path);
+        if let Ok(text) = std::fs::read_to_string(&self.path)
             && let Ok(cur) = serde_json::from_str::<ActiveLease>(&text)
             && cur.pid == self.pid
         {
-            let _ = std::fs::remove_file(&p);
+            let _ = std::fs::remove_file(&self.path);
         }
     }
 }
 
 /// True when a `verdict inbox` instance is currently alive and heartbeating.
 pub fn is_running() -> bool {
-    let Ok(text) = std::fs::read_to_string(active_path()) else {
+    is_running_at(&active_path())
+}
+
+fn is_running_at(path: &Path) -> bool {
+    let Ok(text) = std::fs::read_to_string(path) else {
         return false;
     };
     let Ok(cur) = serde_json::from_str::<ActiveLease>(&text) else {
         return false;
     };
-    now_secs().saturating_sub(cur.updated) <= LEASE_STALE_SECS
+    now_secs().saturating_sub(cur.updated) <= LEASE_STALE_SECS && process_alive(cur.pid)
 }
 
 /// Payload written by a `verdict hook` Stop process when routing into the inbox.
@@ -246,6 +320,13 @@ pub struct InboxRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn_to: Option<u64>,
     pub created: u64,
+    /// PID of the waiting `verdict hook` Stop process, used to detect orphaned
+    /// request files when a hook is terminated externally.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pid: Option<u32>,
+    /// Periodic liveness timestamp updated by `route_hook`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub heartbeat: Option<u64>,
 }
 
 /// Reply written by `verdict inbox` when the reviewer submits a waiting hook session.
@@ -256,6 +337,21 @@ pub struct InboxResponse {
     pub message: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub asked: Vec<Asked>,
+    /// True when the inbox already ran `hook_session::finish_stop` before writing
+    /// this response, so the waking hook process does not race on `state.json`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub finalized: bool,
+}
+
+fn request_is_live(req: &InboxRequest) -> bool {
+    let Some(pid) = req.pid else {
+        return false;
+    };
+    if !process_alive(pid) {
+        return false;
+    }
+    let last = req.heartbeat.unwrap_or(req.created);
+    now_secs().saturating_sub(last) <= LEASE_STALE_SECS
 }
 
 /// Hand a Stop-hook review to a running `verdict inbox` and wait for its decision.
@@ -267,8 +363,12 @@ pub fn route_hook(req: &InboxRequest) -> Option<InboxResponse> {
     let req_path = request_path(&req.id)?;
     let resp_path = response_path(&req.id)?;
     let _ = std::fs::remove_file(&resp_path);
-    let bytes = serde_json::to_vec(req).ok()?;
+    let mut live_req = req.clone();
+    live_req.pid = live_req.pid.or_else(|| Some(std::process::id()));
+    live_req.heartbeat = Some(now_secs());
+    let bytes = serde_json::to_vec(&live_req).ok()?;
     store::write_atomic(&req_path, &bytes).ok()?;
+    let mut last_beat = Instant::now();
 
     loop {
         if let Ok(text) = std::fs::read_to_string(&resp_path)
@@ -282,14 +382,28 @@ pub fn route_hook(req: &InboxRequest) -> Option<InboxResponse> {
             let _ = std::fs::remove_file(&req_path);
             return None;
         }
+        if last_beat.elapsed() >= LEASE_HEARTBEAT {
+            if req_path.exists() && !resp_path.exists() {
+                live_req.heartbeat = Some(now_secs());
+                if let Ok(bytes) = serde_json::to_vec(&live_req) {
+                    let _ = store::write_atomic(&req_path, &bytes);
+                }
+            }
+            last_beat = Instant::now();
+        }
         std::thread::sleep(Duration::from_millis(100));
     }
 }
 
 fn read_request(id: &str) -> Option<InboxRequest> {
     let p = request_path(id)?;
-    let text = std::fs::read_to_string(p).ok()?;
-    serde_json::from_str(&text).ok()
+    let text = std::fs::read_to_string(&p).ok()?;
+    let req: InboxRequest = serde_json::from_str(&text).ok()?;
+    if !request_is_live(&req) {
+        let _ = std::fs::remove_file(&p);
+        return None;
+    }
+    Some(req)
 }
 
 fn read_all_requests() -> HashMap<String, InboxRequest> {
@@ -298,11 +412,16 @@ fn read_all_requests() -> HashMap<String, InboxRequest> {
         return out;
     };
     for e in entries.flatten() {
-        let Ok(text) = std::fs::read_to_string(e.path()) else {
+        let p = e.path();
+        let Ok(text) = std::fs::read_to_string(&p) else {
             continue;
         };
         if let Ok(req) = serde_json::from_str::<InboxRequest>(&text) {
-            out.insert(req.id.clone(), req);
+            if request_is_live(&req) {
+                out.insert(req.id.clone(), req);
+            } else {
+                let _ = std::fs::remove_file(&p);
+            }
         }
     }
     out
@@ -350,9 +469,12 @@ pub fn format_age(updated_at: u64, now: u64) -> String {
 
 #[derive(Clone)]
 struct CachedScan {
-    stamp: u64,
+    state_meta: Option<(u128, u64)>,
     file_count: usize,
     waiting_hook: bool,
+    waiting_created: Option<u64>,
+    tracked_paths: Vec<PathBuf>,
+    files_sig: Vec<Option<(u128, u64)>>,
     item: Option<InboxItem>,
 }
 
@@ -370,12 +492,15 @@ fn scan_items(cache: &mut HashMap<String, CachedScan>) -> Vec<InboxItem> {
             continue;
         }
         seen.insert(entry.id.clone());
-        let stamp = session_stamp(&entry.id).max(waiting.map_or(0, |r| r.created));
+        let state_meta = session_state_meta(&entry.id);
         let waiting_hook = waiting.is_some();
+        let waiting_created = waiting.map(|r| r.created);
         if let Some(hit) = cache.get(&entry.id)
-            && hit.stamp == stamp
+            && hit.state_meta == state_meta
             && hit.file_count == entry.files
             && hit.waiting_hook == waiting_hook
+            && hit.waiting_created == waiting_created
+            && tracked_files_sig(&hit.tracked_paths) == hit.files_sig
         {
             if let Some(item) = &hit.item {
                 out.push(item.clone());
@@ -383,13 +508,30 @@ fn scan_items(cache: &mut HashMap<String, CachedScan>) -> Vec<InboxItem> {
             continue;
         }
 
-        let built = build_item(&entry.id, waiting, stamp);
+        let tracked_paths: Vec<PathBuf> = hook_session::load(&entry.id)
+            .map(|s| s.files.keys().map(PathBuf::from).collect())
+            .unwrap_or_default();
+        let files_sig = tracked_files_sig(&tracked_paths);
+        let max_file_secs = files_sig
+            .iter()
+            .filter_map(|m| m.map(|(nanos, _)| (nanos / 1_000_000_000) as u64))
+            .max()
+            .unwrap_or(0);
+        let state_secs = state_meta.map_or(0, |(nanos, _)| (nanos / 1_000_000_000) as u64);
+        let updated_at = state_secs
+            .max(waiting_created.unwrap_or(0))
+            .max(max_file_secs);
+
+        let built = build_item(&entry.id, waiting, updated_at);
         cache.insert(
             entry.id.clone(),
             CachedScan {
-                stamp,
+                state_meta,
                 file_count: entry.files,
                 waiting_hook,
+                waiting_created,
+                tracked_paths,
+                files_sig,
                 item: built.clone(),
             },
         );
@@ -409,19 +551,28 @@ fn scan_items(cache: &mut HashMap<String, CachedScan>) -> Vec<InboxItem> {
     out
 }
 
-fn session_stamp(id: &str) -> u64 {
-    let Some(safe) = session::safe_id(id) else {
-        return 0;
-    };
+fn file_meta_key(path: &Path) -> Option<(u128, u64)> {
+    let meta = std::fs::symlink_metadata(path).ok()?;
+    let nanos = meta
+        .modified()
+        .ok()?
+        .duration_since(UNIX_EPOCH)
+        .ok()?
+        .as_nanos();
+    Some((nanos, meta.len()))
+}
+
+fn session_state_meta(id: &str) -> Option<(u128, u64)> {
+    let safe = session::safe_id(id)?;
     let sp = crate::highlight::config_dir()
         .join("sessions")
         .join(safe)
         .join("state.json");
-    std::fs::metadata(sp)
-        .and_then(|m| m.modified())
-        .ok()
-        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map_or(0, |d| d.as_secs())
+    file_meta_key(&sp)
+}
+
+fn tracked_files_sig(paths: &[PathBuf]) -> Vec<Option<(u128, u64)>> {
+    paths.iter().map(|p| file_meta_key(p)).collect()
 }
 
 fn format_repo_names(repos: &[PathBuf], fallback: &Path) -> String {
@@ -493,7 +644,11 @@ impl Inbox {
     /// Open an inbox, optionally claiming the live heartbeat lease for hook routing.
     pub fn open(acquire_lease: bool) -> Self {
         let mut inbox = Self {
-            lease: acquire_lease.then(InboxLease::acquire),
+            lease: if acquire_lease {
+                InboxLease::try_acquire()
+            } else {
+                None
+            },
             items: Vec::new(),
             active_id: None,
             cache: HashMap::new(),
@@ -619,6 +774,7 @@ impl Inbox {
                 submitted: false,
                 message: None,
                 asked: Vec::new(),
+                finalized: false,
             };
             if let (Some(resp_p), Ok(bytes)) = (response_path(id), serde_json::to_vec(&resp)) {
                 let _ = store::write_atomic(&resp_p, &bytes);
@@ -702,11 +858,28 @@ fn apply_turn_meta(
 }
 
 fn deliver_session_submit(id: &str, submitted: &Submitted, ui_cfg: &UiConfig) -> Option<String> {
-    if read_request(id).is_some() {
+    let req = read_request(id);
+    let continues = submitted.message.is_some();
+    let asked = if continues {
+        submitted.asked.clone()
+    } else {
+        Vec::new()
+    };
+    // Finalize `state.json` synchronously before unblocking a waiting hook or
+    // returning to `complete_submit`, so reloading the session sees up-to-date
+    // `asked`/`turn_to`/`open` and never races with the hook process.
+    hook_session::finish_stop(
+        id,
+        continues,
+        Some(asked.clone()),
+        req.as_ref().and_then(|r| r.turn_to),
+    );
+    if req.is_some() {
         let resp = InboxResponse {
             submitted: true,
             message: submitted.message.clone(),
-            asked: submitted.asked.clone(),
+            asked,
+            finalized: true,
         };
         if let (Some(resp_p), Ok(bytes)) = (response_path(id), serde_json::to_vec(&resp)) {
             let _ = store::write_atomic(&resp_p, &bytes);
@@ -717,13 +890,6 @@ fn deliver_session_submit(id: &str, submitted: &Submitted, ui_cfg: &UiConfig) ->
         return None;
     }
 
-    let continues = submitted.message.is_some();
-    let asked = if continues {
-        submitted.asked.clone()
-    } else {
-        Vec::new()
-    };
-    hook_session::finish_stop(id, continues, Some(asked), None);
     let state: Option<SessionState> = hook_session::load(id);
     if let (Some(msg), Some(st)) = (&submitted.message, state) {
         Some(hook_session::deliver(&st, msg, &ui_cfg.terminal))
@@ -834,8 +1000,110 @@ mod tests {
             let first = LaunchLock::try_acquire_at(lock_path.clone());
             assert!(first.is_some());
             assert!(LaunchLock::try_acquire_at(lock_path.clone()).is_none());
+            // Concurrent threads cannot break the held OS advisory lock.
+            let p = lock_path.clone();
+            let t = std::thread::spawn(move || LaunchLock::try_acquire_at(p).is_some());
+            assert!(!t.join().unwrap());
         }
         assert!(LaunchLock::try_acquire_at(lock_path).is_some());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn lease_acquire_writes_heartbeat_and_respects_live_owner() {
+        let dir = crate::testutil::temp_dir("inbox-lease");
+        let active = dir.join("active.json");
+
+        // Fresh acquire succeeds without subtracting from Instant::now().
+        {
+            let mut lease = InboxLease::try_acquire_at(active.clone()).expect("acquire lease");
+            assert!(is_running_at(&active));
+            lease.beat();
+            assert!(is_running_at(&active));
+        }
+        assert!(!active.exists(), "drop should remove own active.json");
+
+        // Dead PID with a fresh timestamp is treated as not running and can be taken over.
+        let dead = ActiveLease {
+            pid: u32::MAX - 1,
+            updated: now_secs(),
+        };
+        store::write_atomic(&active, serde_json::to_vec(&dead).unwrap()).unwrap();
+        assert!(!is_running_at(&active));
+        {
+            let lease = InboxLease::try_acquire_at(active.clone());
+            assert!(lease.is_some(), "dead PID lease should be reclaimed");
+        }
+
+        // Another live PID holding a fresh lease must not be overwritten.
+        #[cfg(unix)]
+        {
+            let parent_pid = std::os::unix::process::parent_id();
+            assert_ne!(parent_pid, std::process::id());
+            let live_other = ActiveLease {
+                pid: parent_pid,
+                updated: now_secs(),
+            };
+            store::write_atomic(&active, serde_json::to_vec(&live_other).unwrap()).unwrap();
+            assert!(is_running_at(&active));
+            assert!(
+                InboxLease::try_acquire_at(active.clone()).is_none(),
+                "must not hijack another live inbox's lease"
+            );
+            let still: ActiveLease =
+                serde_json::from_str(&std::fs::read_to_string(&active).unwrap()).unwrap();
+            assert_eq!(still.pid, parent_pid);
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn request_is_live_rejects_missing_dead_and_stale_hooks() {
+        let now = now_secs();
+        let base = InboxRequest {
+            id: "s1".into(),
+            repo_root: "/tmp/repo".into(),
+            agent_message: None,
+            transcript: None,
+            turn_to: None,
+            created: now,
+            pid: Some(std::process::id()),
+            heartbeat: Some(now),
+        };
+        assert!(request_is_live(&base));
+
+        let no_pid = InboxRequest {
+            pid: None,
+            ..base.clone()
+        };
+        assert!(!request_is_live(&no_pid));
+
+        let dead_pid = InboxRequest {
+            pid: Some(u32::MAX - 1),
+            ..base.clone()
+        };
+        assert!(!request_is_live(&dead_pid));
+
+        let stale = InboxRequest {
+            heartbeat: Some(now.saturating_sub(LEASE_STALE_SECS + 5)),
+            ..base
+        };
+        assert!(!request_is_live(&stale));
+    }
+
+    #[test]
+    fn file_meta_key_detects_subsecond_disk_writes() {
+        let dir = crate::testutil::temp_dir("inbox-meta");
+        let p = dir.join("a.txt");
+        std::fs::write(&p, "one\n").unwrap();
+        let before = file_meta_key(&p);
+        assert!(before.is_some());
+
+        // Write different length immediately (within the same second).
+        std::fs::write(&p, "one\ntwo\n").unwrap();
+        let after = file_meta_key(&p);
+        assert_ne!(before, after);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

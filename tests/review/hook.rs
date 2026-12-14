@@ -1428,3 +1428,193 @@ fn a_note_on_an_approved_file_is_listed_and_then_cleared() {
     let left: Value = serde_json::from_slice(&left.stdout).unwrap();
     assert_eq!(left["files"], json!([]), "{left}");
 }
+
+#[test]
+fn orphaned_inbox_request_falls_back_to_session_delivery() {
+    let w = World::with("inbox-orphan", &[("a.txt", "one\n")]);
+    let cfg_dir = w.home.join(".config").join("verdict");
+    let req_dir = cfg_dir.join("inbox").join("requests");
+    std::fs::create_dir_all(&req_dir).unwrap();
+
+    let a = Agent::new(&w, "orphan-sess");
+    a.prompt("Rename one");
+    a.edit("a.txt", "two\n");
+
+    // Plant an orphaned request file left behind by a killed hook process.
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let req_path = req_dir.join("orphan-sess.json");
+    std::fs::write(
+        &req_path,
+        json!({
+            "id": "orphan-sess",
+            "repo_root": w.repo,
+            "created": now,
+            "pid": u32::MAX - 1,
+            "heartbeat": now,
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let mut inbox = w.review(&["inbox"]);
+    let open = inbox.open().unwrap();
+    let items = open.0["inbox"]["items"].as_array().unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["waiting_hook"], false);
+    assert!(!req_path.exists(), "orphaned request should be cleaned up");
+
+    inbox.reject("a.txt", 0, "fix orphan");
+    inbox.send(json!({ "do": "submit" }));
+    let _ = inbox.expect("submitted");
+    inbox.quit();
+    inbox.finish();
+
+    let resp_path = cfg_dir.join("inbox").join("responses").join("orphan-sess.json");
+    assert!(!resp_path.exists(), "must not leak response for dead hook");
+
+    let state_path = cfg_dir.join("sessions").join("orphan-sess").join("state.json");
+    let state: Value = serde_json::from_str(&std::fs::read_to_string(&state_path).unwrap()).unwrap();
+    assert_eq!(state["open"], true);
+    let asked = state["asked"].as_array().unwrap();
+    assert!(
+        asked.iter().any(|a| a["note"].as_str() == Some("fix orphan")),
+        "finish_stop should persist asked: {state}"
+    );
+
+    // Feedback was queued via hook_session::deliver rather than silently dropped.
+    let pending_path = cfg_dir.join("sessions").join("orphan-sess").join("pending.md");
+    let pending = std::fs::read_to_string(&pending_path).unwrap();
+    assert!(pending.contains("fix orphan"), "{pending}");
+}
+
+#[test]
+fn inbox_scan_cache_invalidates_on_disk_edit_after_pre_edit() {
+    let w = World::with("inbox-cache", &[("a.txt", "one\n")]);
+    let mut inbox = w.review(&["inbox"]);
+    let open = inbox.open().unwrap();
+    assert!(open.0["inbox"]["items"].as_array().unwrap().is_empty());
+
+    // Start a turn and fire PreToolUse(Edit) BEFORE writing the file on disk.
+    let a = Agent::new(&w, "cache-sess");
+    a.prompt("Edit a.txt");
+    let pre = json!({
+        "hook_event_name": "PreToolUse",
+        "session_id": "cache-sess",
+        "cwd": w.repo,
+        "transcript_path": a.transcript,
+        "tool_name": "Edit",
+        "tool_input": { "file_path": w.repo.join("a.txt") },
+    })
+    .to_string();
+    let out = {
+        use std::io::Write;
+        let mut child = w
+            .verdict(&["hook"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(pre.as_bytes()).unwrap();
+        child.wait_with_output().unwrap()
+    };
+    assert!(out.status.success(), "{out:?}");
+
+    // Sync inbox while disk still matches baseline: caches `item: None`.
+    inbox.send(json!({ "do": "sync" }));
+    let synced = inbox.expect("synced");
+    assert!(synced.0["inbox"]["items"].as_array().unwrap().is_empty());
+
+    // Now the tool writes the file on disk without touching `state.json`.
+    std::fs::write(w.repo.join("a.txt"), "two\n").unwrap();
+
+    inbox.send(json!({ "do": "wait_inbox", "min_items": 1, "timeout_ms": 5_000 }));
+    let upd = inbox.expect("inbox_update");
+    let items = upd.0["inbox"]["items"].as_array().unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["id"], "cache-sess");
+    assert_eq!(items[0]["pending_hunks"], 1);
+
+    inbox.quit();
+    inbox.finish();
+}
+
+#[test]
+fn hook_routed_submit_finalizes_state_before_reload() {
+    let w = World::with("inbox-sync-stop", &[("a.txt", "one\n")]);
+    let cfg_dir = w.home.join(".config").join("verdict");
+    std::fs::create_dir_all(&cfg_dir).unwrap();
+    std::fs::write(
+        cfg_dir.join("config.toml"),
+        "version = 1\n\n[ui]\ninbox = true\n",
+    )
+    .unwrap();
+
+    let mut inbox = w.review(&["inbox"]);
+    inbox.open().unwrap();
+
+    let a = Agent::new(&w, "sync-sess");
+    a.prompt("Rename one");
+    a.edit("a.txt", "two\n");
+    a.says("Renamed to two.");
+
+    let mut stop_cmd = w.verdict(&["hook"]);
+    stop_cmd
+        .env("VERDICT_INBOX", "1")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    let payload = json!({
+        "hook_event_name": "Stop",
+        "session_id": "sync-sess",
+        "cwd": w.repo,
+        "transcript_path": a.transcript,
+    })
+    .to_string();
+
+    let hook_handle = std::thread::spawn(move || {
+        use std::io::Write;
+        let mut child = stop_cmd.spawn().unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(payload.as_bytes())
+            .unwrap();
+        child.wait_with_output().unwrap()
+    });
+
+    inbox.send(
+        json!({ "do": "wait_inbox", "min_items": 1, "waiting_hook": true, "timeout_ms": 10_000 }),
+    );
+    inbox.expect("inbox_update");
+
+    inbox.reject("a.txt", 0, "keep one");
+    inbox.send(json!({ "do": "submit" }));
+    let _sub = inbox.expect("submitted");
+
+    // Immediately after `submitted` (before quitting or waiting for the hook),
+    // `state.json` must already be finalized with `asked` and `turn_to`.
+    let state_path = cfg_dir.join("sessions").join("sync-sess").join("state.json");
+    let state: Value =
+        serde_json::from_str(&std::fs::read_to_string(&state_path).unwrap()).unwrap();
+    assert_eq!(state["open"], true);
+    assert!(state["turn_to"].as_u64().is_some_and(|n| n > 0), "{state}");
+    let asked = state["asked"].as_array().unwrap();
+    assert!(
+        asked.iter().any(|a| a["note"].as_str() == Some("keep one")),
+        "state.asked should already be persisted on submit: {state}"
+    );
+
+    inbox.quit();
+    inbox.finish();
+
+    let hook_out = hook_handle.join().unwrap();
+    assert!(hook_out.status.success(), "{hook_out:?}");
+    let reply: Value = serde_json::from_slice(&hook_out.stdout).unwrap();
+    assert_eq!(reply["decision"], "block");
+    assert!(reply["reason"].as_str().unwrap().contains("keep one"));
+}

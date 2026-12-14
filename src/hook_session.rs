@@ -248,6 +248,22 @@ fn save(sdir: &Path, state: &SessionState) {
     }
 }
 
+/// Acquire an exclusive OS advisory lock on `state.lock` inside `sdir` so
+/// concurrent hooks and inbox operations serialize `state.json` read-modify-writes.
+fn lock_session(sdir: &Path) -> Option<std::fs::File> {
+    let _ = std::fs::create_dir_all(sdir);
+    let lock_path = sdir.join("state.lock");
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&lock_path)
+        .ok()?;
+    let _ = file.lock();
+    Some(file)
+}
+
 /// Strip Windows' `\\?\` prefix so paths are clean for display and `git`.
 fn strip_verbatim(p: PathBuf) -> PathBuf {
     let s = p.to_string_lossy();
@@ -376,6 +392,7 @@ pub fn prompt_submit(
 ) -> Option<String> {
     prune_old_sessions();
     let sdir = session_dir(id)?;
+    let _lock = lock_session(&sdir);
     let mut state = load(id).unwrap_or_else(|| SessionState {
         id: id.to_owned(),
         ..Default::default()
@@ -456,6 +473,7 @@ pub fn pre_edit(id: &str, cwd: &Path, raw_path: &str) {
     let Some(sdir) = session_dir(id) else {
         return;
     };
+    let _lock = lock_session(&sdir);
     let Some(mut state) = load(id) else {
         return;
     };
@@ -493,6 +511,7 @@ pub fn pre_bash(id: &str, cwd: &Path, command: &str) {
     let Some(sdir) = session_dir(id) else {
         return;
     };
+    let _lock = lock_session(&sdir);
     let Some(mut state) = load(id) else {
         return;
     };
@@ -536,6 +555,7 @@ pub fn post_bash(id: &str) {
     let Some(sdir) = session_dir(id) else {
         return;
     };
+    let _lock = lock_session(&sdir);
     let Some(mut state) = load(id) else {
         return;
     };
@@ -641,6 +661,7 @@ pub fn session_end(id: &str) {
     let Some(sdir) = session_dir(id) else {
         return;
     };
+    let _lock = lock_session(&sdir);
     let Some(mut state) = load(id) else {
         return;
     };
@@ -663,6 +684,7 @@ pub fn finish_stop(id: &str, blocked: bool, asked: Option<Vec<Asked>>, turn_to: 
     let Some(sdir) = session_dir(id) else {
         return;
     };
+    let _lock = lock_session(&sdir);
     let Some(mut state) = load(id) else {
         return;
     };
@@ -686,6 +708,7 @@ pub fn record_gate_bounce(id: &str) {
     let Some(sdir) = session_dir(id) else {
         return;
     };
+    let _lock = lock_session(&sdir);
     let Some(mut state) = load(id) else {
         return;
     };
@@ -699,6 +722,7 @@ pub fn set_asked(id: &str, asked: Vec<Asked>) {
     let Some(sdir) = session_dir(id) else {
         return;
     };
+    let _lock = lock_session(&sdir);
     let Some(mut state) = load(id) else {
         return;
     };
@@ -719,7 +743,7 @@ pub fn load_diffs(
     only_display: Option<&HashSet<String>>,
 ) -> Option<(PathBuf, Vec<FileDiff>)> {
     let sdir = session_dir(id)?;
-    let mut state = load(id)?;
+    let state = load(id)?;
     let mut keys: Vec<String> = state
         .files
         .keys()
@@ -773,8 +797,11 @@ pub fn load_diffs(
         }
     }
     if display_map != state.display_map {
-        state.display_map = display_map;
-        save(&sdir, &state);
+        let _lock = lock_session(&sdir);
+        if let Some(mut latest) = load(id) {
+            latest.display_map.extend(display_map);
+            save(&sdir, &latest);
+        }
     }
     let mut diffs = diff::pair_renames(diffs);
     diffs.sort_by(|a, b| a.path.cmp(&b.path));
@@ -786,6 +813,7 @@ pub fn apply_approvals(id: &str, files: &[FileDiff]) -> Result<(), String> {
     let Some(sdir) = session_dir(id) else {
         return Ok(());
     };
+    let _lock = lock_session(&sdir);
     let Some(mut state) = load(id) else {
         return Ok(());
     };
@@ -841,6 +869,7 @@ pub fn record_commit(id: &str, files: &[FileDiff], commit: bool, feedback: bool)
     let Some(sdir) = session_dir(id) else {
         return;
     };
+    let _lock = lock_session(&sdir);
     let Some(mut state) = load(id) else {
         return;
     };

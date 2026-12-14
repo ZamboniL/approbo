@@ -103,7 +103,7 @@ pub fn collect(files: &[FileDiff], general: &str) -> Vec<Asked> {
                 _ => None,
             };
             if let Some(kind) = kind
-                && !(kind == AskKind::Reject
+                && !(matches!(kind, AskKind::Reject | AskKind::Ask)
                     && note.is_empty()
                     && (h.written_comments().next().is_some() || h.has_suggestions()))
             {
@@ -337,5 +337,30 @@ mod tests {
         let asked = collect(&[f], "");
         assert!(asked.iter().any(|a| a.kind == AskKind::Suggest));
         assert!(AskKind::Suggest.expects_change());
+    }
+
+    #[test]
+    fn ask_with_line_comment_and_empty_hunk_note_omits_no_reason_given() {
+        let mut f = file("a.txt", "a\nb\nc\nd\ne\n", "a\nB\nc\nd\ne\n");
+        let h = &mut f.hunks[0];
+        h.decision = Decision::Ask;
+        h.comments.push(LineComment {
+            first: 1,
+            last: 1,
+            text: "why uppercase?".into(),
+        });
+        let asked = collect(&[f], "");
+        assert_eq!(asked.len(), 1, "unexpected items: {asked:?}");
+        assert_eq!(asked[0].kind, AskKind::Ask);
+        assert!(asked[0].note.contains("why uppercase?"));
+        assert!(!asked[0].note.contains("(no reason given)"));
+
+        // Without any line comment or suggestion, Ask still records "(no reason given)".
+        let mut bare = file("a.txt", "a\nb\nc\nd\ne\n", "a\nB\nc\nd\ne\n");
+        bare.hunks[0].decision = Decision::Ask;
+        let asked_bare = collect(&[bare], "");
+        assert_eq!(asked_bare.len(), 1);
+        assert_eq!(asked_bare[0].kind, AskKind::Ask);
+        assert_eq!(asked_bare[0].note, "(no reason given)");
     }
 }

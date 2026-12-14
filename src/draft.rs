@@ -443,10 +443,20 @@ impl Drafts {
         self.superseded.extend(old_keys);
         self.superseded.push(old_review);
         let store = self.load();
+        let mut restored = false;
+        let mut touched = false;
         for (f, k) in r.files.iter_mut().zip(&self.keys) {
-            if !before.contains(&f.path) && store.files.get(k).is_some_and(|fd| restore(f, fd)) {
-                r.dirty = true;
+            if !before.contains(&f.path)
+                && !self.superseded.contains(k)
+                && store.files.get(k).is_some_and(|fd| restore(f, fd))
+            {
+                restored = true;
             }
+        }
+        if restored {
+            r.sync_after_draft_restore();
+            r.dirty = true;
+            touched = true;
         }
         // A general message saved for this file set by an earlier session, unless
         // this one already wrote under it or has its own text to carry.
@@ -458,6 +468,10 @@ impl Drafts {
             r.general.clone_from(&g.text);
             r.rules.clone_from(&g.rules);
             r.dirty = true;
+            touched = true;
+        }
+        if touched {
+            r.touch();
         }
         // The next save writes the reloaded review under its new keys.
         self.last = None;
@@ -478,6 +492,25 @@ impl Drafts {
             pending_since: None,
             superseded: Vec::new(),
         }
+    }
+
+    /// Acquire an exclusive OS advisory lock on `draft.lock` next to `draft.json`
+    /// so concurrent reviews in the same repo serialize their read-modify-write.
+    fn lock(&self) -> Option<std::fs::File> {
+        let path = self.path.as_ref()?;
+        if let Some(d) = path.parent() {
+            let _ = std::fs::create_dir_all(d);
+        }
+        let lock_path = path.with_file_name("draft.lock");
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&lock_path)
+            .ok()?;
+        let _ = file.lock();
+        Some(file)
     }
 
     fn load(&self) -> Store {
@@ -534,6 +567,7 @@ impl Drafts {
             return;
         }
         let t = now();
+        let _lock = self.lock();
         let mut store = self.load();
         store
             .files
@@ -541,6 +575,12 @@ impl Drafts {
         store
             .general
             .retain(|_, g| t.saturating_sub(g.saved) < MAX_AGE_SECS);
+        // Prune keys superseded by earlier reloads before writing the current keys,
+        // so stale pre-reload decisions don't linger in `peek()` or re-apply later.
+        for k in &self.superseded {
+            store.files.remove(k);
+            store.general.remove(k);
+        }
         for (f, k) in r.files.iter().zip(&self.keys) {
             match capture(f, t) {
                 Some(d) => store.files.insert(k.clone(), d),
@@ -560,6 +600,7 @@ impl Drafts {
             );
         }
         self.write(&store);
+        self.superseded.clear();
         self.last = Some(snap);
     }
 
@@ -568,6 +609,7 @@ impl Drafts {
         if self.path.is_none() {
             return;
         }
+        let _lock = self.lock();
         let mut store = self.load();
         for k in self.keys.iter().chain(&self.superseded) {
             store.files.remove(k);
@@ -579,6 +621,7 @@ impl Drafts {
         // Nothing more is saved for it, even if a frame is drawn after this.
         self.path = None;
         self.pending_since = None;
+        self.superseded.clear();
     }
 }
 
@@ -761,6 +804,128 @@ mod tests {
         );
         assert_eq!(again.files[0].hunks[1].suggestions.len(), 1);
         assert_eq!(again.files[0].hunks[1].suggestions[0].edited, "GG");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn reloaded_syncs_flat_and_rev_after_restoring_split_hunks() {
+        let dir = repo();
+        let old = "a\nb\nc\nd\ne\nf\ng\nh\n";
+        let new = "a\nB\nc\nd\ne\nf\nG\nh\n";
+
+        // Pre-seed a saved draft for `b.txt` with a split hunk (1 -> 2 hunks).
+        let mut seed = review(vec![file("b.txt", old, new)]);
+        let (mut ds, _) = Drafts::open(&dir, &mut seed);
+        assert!(seed.split_hunk().is_some());
+        assert_eq!(seed.files[0].hunks.len(), 2);
+        seed.files[0].hunks[1].decision = Decision::Reject;
+        ds.save(&seed);
+
+        // Open a review containing only `a.txt`, then reload with `b.txt` appearing.
+        let mut r = review(vec![file("a.txt", "x\n", "y\n")]);
+        let (mut d, _) = Drafts::open(&dir, &mut r);
+        let before: HashSet<String> = r.files.iter().map(|f| f.path.clone()).collect();
+        let mut reloaded = r.reloaded_fast(
+            &dir,
+            vec![file("a.txt", "x\n", "y\n"), file("b.txt", old, new)],
+        );
+        let rev_before = reloaded.rev;
+        d.reloaded(&mut reloaded, &before);
+
+        assert_eq!(reloaded.files[1].hunks.len(), 2);
+        assert_eq!(reloaded.files[1].hunks[1].decision, Decision::Reject);
+        reloaded.select(0);
+        assert_eq!(reloaded.sel_pair(), Some((0, 0)));
+        reloaded.select(1);
+        assert_eq!(reloaded.sel_pair(), Some((1, 0)));
+        reloaded.select(2);
+        assert_eq!(reloaded.sel_pair(), Some((1, 1)));
+        assert!(reloaded.dirty);
+        assert!(reloaded.rev > rev_before);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn reloaded_prunes_superseded_keys_from_peek_and_blocks_stale_reapply() {
+        let dir = repo();
+
+        // Part 1: changing or clearing a decision after reload must not leave
+        // stale pre-reload entries visible to `peek()`.
+        let mut r = review(vec![file("a.txt", OLD, NEW)]);
+        let (mut d, _) = Drafts::open(&dir, &mut r);
+        r.files[0].hunks[0].decision = Decision::Reject;
+        r.files[0].hunks[0].note = "old reason".into();
+        d.save(&r);
+        assert_eq!(peek(&dir).len(), 1);
+
+        let before: HashSet<String> = r.files.iter().map(|f| f.path.clone()).collect();
+        let mut reloaded = r.reloaded_fast(&dir, vec![file("a.txt", OLD, &NEW.replace('L', "Z"))]);
+        d.reloaded(&mut reloaded, &before);
+        // Clear the carried decision after reload and save.
+        reloaded.files[0].hunks[0].decision = Decision::Pending;
+        reloaded.files[0].hunks[0].note.clear();
+        d.save(&reloaded);
+        assert!(
+            peek(&dir).is_empty(),
+            "superseded pre-reload draft leaked into peek: {:?}",
+            peek(&dir)
+        );
+
+        // Part 2: a file that disappears on one reload and reappears with its
+        // original bytes on a later reload (even before `save()` flushes) must
+        // not have its superseded draft re-applied.
+        let mut r2 = review(vec![file("a.txt", OLD, NEW), file("b.txt", "x\n", "y\n")]);
+        let (mut d2, _) = Drafts::open(&dir, &mut r2);
+        r2.files[0].hunks[0].decision = Decision::Reject;
+        d2.save(&r2);
+
+        let before1: HashSet<String> = r2.files.iter().map(|f| f.path.clone()).collect();
+        let mut step1 = r2.reloaded_fast(&dir, vec![file("b.txt", "x\n", "y\n")]);
+        d2.reloaded(&mut step1, &before1);
+        // Intentionally do not call d2.save(&step1) before the next reload.
+        let before2: HashSet<String> = step1.files.iter().map(|f| f.path.clone()).collect();
+        let mut step2 =
+            step1.reloaded_fast(&dir, vec![file("a.txt", OLD, NEW), file("b.txt", "x\n", "y\n")]);
+        d2.reloaded(&mut step2, &before2);
+        assert_eq!(step2.files[0].hunks[0].decision, Decision::Pending);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn concurrent_saves_do_not_lose_each_others_drafts() {
+        let dir = repo();
+        let threads: Vec<_> = (0..4)
+            .map(|i| {
+                let dir = dir.clone();
+                std::thread::spawn(move || {
+                    let name = format!("f{i}.txt");
+                    let old = format!("old-{i}\n");
+                    let new = format!("new-{i}\n");
+                    let mut r = review(vec![file(&name, &old, &new)]);
+                    let (mut d, _) = Drafts::open(&dir, &mut r);
+                    for round in 0..10 {
+                        r.files[0].hunks[0].decision = Decision::Reject;
+                        r.files[0].hunks[0].note = format!("note-{i}-{round}");
+                        r.touch();
+                        d.save(&r);
+                    }
+                })
+            })
+            .collect();
+        for t in threads {
+            t.join().unwrap();
+        }
+
+        let files: Vec<FileDiff> = (0..4)
+            .map(|i| file(&format!("f{i}.txt"), &format!("old-{i}\n"), &format!("new-{i}\n")))
+            .collect();
+        let mut all = review(files);
+        let (_, restored) = Drafts::open(&dir, &mut all);
+        assert_eq!(restored, 4);
+        for (i, f) in all.files.iter().enumerate() {
+            assert_eq!(f.hunks[0].decision, Decision::Reject);
+            assert_eq!(f.hunks[0].note, format!("note-{i}-9"));
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
