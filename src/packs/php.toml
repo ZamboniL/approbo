@@ -73,7 +73,7 @@ kind = "test_skipped"
 pattern = [
   '->\s*markTest(Skipped|Incomplete)\s*\(',
   # Pest's ->skip() and ->todo(); a Collection's ->skip(3) takes a number.
-  '->\s*(skip|todo)\s*\(\s*(\)|")',
+  '''->\s*(skip|todo)\s*\(\s*[\)'"]''',
 ]
 
 [[rule]]

@@ -97,11 +97,29 @@ it('totals', fn () => run())->skip();
 flags = ["test_skipped"]
 
 [[case]]
+name = "Pest ->skip('reason')"
+path = "tests/Feature/CartTest.php"
+new = '''
+<?php
+it('totals', fn () => run())->skip('flaky on CI');
+'''
+flags = ["test_skipped"]
+
+[[case]]
 name = "Pest ->todo()"
 path = "tests/Feature/CartTest.php"
 new = '''
 <?php
 it('totals')->todo();
+'''
+flags = ["test_skipped"]
+
+[[case]]
+name = "Pest ->todo('reason')"
+path = "tests/Feature/CartTest.php"
+new = '''
+<?php
+it('totals')->todo('implement later');
 '''
 flags = ["test_skipped"]
 

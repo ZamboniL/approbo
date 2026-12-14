@@ -160,8 +160,12 @@ pub struct Review {
     /// Monotonic counter bumped when anything affecting row layout changes (folds,
     /// full-file mode, split toggle, notes, risk insights, or `rev`).
     pub view_rev: u64,
-    /// Background full risk analysis (grammar lexing + `git grep` caller checks).
-    risk_rx: Option<mpsc::Receiver<RiskResult>>,
+    /// Background full risk analysis (grammar lexing + `git grep` caller checks),
+    /// paired with the `hunk_gen` snapshot it was computed against.
+    risk_rx: Option<(u64, mpsc::Receiver<RiskResult>)>,
+    /// Monotonic counter bumped whenever any file's hunk layout changes (split,
+    /// recompute, draft replay, prepare). Used to discard stale `risk_rx` results.
+    hunk_gen: u64,
 }
 
 impl Review {
@@ -198,6 +202,7 @@ impl Review {
             rev: 0,
             view_rev: 0,
             risk_rx: None,
+            hunk_gen: 0,
             files,
             source,
             flat,
@@ -226,22 +231,27 @@ impl Review {
     /// and place the previous review's feedback over the hunks that answer it.
     /// Set `turn`, `prior` and `cfg` first.
     pub fn prepare(&mut self, repo: &Path) {
-        if self.diff_algorithm != self.cfg.diff_algorithm {
-            self.set_diff_algorithm(self.cfg.diff_algorithm);
-        }
-        let search = self.source.is_live().then_some(repo);
-        let insight = risk::analyze(search, &self.files, &self.cfg);
-        self.finish_prepare(repo, insight);
+        self.prepare_inner(repo, false, true);
     }
 
     /// Fast startup variant of [`Review::prepare`]: skips `giallo` grammar loading
     /// and `git grep` caller searches so the UI can open immediately, then pair with
     /// [`Review::start_risk`] to refine flags in the background.
     pub fn prepare_fast(&mut self, repo: &Path) {
-        if self.diff_algorithm != self.cfg.diff_algorithm {
-            self.set_diff_algorithm(self.cfg.diff_algorithm);
+        self.prepare_inner(repo, true, true);
+    }
+
+    fn prepare_inner(&mut self, repo: &Path, fast: bool, apply_cfg_alg: bool) {
+        if apply_cfg_alg && self.diff_algorithm != self.cfg.diff_algorithm {
+            self.diff_algorithm = self.cfg.diff_algorithm;
+            self.recompute_file_hunks();
         }
-        let insight = risk::analyze_fast(&self.files, &self.cfg);
+        let insight = if fast {
+            risk::analyze_fast(&self.files, &self.cfg)
+        } else {
+            let search = self.source.is_live().then_some(repo);
+            risk::analyze(search, &self.files, &self.cfg)
+        };
         self.finish_prepare(repo, insight);
     }
 
@@ -307,19 +317,7 @@ impl Review {
         self.collapsed = (0..self.files.len())
             .filter(|&i| self.insight[i].noise)
             .collect();
-        self.collapsed_hunks = self
-            .files
-            .iter()
-            .enumerate()
-            .flat_map(|(fi, f)| {
-                f.hunks.iter().enumerate().filter_map(move |(hi, h)| {
-                    h.mechanical
-                        .as_ref()
-                        .is_some_and(diff::Mechanical::is_pure)
-                        .then_some((fi, hi))
-                })
-            })
-            .collect();
+        self.collapsed_hunks = pure_mechanical_hunks(&self.files);
         self.full.clear();
         self.linked = followup::link(&self.prior, &self.files);
         // Noise sorts last, so the first file is noise only when all of them are:
@@ -327,7 +325,25 @@ impl Review {
         self.collapsed.remove(&0);
         self.notes = notes::place(&raw_notes, &self.files);
         self.live = Some(live);
+        self.hunk_gen = self.hunk_gen.wrapping_add(1);
+        self.risk_rx = None;
         self.touch_view();
+    }
+
+    /// Recompute synchronous risk flags after hunk layout changes, preserving
+    /// file authorship and invalidating any in-flight background risk pass.
+    fn refresh_fast_risk(&mut self) {
+        self.hunk_gen = self.hunk_gen.wrapping_add(1);
+        self.risk_rx = None;
+        let fresh = risk::analyze_fast(&self.files, &self.cfg);
+        if self.insight.len() == fresh.len() {
+            for (ins, new_ins) in self.insight.iter_mut().zip(fresh) {
+                ins.flags = new_ins.flags;
+                ins.noise = new_ins.noise;
+            }
+        } else {
+            self.insight = fresh;
+        }
     }
 
     /// Run full grammar-backed risk analysis and `git grep` caller checks on a
@@ -340,7 +356,7 @@ impl Review {
         let files: Vec<FileDiff> = self.files.iter().map(FileDiff::clone_for_risk).collect();
         let cfg = self.cfg.clone();
         let (tx, rx) = mpsc::channel();
-        self.risk_rx = Some(rx);
+        self.risk_rx = Some((self.hunk_gen, rx));
         let _ = std::thread::Builder::new()
             .name("verdict-risk".into())
             .stack_size(8 * 1024 * 1024)
@@ -390,19 +406,22 @@ impl Review {
     /// Returns whether any did.
     pub fn poll(&mut self) -> bool {
         let mut any = self.checks.poll();
-        if let Some(rx) = &self.risk_rx {
+        if let Some((gen, rx)) = &self.risk_rx {
+            let gen = *gen;
             match rx.try_recv() {
                 Ok(refined) => {
                     self.risk_rx = None;
-                    let mut by_path: HashMap<String, Vec<risk::Flag>> =
-                        refined.into_iter().collect();
-                    for (f, ins) in self.files.iter().zip(&mut self.insight) {
-                        if let Some(flags) = by_path.remove(&f.path) {
-                            ins.flags = flags;
+                    if gen == self.hunk_gen {
+                        let mut by_path: HashMap<String, Vec<risk::Flag>> =
+                            refined.into_iter().collect();
+                        for (f, ins) in self.files.iter().zip(&mut self.insight) {
+                            if let Some(flags) = by_path.remove(&f.path) {
+                                ins.flags = flags;
+                            }
                         }
+                        self.touch_view();
+                        any = true;
                     }
-                    self.touch_view();
-                    any = true;
                 }
                 Err(mpsc::TryRecvError::Disconnected) => {
                     self.risk_rx = None;
@@ -611,18 +630,19 @@ impl Review {
     fn reloaded_inner(&mut self, repo: &Path, files: Vec<FileDiff>, fast: bool) -> Review {
         let mut new = Review::new(files, self.split, self.source.clone());
         new.cfg = self.cfg.clone();
+        new.ignore_ws = self.ignore_ws;
+        new.diff_algorithm = self.diff_algorithm;
+        if new.ignore_ws || new.diff_algorithm != crate::config::DiffAlgorithm::default() {
+            new.recompute_file_hunks();
+        }
+        new.carry_from_inner(self);
         new.turn = self.turn.take();
         new.prior = std::mem::take(&mut self.prior);
         new.session = self.session.take();
         new.agent_message = self.agent_message.take();
         new.checks = std::mem::take(&mut self.checks);
         new.live = self.live.take();
-        if fast {
-            new.prepare_fast(repo);
-        } else {
-            new.prepare(repo);
-        }
-        new.carry_from(self);
+        new.prepare_inner(repo, fast, false);
         new.general = std::mem::take(&mut self.general);
         new.rules = std::mem::take(&mut self.rules);
         new.commit = self.commit;
@@ -668,6 +688,12 @@ impl Review {
     /// Take over decisions from `old` for hunks of the same file whose lines are
     /// exactly the same, and whole-file notes of files that are still here.
     pub fn carry_from(&mut self, old: &Review) {
+        if self.carry_from_inner(old) {
+            self.sync_after_draft_restore();
+        }
+    }
+
+    fn carry_from_inner(&mut self, old: &Review) -> bool {
         let same = |a: &Hunk, b: &Hunk| {
             a.lines.len() == b.lines.len()
                 && a.lines
@@ -732,14 +758,13 @@ impl Review {
                 }
             }
         }
-        if replayed {
-            self.flat = flat_of(&self.files);
-        }
+        replayed
     }
 
-    /// Re-sync cached indices, links, notes and gaps after restoring a draft that
-    /// replayed hunk splits.
+    /// Re-sync cached indices, links, notes, risk flags and gaps after restoring
+    /// a draft or carrying splits.
     pub fn sync_after_draft_restore(&mut self) {
+        diff::moves::annotate(&mut self.files);
         self.flat = flat_of(&self.files);
         self.linked = followup::link(&self.prior, &self.files);
         for (&fi, gaps) in &mut self.full {
@@ -747,22 +772,11 @@ impl Review {
                 *gaps = f.gaps();
             }
         }
-        self.collapsed_hunks = self
-            .files
-            .iter()
-            .enumerate()
-            .flat_map(|(fi, f)| {
-                f.hunks.iter().enumerate().filter_map(move |(hi, h)| {
-                    h.mechanical
-                        .as_ref()
-                        .is_some_and(diff::Mechanical::is_pure)
-                        .then_some((fi, hi))
-                })
-            })
-            .collect();
+        self.collapsed_hunks = pure_mechanical_hunks(&self.files);
         if let Some(live) = &self.live {
             self.notes = notes::place(&live.read(), &self.files);
         }
+        self.refresh_fast_risk();
         self.sel = self.sel.min(self.flat.len().saturating_sub(1));
         self.touch_view();
     }
@@ -1009,15 +1023,20 @@ impl Review {
                 }
                 if d == Decision::Reject {
                     f.file_mode = (!undo).then_some(Decision::Reject);
+                    self.lines = None;
                     if !undo {
                         return Effect::FileNote(fi);
                     }
                 } else if f.file_mode == Some(Decision::Reject) {
                     f.file_mode = None;
                 }
+                self.lines = None;
                 if d == Decision::Approve && !undo {
-                    if let Some(last) = self.flat.iter().rposition(|p| p.0 == fi) {
+                    if let Some(last) = self.flat.iter().rposition(|p| p.0 == fi)
+                        && self.sel != last
+                    {
                         self.sel = last;
+                        self.moved = true;
                     }
                     self.next_pending();
                     // Fold it, unless nothing else is left and it's still selected.
@@ -1074,9 +1093,12 @@ impl Review {
         let parts = diff::split_hunk(&self.files[fi].hunks[hi])?;
         let count = parts.len();
         let added = count.saturating_sub(1);
+        let old_hunk = self.files[fi].hunks[hi].clone();
         self.files[fi].hunks.splice(hi..=hi, parts);
         self.files[fi].split_ops.push(hi);
-        self.shift_after_split(fi, hi, added);
+        self.shift_after_split(fi, hi, added, &old_hunk);
+        self.hunk_gen = self.hunk_gen.wrapping_add(1);
+        self.risk_rx = None;
         self.flat = flat_of(&self.files);
         self.select_quietly(fi, hi);
         self.moved = true;
@@ -1097,11 +1119,48 @@ impl Review {
     }
 
     /// Keep cached indices in sync when hunk `(fi, hi)` was replaced by `1 + added` hunks.
-    fn shift_after_split(&mut self, fi: usize, hi: usize, added: usize) {
+    fn shift_after_split(&mut self, fi: usize, hi: usize, added: usize, old_hunk: &Hunk) {
         if self.full.contains_key(&fi) {
             self.full.insert(fi, self.files[fi].gaps());
         }
         shift_hunk_set(&mut self.collapsed_hunks, fi, hi, added);
+        if let Some(ins) = self.insight.get_mut(fi) {
+            let hunks = &self.files[fi].hunks;
+            for flag in &mut ins.flags {
+                match flag.hunk {
+                    Some(h) if h > hi => flag.hunk = Some(h + added),
+                    Some(h) if h == hi => {
+                        let remapped = flag
+                            .line
+                            .and_then(|li| old_hunk.lines.get(li))
+                            .and_then(|ol| {
+                                (hi..=hi + added).find_map(|sub| {
+                                    hunks[sub]
+                                        .lines
+                                        .iter()
+                                        .position(|nl| {
+                                            nl.kind == ol.kind
+                                                && nl.old_no == ol.old_no
+                                                && nl.new_no == ol.new_no
+                                        })
+                                        .map(|new_li| (sub, new_li))
+                                })
+                            });
+                        match remapped {
+                            Some((sub, new_li)) => {
+                                flag.hunk = Some(sub);
+                                flag.line = Some(new_li);
+                            }
+                            None => {
+                                flag.hunk = None;
+                                flag.line = None;
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
         if let Some(links) = self.linked.by_file.get_mut(fi) {
             for (lh, _) in links.iter_mut() {
                 if let Some(h) = lh
@@ -1153,9 +1212,12 @@ impl Review {
         }
         if let Some((jfi, jhi, jli)) = self.jump_line
             && jfi == fi
-            && jhi > hi
         {
-            self.jump_line = Some((jfi, jhi + added, jli));
+            if jhi == hi {
+                self.jump_line = None;
+            } else if jhi > hi {
+                self.jump_line = Some((jfi, jhi + added, jli));
+            }
         }
     }
 
@@ -1401,12 +1463,19 @@ impl Review {
                         code.last().copied()
                     }
                 };
-                self.lines = li.map(|li| LineSel {
-                    fi,
-                    hi,
-                    anchor: li,
-                    cursor: li,
-                    right: l.right,
+                self.lines = li.map(|li| {
+                    let right = match self.files[fi].hunks[hi].lines[li].kind {
+                        diff::Kind::Del => false,
+                        diff::Kind::Add => true,
+                        diff::Kind::Ctx => l.right,
+                    };
+                    LineSel {
+                        fi,
+                        hi,
+                        anchor: li,
+                        cursor: li,
+                        right,
+                    }
                 });
             }
         }
@@ -1687,8 +1756,12 @@ impl Review {
         true
     }
 
-    fn recompute_hunks(&mut self) {
-        let prev_sel = self.sel_pair();
+    /// Recompute hunks for every non-binary two-sided file using `self.ignore_ws`
+    /// and `self.diff_algorithm`, preserving decisions/notes on matching hunks.
+    /// Returns whether any draftable state (`split_ops` or unmatched hunk decisions,
+    /// notes, comments, or suggestions) was discarded.
+    fn recompute_file_hunks(&mut self) -> bool {
+        let mut draft_changed = false;
         let same_hunk = |a: &Hunk, b: &Hunk| {
             a.lines.len() == b.lines.len()
                 && a.lines
@@ -1719,10 +1792,19 @@ impl Review {
                 diff::compute_hunks_with(&f.old, &f.new, self.diff_algorithm)
             };
             if new_hunks.is_empty() && mode_hunk.is_none() {
-                new_hunks.push(Hunk::placeholder(
-                    "whitespace changes hidden",
-                    "Only whitespace changed in this file (press b to show)".into(),
-                ));
+                if let Some(from) = &f.old_path
+                    && f.old_bytes == f.new_bytes
+                {
+                    new_hunks.push(Hunk::placeholder(
+                        "renamed, content unchanged",
+                        format!("{from} -> {}", f.path),
+                    ));
+                } else {
+                    new_hunks.push(Hunk::placeholder(
+                        "whitespace changes hidden",
+                        "Only whitespace changed in this file (press b to show)".into(),
+                    ));
+                }
             }
             let mut used = vec![false; old_content.len()];
             for h in &mut new_hunks {
@@ -1741,16 +1823,67 @@ impl Review {
                     }
                 }
             }
+            if old_content.iter().enumerate().any(|(i, oh)| {
+                !used[i]
+                    && (oh.decision != Decision::Pending
+                        || !oh.note.is_empty()
+                        || !oh.comments.is_empty()
+                        || !oh.suggestions.is_empty()
+                        || oh.has_line_decisions())
+            }) {
+                draft_changed = true;
+            }
             if let Some(mh) = mode_hunk {
                 new_hunks.insert(0, mh);
             }
             f.hunks = new_hunks;
-            f.split_ops.clear();
+            if !f.split_ops.is_empty() {
+                f.split_ops.clear();
+                draft_changed = true;
+            }
             if self.full.contains_key(&fi) {
                 self.full.insert(fi, f.gaps());
             }
         }
+        draft_changed
+    }
+
+    fn recompute_hunks(&mut self) {
+        let prev_sel = self.sel_pair();
+        let draft_changed = self.recompute_file_hunks();
         diff::moves::annotate(&mut self.files);
+        self.collapsed_hunks = pure_mechanical_hunks(&self.files);
+        self.linked = followup::link(&self.prior, &self.files);
+        if let Some(live) = &self.live {
+            self.notes = notes::place(&live.read(), &self.files);
+        } else {
+            for (fi, notes) in self.notes.by_file.iter_mut().enumerate() {
+                let Some(f) = self.files.get(fi) else {
+                    continue;
+                };
+                for (nh, note) in notes.iter_mut() {
+                    if let Some([a, _]) = note.new_range {
+                        let at = a.saturating_sub(1);
+                        *nh = (0..f.hunks.len())
+                            .min_by_key(|&hi| span_dist(&f.hunks[hi].ctx_new, at));
+                    } else if let Some([a, _]) = note.old_range {
+                        let at = a.saturating_sub(1);
+                        *nh = (0..f.hunks.len())
+                            .min_by_key(|&hi| span_dist(&f.hunks[hi].ctx_old, at));
+                    } else if nh.is_some_and(|h| h >= f.hunks.len()) {
+                        *nh = None;
+                    }
+                }
+            }
+            for step in &mut self.notes.tour {
+                if let Some(f) = self.files.get(step.file)
+                    && step.hunk.is_some_and(|h| h >= f.hunks.len())
+                {
+                    step.hunk = None;
+                }
+            }
+        }
+        self.refresh_fast_risk();
         self.flat = flat_of(&self.files);
         if let Some((fi, hi)) = prev_sel {
             let max_hi = self
@@ -1762,8 +1895,13 @@ impl Review {
             self.sel = self.sel.min(self.flat.len().saturating_sub(1));
         }
         self.lines = None;
+        self.jump_line = None;
         self.moved = true;
-        self.touch_view();
+        if draft_changed {
+            self.touch();
+        } else {
+            self.touch_view();
+        }
     }
 
     /// With `layout = "auto"`, use the split view when the view is `wide` enough,
@@ -2020,6 +2158,22 @@ fn flat_of(files: &[FileDiff]) -> Vec<(usize, usize)> {
         .iter()
         .enumerate()
         .flat_map(|(fi, f)| (0..f.hunks.len()).map(move |hi| (fi, hi)))
+        .collect()
+}
+
+/// `(file_index, hunk_index)` pairs for every pure mechanical hunk.
+fn pure_mechanical_hunks(files: &[FileDiff]) -> HashSet<(usize, usize)> {
+    files
+        .iter()
+        .enumerate()
+        .flat_map(|(fi, f)| {
+            f.hunks.iter().enumerate().filter_map(move |(hi, h)| {
+                h.mechanical
+                    .as_ref()
+                    .is_some_and(diff::Mechanical::is_pure)
+                    .then_some((fi, hi))
+            })
+        })
         .collect()
 }
 

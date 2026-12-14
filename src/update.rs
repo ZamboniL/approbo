@@ -279,9 +279,7 @@ pub fn maybe_check_background(
     Some(rx)
 }
 
-/// Query GitHub Releases for the latest version, update the local cache, and
-/// compare against [`CURRENT_VERSION`].
-pub fn check_latest() -> Result<CheckOutcome, String> {
+fn fetch_latest() -> Result<ReleaseInfo, String> {
     let url = std::env::var("VERDICT_UPDATE_URL")
         .unwrap_or_else(|_| format!("https://github.com/{REPO}/releases/latest"));
     let body = http_get_text(&url)?;
@@ -302,6 +300,13 @@ pub fn check_latest() -> Result<CheckOutcome, String> {
         dismissed_until,
     });
 
+    Ok(info)
+}
+
+/// Query GitHub Releases for the latest version, update the local cache, and
+/// compare against [`CURRENT_VERSION`].
+pub fn check_latest() -> Result<CheckOutcome, String> {
+    let info = fetch_latest()?;
     if is_newer(CURRENT_VERSION, &info.version) {
         Ok(CheckOutcome::UpdateAvailable(info))
     } else {
@@ -320,44 +325,34 @@ pub fn install_release(info: &ReleaseInfo, on_progress: impl Fn(&str)) -> Result
         )
     })?;
 
-    // If cached info lacked asset URLs, fetch fresh release metadata first.
-    let info = if info.asset_url.is_none() {
+    // If cached info lacked asset or checksum URLs, fetch fresh release metadata first.
+    let info = if info.asset_url.is_none() || info.sha256_url.is_none() {
         on_progress("Fetching release metadata…");
-        match check_latest()? {
-            CheckOutcome::UpdateAvailable(fresh) => fresh,
-            CheckOutcome::UpToDate => info.clone(),
-        }
+        fetch_latest()?
     } else {
         info.clone()
     };
 
+    let (asset_url, sha_url) = resolve_release_urls(&info, target)?;
     let archive_name = expected_archive_name(&info.tag, target);
-    let asset_url = info.asset_url.clone().unwrap_or_else(|| {
-        format!(
-            "https://github.com/{REPO}/releases/download/{}/{archive_name}",
-            info.tag
-        )
-    });
 
     let tmp = tempfile::tempdir().map_err(|e| format!("could not create temp dir: {e}"))?;
-    let archive_path = tmp.path().join(&archive_name);
+    let archive_path = local_archive_path(tmp.path(), target);
 
     on_progress(&format!("Downloading {}…", archive_name));
     http_download(&asset_url, &archive_path)?;
 
-    if let Some(sha_url) = &info.sha256_url {
-        on_progress("Verifying SHA-256 checksum…");
-        let sha_text = http_get_text(sha_url)?;
-        let expected = parse_sha256_file(&sha_text)
-            .ok_or_else(|| "could not parse SHA-256 checksum file".to_owned())?;
-        let data = std::fs::read(&archive_path)
-            .map_err(|e| format!("could not read downloaded archive: {e}"))?;
-        let actual = sha256_hex(&data);
-        if actual != expected {
-            return Err(format!(
-                "SHA-256 checksum mismatch (expected {expected}, got {actual})"
-            ));
-        }
+    on_progress("Verifying SHA-256 checksum…");
+    let sha_text = http_get_text(&sha_url)?;
+    let expected = parse_sha256_file(&sha_text)
+        .ok_or_else(|| "could not parse SHA-256 checksum file".to_owned())?;
+    let data = std::fs::read(&archive_path)
+        .map_err(|e| format!("could not read downloaded archive: {e}"))?;
+    let actual = sha256_hex(&data);
+    if actual != expected {
+        return Err(format!(
+            "SHA-256 checksum mismatch (expected {expected}, got {actual})"
+        ));
     }
 
     on_progress("Extracting binary…");
@@ -434,6 +429,83 @@ fn expected_archive_name(tag: &str, target: &str) -> String {
     format!("verdict-{tag}-{target}.{ext}")
 }
 
+/// Fixed local archive filename inside the temporary directory so untrusted
+/// release metadata can never influence the local filesystem path.
+fn local_archive_path(dir: &Path, target: &str) -> PathBuf {
+    let file = if target.contains("windows") {
+        "archive.zip"
+    } else {
+        "archive.tar.gz"
+    };
+    dir.join(file)
+}
+
+/// Reject release tags that could traverse paths, inject options, or embed
+/// whitespace/control or shell/URL metacharacters.
+fn validate_tag(tag: &str) -> Result<(), String> {
+    if tag.is_empty()
+        || tag.starts_with(['-', '.'])
+        || tag.contains("..")
+        || !tag
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_' | b'+'))
+    {
+        return Err(format!("invalid release tag `{tag}`"));
+    }
+    Ok(())
+}
+
+/// Validate an HTTP(S) URL before passing it to `curl`.
+fn validate_url(url: &str, require_https: bool) -> Result<(), String> {
+    let rest = if let Some(r) = url.strip_prefix("https://") {
+        r
+    } else if !require_https && let Some(r) = url.strip_prefix("http://") {
+        r
+    } else {
+        let expected = if require_https {
+            "https://"
+        } else {
+            "http:// or https://"
+        };
+        return Err(format!("invalid URL `{url}`: expected {expected}"));
+    };
+    if url
+        .bytes()
+        .any(|b| b.is_ascii_control() || b.is_ascii_whitespace())
+    {
+        return Err(format!(
+            "invalid URL `{url}`: contains whitespace or control characters"
+        ));
+    }
+    let host = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if host.is_empty() {
+        return Err(format!("invalid URL `{url}`: missing host"));
+    }
+    Ok(())
+}
+
+/// Validate `info` and return `(asset_url, sha256_url)`, failing closed when
+/// the SHA-256 checksum URL is missing or any URL/tag is invalid.
+fn resolve_release_urls(info: &ReleaseInfo, target: &str) -> Result<(String, String), String> {
+    validate_tag(&info.tag)?;
+    let archive_name = expected_archive_name(&info.tag, target);
+    let asset_url = info.asset_url.clone().unwrap_or_else(|| {
+        format!(
+            "https://github.com/{REPO}/releases/download/{}/{archive_name}",
+            info.tag
+        )
+    });
+    let sha_url = info.sha256_url.as_deref().ok_or_else(|| {
+        format!(
+            "release {} has no SHA-256 checksum for {target}; refusing to install unverified binary",
+            info.tag
+        )
+    })?;
+    validate_url(&asset_url, true)?;
+    validate_url(sha_url, true)?;
+    Ok((asset_url, sha_url.to_owned()))
+}
+
 /// Parse GitHub's `/releases/latest` JSON payload into [`ReleaseInfo`].
 fn parse_release_json(body: &str, target: Option<&str>) -> Result<ReleaseInfo, String> {
     let v: Value =
@@ -449,9 +521,11 @@ fn parse_release_json(body: &str, target: Option<&str>) -> Result<ReleaseInfo, S
             }
         })?
         .to_owned();
+    validate_tag(&tag)?;
     let version = tag.strip_prefix('v').unwrap_or(&tag).to_owned();
     let release_url = v["html_url"]
         .as_str()
+        .filter(|u| validate_url(u, true).is_ok())
         .map(String::from)
         .unwrap_or_else(|| format!("https://github.com/{REPO}/releases/tag/{tag}"));
 
@@ -468,8 +542,10 @@ fn parse_release_json(body: &str, target: Option<&str>) -> Result<ReleaseInfo, S
                     continue;
                 };
                 if name == want {
+                    validate_url(url, true)?;
                     asset_url = Some(url.to_owned());
                 } else if name == want_sha {
+                    validate_url(url, true)?;
                     sha256_url = Some(url.to_owned());
                 }
             }
@@ -494,20 +570,31 @@ fn parse_release_json(body: &str, target: Option<&str>) -> Result<ReleaseInfo, S
     })
 }
 
+fn build_curl_get_cmd(url: &str) -> Result<Command, String> {
+    validate_url(url, false)?;
+    let mut cmd = Command::new("curl");
+    cmd.args([
+        "-fsSL",
+        "--proto",
+        "=http,https",
+        "--proto-redir",
+        "=http,https",
+        "--connect-timeout",
+        "5",
+        "--max-time",
+        "15",
+        "-H",
+        "Accept: application/json",
+        "-H",
+        &format!("User-Agent: verdict/{CURRENT_VERSION}"),
+        "--",
+        url,
+    ]);
+    Ok(cmd)
+}
+
 fn http_get_text(url: &str) -> Result<String, String> {
-    let out = Command::new("curl")
-        .args([
-            "-fsSL",
-            "--connect-timeout",
-            "5",
-            "--max-time",
-            "15",
-            "-H",
-            "Accept: application/json",
-            "-H",
-            &format!("User-Agent: verdict/{CURRENT_VERSION}"),
-            url,
-        ])
+    let out = build_curl_get_cmd(url)?
         .stderr(Stdio::piped())
         .output()
         .map_err(|e| format!("could not run curl: {e}"))?;
@@ -522,20 +609,31 @@ fn http_get_text(url: &str) -> Result<String, String> {
     String::from_utf8(out.stdout).map_err(|e| format!("response was not UTF-8: {e}"))
 }
 
+fn build_curl_download_cmd(url: &str, dest: &Path) -> Result<Command, String> {
+    validate_url(url, false)?;
+    let mut cmd = Command::new("curl");
+    cmd.args([
+        "-fsSL",
+        "--proto",
+        "=http,https",
+        "--proto-redir",
+        "=http,https",
+        "--connect-timeout",
+        "10",
+        "--max-time",
+        "180",
+        "-H",
+        &format!("User-Agent: verdict/{CURRENT_VERSION}"),
+        "-o",
+    ])
+    .arg(dest)
+    .arg("--")
+    .arg(url);
+    Ok(cmd)
+}
+
 fn http_download(url: &str, dest: &Path) -> Result<(), String> {
-    let out = Command::new("curl")
-        .args([
-            "-fsSL",
-            "--connect-timeout",
-            "10",
-            "--max-time",
-            "180",
-            "-H",
-            &format!("User-Agent: verdict/{CURRENT_VERSION}"),
-            "-o",
-        ])
-        .arg(dest)
-        .arg(url)
+    let out = build_curl_download_cmd(url, dest)?
         .stderr(Stdio::piped())
         .output()
         .map_err(|e| format!("could not run curl: {e}"))?;
@@ -548,6 +646,22 @@ fn http_download(url: &str, dest: &Path) -> Result<(), String> {
         });
     }
     Ok(())
+}
+
+/// Build the Windows PowerShell `Expand-Archive` fallback command, passing
+/// paths via environment variables so spaces and PowerShell metacharacters are
+/// never parsed as script tokens.
+fn powershell_expand_archive_cmd(archive: &Path, dest: &Path) -> Command {
+    let mut cmd = Command::new("powershell");
+    cmd.args([
+        "-NoProfile",
+        "-NonInteractive",
+        "-Command",
+        "Expand-Archive -Force -LiteralPath $env:VERDICT_ARCHIVE -DestinationPath $env:VERDICT_DEST",
+    ])
+    .env("VERDICT_ARCHIVE", archive)
+    .env("VERDICT_DEST", dest);
+    cmd
 }
 
 fn extract_archive(archive: &Path, dest: &Path) -> Result<(), String> {
@@ -568,17 +682,7 @@ fn extract_archive(archive: &Path, dest: &Path) -> Result<(), String> {
             return Ok(());
         }
         // Fallback to PowerShell Expand-Archive.
-        let out = Command::new("powershell")
-            .args([
-                "-NoProfile",
-                "-Command",
-                "Expand-Archive",
-                "-Force",
-                "-LiteralPath",
-            ])
-            .arg(archive)
-            .arg("-DestinationPath")
-            .arg(dest)
+        let out = powershell_expand_archive_cmd(archive, dest)
             .stderr(Stdio::piped())
             .output()
             .map_err(|e| format!("could not extract archive: {e}"))?;
@@ -718,8 +822,42 @@ impl Ord for Semver {
                 // A stable release is newer than a prerelease of the same version.
                 (None, Some(_)) => std::cmp::Ordering::Greater,
                 (Some(_), None) => std::cmp::Ordering::Less,
-                (Some(a), Some(b)) => a.cmp(b),
+                (Some(a), Some(b)) => cmp_prerelease(a, b),
             })
+    }
+}
+
+/// SemVer 2.0.0 §11.4 prerelease precedence: dot-separated identifiers compared
+/// left-to-right, numeric identifiers numerically (and lower than non-numeric),
+/// shorter identifier lists lower when all preceding identifiers are equal.
+fn cmp_prerelease(a: &str, b: &str) -> std::cmp::Ordering {
+    let mut a_ids = a.split('.');
+    let mut b_ids = b.split('.');
+    loop {
+        match (a_ids.next(), b_ids.next()) {
+            (Some(ai), Some(bi)) => match cmp_prerelease_id(ai, bi) {
+                std::cmp::Ordering::Equal => continue,
+                ord => return ord,
+            },
+            (None, Some(_)) => return std::cmp::Ordering::Less,
+            (Some(_), None) => return std::cmp::Ordering::Greater,
+            (None, None) => return std::cmp::Ordering::Equal,
+        }
+    }
+}
+
+fn is_numeric_prerelease_id(s: &str) -> bool {
+    s == "0"
+        || (s.starts_with(|c: char| c.is_ascii_digit() && c != '0')
+            && s.bytes().all(|b| b.is_ascii_digit()))
+}
+
+fn cmp_prerelease_id(a: &str, b: &str) -> std::cmp::Ordering {
+    match (is_numeric_prerelease_id(a), is_numeric_prerelease_id(b)) {
+        (true, true) => a.len().cmp(&b.len()).then_with(|| a.cmp(b)),
+        (true, false) => std::cmp::Ordering::Less,
+        (false, true) => std::cmp::Ordering::Greater,
+        (false, false) => a.cmp(b),
     }
 }
 
@@ -733,7 +871,8 @@ fn parse_semver(s: &str) -> Option<Semver> {
     let s = s.trim().strip_prefix('v').unwrap_or(s.trim());
     let s = s.split('+').next()?;
     let (core, pre) = match s.split_once('-') {
-        Some((c, p)) => (c, Some(p.to_owned())),
+        Some((c, p)) if !p.is_empty() => (c, Some(p.to_owned())),
+        Some(_) => return None,
         None => (s, None),
     };
     let mut parts = core.split('.');
@@ -959,6 +1098,222 @@ mod tests {
         assert_eq!(
             old_exe_path(Path::new("C:\\bin\\verdict.exe")),
             PathBuf::from("C:\\bin\\verdict.exe.old")
+        );
+    }
+
+    #[test]
+    fn semver_prerelease_follows_semver_2_0_0() {
+        // Multi-digit numeric prerelease identifiers compare numerically.
+        assert!(is_newer("0.5.0-rc.2", "0.5.0-rc.10"));
+        assert!(!is_newer("0.5.0-rc.10", "0.5.0-rc.2"));
+        assert!(is_newer(
+            "0.5.0-rc.100",
+            "0.5.0-rc.999999999999999999999"
+        ));
+
+        // Canonical SemVer 2.0.0 §11.4 precedence chain.
+        let chain = [
+            "1.0.0-alpha",
+            "1.0.0-alpha.1",
+            "1.0.0-alpha.beta",
+            "1.0.0-beta",
+            "1.0.0-beta.2",
+            "1.0.0-beta.11",
+            "1.0.0-rc.1",
+            "1.0.0",
+        ];
+        for (i, a) in chain.iter().enumerate() {
+            for (j, b) in chain.iter().enumerate() {
+                assert_eq!(
+                    is_newer(a, b),
+                    i < j,
+                    "expected is_newer({a:?}, {b:?}) == {}",
+                    i < j
+                );
+            }
+        }
+
+        // Empty prerelease after `-` is rejected.
+        assert!(parse_semver("1.0.0-").is_none());
+    }
+
+    #[test]
+    fn powershell_expand_archive_passes_paths_via_env() {
+        let archive = Path::new(r"C:\Users\Jane Doe\Temp\a; $(calc)\archive.zip");
+        let dest = Path::new(r"C:\Users\Jane Doe\Temp\out & dir\extract");
+        let cmd = powershell_expand_archive_cmd(archive, dest);
+
+        let args: Vec<_> = cmd
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            args,
+            vec![
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "Expand-Archive -Force -LiteralPath $env:VERDICT_ARCHIVE -DestinationPath $env:VERDICT_DEST",
+            ]
+        );
+        // Neither path is interpolated into the PowerShell command arguments.
+        assert!(!args.iter().any(|a| a.contains("Jane Doe") || a.contains("calc")));
+
+        let envs: std::collections::HashMap<_, _> = cmd
+            .get_envs()
+            .filter_map(|(k, v)| Some((k.to_os_string(), v?.to_os_string())))
+            .collect();
+        assert_eq!(
+            envs.get(std::ffi::OsStr::new("VERDICT_ARCHIVE")),
+            Some(&archive.as_os_str().to_os_string())
+        );
+        assert_eq!(
+            envs.get(std::ffi::OsStr::new("VERDICT_DEST")),
+            Some(&dest.as_os_str().to_os_string())
+        );
+    }
+
+    #[test]
+    fn resolve_release_urls_requires_sha256_and_https() {
+        let target = "x86_64-unknown-linux-gnu";
+        let base = ReleaseInfo {
+            version: "0.5.0".to_owned(),
+            tag: "v0.5.0".to_owned(),
+            release_url: "https://github.com/ZamboniL/verdict/releases/tag/v0.5.0".to_owned(),
+            asset_url: Some("https://example.test/verdict.tar.gz".to_owned()),
+            sha256_url: Some("https://example.test/verdict.tar.gz.sha256".to_owned()),
+        };
+
+        assert_eq!(
+            resolve_release_urls(&base, target).unwrap(),
+            (
+                "https://example.test/verdict.tar.gz".to_owned(),
+                "https://example.test/verdict.tar.gz.sha256".to_owned()
+            )
+        );
+
+        let no_sha = ReleaseInfo {
+            sha256_url: None,
+            ..base.clone()
+        };
+        assert!(resolve_release_urls(&no_sha, target).is_err());
+
+        let http_asset = ReleaseInfo {
+            asset_url: Some("http://example.test/verdict.tar.gz".to_owned()),
+            ..base.clone()
+        };
+        assert!(resolve_release_urls(&http_asset, target).is_err());
+
+        let http_sha = ReleaseInfo {
+            sha256_url: Some("http://example.test/verdict.tar.gz.sha256".to_owned()),
+            ..base.clone()
+        };
+        assert!(resolve_release_urls(&http_sha, target).is_err());
+
+        let bad_tag = ReleaseInfo {
+            tag: "../../evil".to_owned(),
+            ..base
+        };
+        assert!(resolve_release_urls(&bad_tag, target).is_err());
+    }
+
+    #[test]
+    fn rejects_invalid_tags_and_uses_fixed_local_archive_name() {
+        for bad in [
+            "../evil",
+            "v0.5.0/../../evil",
+            "release/v0.5.0",
+            r"v0.5.0\evil",
+            "v0.5.0;whoami",
+            "v0.5.0 $(calc)",
+            "-v0.5.0",
+            ".v0.5.0",
+            "v0.5.0\n",
+        ] {
+            let json = serde_json::json!({ "tag_name": bad }).to_string();
+            assert!(
+                parse_release_json(&json, Some("x86_64-unknown-linux-gnu")).is_err(),
+                "expected tag {bad:?} to be rejected"
+            );
+        }
+
+        // Valid tags with prerelease / build metadata pass.
+        assert!(parse_release_json(
+            r#"{"tag_name":"v0.5.0-rc.1+build.42"}"#,
+            Some("x86_64-unknown-linux-gnu")
+        )
+        .is_ok());
+
+        // Non-HTTPS asset URL in release JSON is rejected.
+        let bad_asset = r#"{
+            "tag_name": "v0.5.0",
+            "assets": [{
+                "name": "verdict-v0.5.0-x86_64-unknown-linux-gnu.tar.gz",
+                "browser_download_url": "file:///etc/passwd"
+            }]
+        }"#;
+        assert!(parse_release_json(bad_asset, Some("x86_64-unknown-linux-gnu")).is_err());
+
+        // Local archive path never embeds tag_name.
+        let tmp = Path::new("/tmp/verdict-test");
+        assert_eq!(
+            local_archive_path(tmp, "x86_64-pc-windows-msvc"),
+            tmp.join("archive.zip")
+        );
+        assert_eq!(
+            local_archive_path(tmp, "x86_64-unknown-linux-gnu"),
+            tmp.join("archive.tar.gz")
+        );
+    }
+
+    #[test]
+    fn curl_commands_validate_urls_and_terminate_options() {
+        for bad in [
+            "file:///etc/passwd",
+            "ftp://example.test/a",
+            "-K",
+            "--config=/etc/passwd",
+            "https://",
+            "http://",
+            "https://example.test/a b",
+            "https://example.test/a\nb",
+        ] {
+            assert!(
+                build_curl_get_cmd(bad).is_err(),
+                "expected GET to reject {bad:?}"
+            );
+            assert!(
+                build_curl_download_cmd(bad, Path::new("out.bin")).is_err(),
+                "expected download to reject {bad:?}"
+            );
+        }
+
+        let url = "http://127.0.0.1:8080/latest.json";
+        let get_args: Vec<_> = build_curl_get_cmd(url)
+            .unwrap()
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(get_args.last().map(String::as_str), Some(url));
+        assert_eq!(
+            get_args.get(get_args.len() - 2).map(String::as_str),
+            Some("--")
+        );
+        assert!(get_args.windows(2).any(|w| w == ["--proto", "=http,https"]));
+        assert!(get_args
+            .windows(2)
+            .any(|w| w == ["--proto-redir", "=http,https"]));
+
+        let dl_url = "https://example.test/archive.tar.gz";
+        let dl_args: Vec<_> = build_curl_download_cmd(dl_url, Path::new("out.tar.gz"))
+            .unwrap()
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(dl_args.last().map(String::as_str), Some(dl_url));
+        assert_eq!(
+            dl_args.get(dl_args.len() - 2).map(String::as_str),
+            Some("--")
         );
     }
 }

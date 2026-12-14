@@ -120,7 +120,12 @@ impl Flag {
         let first = self.detail.lines().next().unwrap_or("");
         match self.kind {
             _ if first.is_empty() => self.kind.label().to_owned(),
-            FlagKind::AssertWeakened => first.to_owned(),
+            FlagKind::AssertWeakened
+                if first.contains(" assertion removed")
+                    || first.contains(" assertions removed") =>
+            {
+                first.to_owned()
+            }
             _ => format!("{}: {first}", self.kind.label()),
         }
     }
@@ -477,8 +482,7 @@ fn code_of(line: &str, pack: Option<&Pack>, keep_comments: bool) -> String {
                 }
                 k += 1;
             }
-            out.push(c);
-            out.push(c);
+            out.push_str("\"\"");
             i = k + 1;
             continue;
         }
@@ -626,8 +630,8 @@ fn hunk_flags(
     if let Some(p) = pack
         && asserts_del > asserts_add
     {
+        let removed = asserts_del - asserts_add;
         let e = found.entry(FlagKind::AssertWeakened).or_default();
-        e.n = e.n.max(asserts_del - asserts_add);
         // Anchored on the first removed assertion, and told as a count.
         let li = h
             .lines
@@ -635,8 +639,20 @@ fn hunk_flags(
             .position(|l| l.kind == Kind::Del && p.assert.hit(&l.text))
             .or(e.first.as_ref().map(|f| f.0))
             .unwrap_or(0);
-        let what = if e.n == 1 { "assertion" } else { "assertions" };
-        e.first = Some((li, format!("{} {what} removed", e.n)));
+        let what = if removed == 1 {
+            "assertion"
+        } else {
+            "assertions"
+        };
+        let detail = match e.first.take() {
+            Some((_, rule_text)) if e.n > 1 => {
+                format!("{removed} {what} removed; {rule_text} (+{} more)", e.n - 1)
+            }
+            Some((_, rule_text)) => format!("{removed} {what} removed; {rule_text}"),
+            None => format!("{removed} {what} removed"),
+        };
+        e.n = 1;
+        e.first = Some((li, detail));
     }
     if del >= 30 && add * 3 < del {
         found
@@ -647,10 +663,7 @@ fn hunk_flags(
     }
     for (kind, fd) in found {
         let (line, detail) = match fd.first {
-            Some((li, t))
-                if fd.n > 1
-                    && !matches!(kind, FlagKind::LargeDeletion | FlagKind::AssertWeakened) =>
-            {
+            Some((li, t)) if fd.n > 1 && kind != FlagKind::LargeDeletion => {
                 (Some(li), format!("{t} (+{} more)", fd.n - 1))
             }
             Some((li, t)) => (Some(li), t),
@@ -686,6 +699,76 @@ fn toml_bracket_balance(line: &str) -> i32 {
     balance
 }
 
+/// Strip a trailing `# ...` comment from a TOML value, ignoring `#` inside strings.
+fn toml_strip_comment(s: &str) -> &str {
+    let mut quote = None;
+    let mut escaped = false;
+    for (idx, c) in s.char_indices() {
+        match (quote, c) {
+            (Some('"'), _) if escaped => escaped = false,
+            (Some('"'), '\\') => escaped = true,
+            (Some(q), _) if c == q => quote = None,
+            (Some(_), _) => {}
+            (None, '"' | '\'') => quote = Some(c),
+            (None, '#') => return &s[..idx],
+            _ => {}
+        }
+    }
+    s
+}
+
+/// Positions and characters of unquoted `{` and `}` in a JSON line.
+fn json_unquoted_braces(line: &str) -> Vec<(usize, char)> {
+    let mut out = Vec::new();
+    let mut in_str = false;
+    let mut escaped = false;
+    for (idx, c) in line.char_indices() {
+        if in_str {
+            if escaped {
+                escaped = false;
+            } else if c == '\\' {
+                escaped = true;
+            } else if c == '"' {
+                in_str = false;
+            }
+        } else if c == '"' {
+            in_str = true;
+        } else if c == '{' || c == '}' {
+            out.push((idx, c));
+        }
+    }
+    out
+}
+
+/// Key name before the last unquoted `:` in `prefix`, if any.
+fn json_key_before_colon(prefix: &str) -> Option<&str> {
+    let mut in_str = false;
+    let mut escaped = false;
+    let mut colon = None;
+    for (idx, c) in prefix.char_indices() {
+        if in_str {
+            if escaped {
+                escaped = false;
+            } else if c == '\\' {
+                escaped = true;
+            } else if c == '"' {
+                in_str = false;
+            }
+        } else if c == '"' {
+            in_str = true;
+        } else if c == ':' {
+            colon = Some(idx);
+        }
+    }
+    let before = prefix[..colon?].trim();
+    // If multiple fields share a line, take only the key after the last `{` or `,`.
+    let key = before
+        .rsplit_once(['{', ','])
+        .map_or(before, |(_, tail)| tail)
+        .trim();
+    (!key.is_empty()).then_some(key)
+}
+
 /// Whether line `i` (0-based) of a manifest is about dependencies, not the
 /// package's own version, name or settings, read the way its format says.
 fn declares_dependency(m: &Manifest, lines: &[String], i: usize) -> bool {
@@ -708,6 +791,16 @@ fn declares_dependency(m: &Manifest, lines: &[String], i: usize) -> bool {
             if t.starts_with('[') {
                 return table(t);
             }
+            // Single-line (or inline-populated) dependency assignment such as
+            // `dependencies = ["requests>=2.0"]` or `requires = ["hatchling"]`.
+            if let Some((key, rhs)) = t.split_once('=')
+                && key.split('.').any(&is_dep)
+            {
+                let val = toml_strip_comment(rhs).trim();
+                if !val.is_empty() && !matches!(val, "[]" | "{}" | "[" | "{") {
+                    return true;
+                }
+            }
             // Brackets closed between a line and this one, read backwards: an
             // array that closed before this line doesn't hold it.
             let mut depth = 0i32;
@@ -722,7 +815,7 @@ fn declares_dependency(m: &Manifest, lines: &[String], i: usize) -> bool {
                 // An array that holds this line: `dependencies = [`. One under
                 // another key (`classifiers = [`) holds it instead.
                 if let Some((key, _)) = l.split_once('=')
-                    && is_dep(key)
+                    && key.split('.').any(&is_dep)
                 {
                     return true;
                 }
@@ -731,12 +824,39 @@ fn declares_dependency(m: &Manifest, lines: &[String], i: usize) -> bool {
             false
         }
         ManifestFormat::Json => {
+            // Single-line dependency object/array on line `i` itself, e.g.
+            // `"dependencies": { "pkg": "^1.0" }`.
+            if let Some(key) = json_key_before_colon(t)
+                && is_dep(key)
+                && let Some((_, rhs)) = t.split_once(':')
+            {
+                let val = rhs.trim().trim_end_matches(',').trim();
+                if !val.is_empty() && !matches!(val, "{" | "{}" | "[" | "[]") {
+                    return true;
+                }
+            }
             let mut depth = 0i32;
-            for l in lines[..i].iter().rev() {
-                for c in l.chars().rev() {
+            for idx in (0..i).rev() {
+                let l = &lines[idx];
+                for (pos, c) in json_unquoted_braces(l).into_iter().rev() {
                     match c {
                         '}' => depth += 1,
-                        '{' if depth == 0 => return is_dep(l.split(':').next().unwrap_or("")),
+                        '{' if depth == 0 => {
+                            let prefix = l[..pos].trim();
+                            let key = if prefix.is_empty() {
+                                lines[..idx]
+                                    .iter()
+                                    .rev()
+                                    .map(|p| p.trim())
+                                    .find(|p| !p.is_empty())
+                                    .and_then(json_key_before_colon)
+                            } else {
+                                json_key_before_colon(prefix)
+                            };
+                            if key.is_some_and(&is_dep) {
+                                return true;
+                            }
+                        }
                         '{' => depth -= 1,
                         _ => {}
                     }
@@ -756,18 +876,26 @@ fn declares_dependency(m: &Manifest, lines: &[String], i: usize) -> bool {
             if key(line).is_some_and(|k| is_dep(&k)) {
                 return true;
             }
-            // Each parent: the nearest line above with less indentation.
+            // Each parent: the nearest line above with less indentation, or for
+            // a YAML sequence item (`- foo`), a mapping key at the same column.
             let mut depth = indent(line);
+            let mut is_seq_item = t == "-" || t.starts_with("- ");
             for l in lines[..i].iter().rev() {
                 let lt = l.trim();
-                if lt.is_empty() || lt.starts_with('#') || indent(l) >= depth {
+                if lt.is_empty() || lt.starts_with('#') {
+                    continue;
+                }
+                let li = indent(l);
+                let l_is_seq = lt == "-" || lt.starts_with("- ");
+                if !(li < depth || (is_seq_item && li == depth && !l_is_seq)) {
                     continue;
                 }
                 if key(l).is_some_and(|k| is_dep(&k)) {
                     return true;
                 }
-                depth = indent(l);
-                if depth == 0 {
+                depth = li;
+                is_seq_item = l_is_seq;
+                if depth == 0 && !is_seq_item {
                     break;
                 }
             }
@@ -799,7 +927,7 @@ fn declares_dependency(m: &Manifest, lines: &[String], i: usize) -> bool {
 }
 
 /// Flags about the file as a whole: its path, or its being a deleted test file.
-fn file_flags(f: &FileDiff, out: &mut Vec<Flag>) {
+fn file_flags(f: &FileDiff, grammar: impl FnOnce() -> Option<String>, out: &mut Vec<Flag>) {
     if crate::packs::is_config(&f.path) {
         out.push(Flag {
             kind: FlagKind::CiConfig,
@@ -844,7 +972,9 @@ fn file_flags(f: &FileDiff, out: &mut Vec<Flag>) {
     // README in a test directory.
     if f.status == Status::Deleted
         && !f.binary
-        && crate::packs::holds_tests(&f.path, grammar_of(f).as_deref())
+        && (crate::packs::holds_tests(&f.path, None)
+            || (crate::packs::is_test_path(&f.path)
+                && grammar().is_some_and(|g| crate::packs::for_file(&f.path, Some(&g)).is_some())))
     {
         out.push(Flag {
             kind: FlagKind::TestRemoved,
@@ -1097,7 +1227,7 @@ pub fn analyze_fast(files: &[FileDiff], cfg: &ReviewConfig) -> Vec<Insight> {
         if noise[fi] {
             continue;
         }
-        file_flags(f, &mut flags[fi]);
+        file_flags(f, || None, &mut flags[fi]);
         if !f.binary && f.status != Status::Deleted {
             let pack = if is_prose(&f.ext().to_ascii_lowercase()) {
                 None
@@ -1161,7 +1291,7 @@ pub fn analyze(repo: Option<&Path>, files: &[FileDiff], cfg: &ReviewConfig) -> V
         if noise[fi] {
             continue;
         }
-        file_flags(f, &mut flags[fi]);
+        file_flags(f, || None, &mut flags[fi]);
         if !f.binary && f.status != Status::Deleted {
             let (lang, pack) = &langs[fi];
             let tests = TestRegion::of(f, *pack);
@@ -1952,5 +2082,45 @@ mod tests {
         let spread = "pub fn sum_pair(\n    a: u8,\n    b: u8,\n) -> u8 {\n    a + b\n}\n";
         assert_eq!(callers("r.rs", old_r, spread), None);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn pest_single_quoted_skip_and_todo_flagged_under_fallback_lexer() {
+        let php = crate::packs::for_file("tests/Feature/CartTest.php", None);
+        assert_eq!(
+            code_of("it('totals')->skip('flaky');", php, false),
+            "it(\"\")->skip(\"\");"
+        );
+
+        let fast_flags = |path: &str, new: &str| -> Vec<FlagKind> {
+            analyze_fast(&[file(path, "", new)], &ReviewConfig::default())
+                .remove(0)
+                .flags
+                .into_iter()
+                .map(|f| f.kind)
+                .collect()
+        };
+
+        assert_eq!(
+            fast_flags(
+                "tests/Feature/CartTest.php",
+                "<?php\nit('totals', fn () => run())->skip('flaky on CI');\n",
+            ),
+            vec![FlagKind::TestSkipped]
+        );
+        assert_eq!(
+            fast_flags(
+                "tests/Feature/CartTest.php",
+                "<?php\nit('totals')->todo('write later');\n",
+            ),
+            vec![FlagKind::TestSkipped]
+        );
+        assert_eq!(
+            fast_flags(
+                "app/Services/Feed.php",
+                "<?php\n$rest = $items->skip(3)->take(10);\n",
+            ),
+            Vec::<FlagKind>::new()
+        );
     }
 }
