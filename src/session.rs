@@ -297,22 +297,42 @@ pub fn turn_activity(transcript: &Path, repo: &Path, from: Option<u64>) -> Activ
 }
 
 /// `path` relative to `repo` (canonical), with `/` between its parts as git writes
-/// paths; `None` when it's outside the repo. A file that's gone is placed by its
-/// directory, so it still matches when the two are spelled differently (a symlink,
-/// or Windows' `\\?\` prefix on canonical paths).
+/// paths; `None` when it's outside the repo. A file whose parent directories don't
+/// exist yet is placed by canonicalizing its nearest existing ancestor and
+/// resolving `.`/`..` components lexically on the remaining suffix, so it still
+/// matches when the two are spelled differently (a symlink, or Windows' `\\?\`
+/// prefix) and never allows `..` to escape `repo`.
 pub fn repo_path(repo: &Path, path: &Path) -> Option<String> {
-    let abs = std::fs::canonicalize(path)
-        .ok()
-        .or_else(|| {
-            Some(
-                std::fs::canonicalize(path.parent()?)
-                    .ok()?
-                    .join(path.file_name()?),
-            )
-        })
-        .unwrap_or_else(|| path.to_path_buf());
+    use std::path::Component;
+    let abs = if let Ok(c) = std::fs::canonicalize(path) {
+        c
+    } else {
+        let base = path.ancestors().find(|a| !a.as_os_str().is_empty() && a.exists())?;
+        let rest = path.strip_prefix(base).ok()?;
+        let mut abs = std::fs::canonicalize(base).ok()?;
+        for c in rest.components() {
+            match c {
+                Component::CurDir => {}
+                Component::ParentDir => {
+                    if !abs.pop() {
+                        return None;
+                    }
+                }
+                Component::Normal(part) => abs.push(part),
+                Component::RootDir | Component::Prefix(_) => return None,
+            }
+        }
+        abs
+    };
     let rel = abs.strip_prefix(repo).ok()?;
-    let parts: Vec<_> = rel.iter().map(|c| c.to_string_lossy()).collect();
+    let mut parts = Vec::new();
+    for c in rel.components() {
+        match c {
+            Component::Normal(part) => parts.push(part.to_string_lossy()),
+            Component::CurDir => {}
+            _ => return None,
+        }
+    }
     Some(parts.join("/"))
 }
 
@@ -356,9 +376,13 @@ pub fn last_reply(transcript: &Path, to: Option<u64>) -> Option<String> {
 
 /// The first thing the user typed in the session, on one line, to name it.
 pub fn first_prompt(transcript: &Path) -> Option<String> {
-    let text = std::fs::read_to_string(transcript).ok()?;
-    for line in text.lines() {
-        let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else {
+    use std::io::{BufRead, BufReader};
+    let mut reader = BufReader::new(std::fs::File::open(transcript).ok()?);
+    let mut line = String::new();
+    while reader.read_line(&mut line).ok()? > 0 {
+        let parsed = serde_json::from_str::<serde_json::Value>(&line);
+        line.clear();
+        let Ok(v) = parsed else {
             continue;
         };
         if v["type"].as_str() != Some("user") || !is_prompt(&v) {
@@ -632,6 +656,58 @@ mod tests {
         let turn = load(&dir, "old").unwrap();
         assert_eq!(turn.base.get("x.txt").map(String::as_str), Some("abc"));
         assert!(!turn.open);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn repo_path_handles_missing_ancestors_and_rejects_parent_traversal() {
+        let dir = testutil::temp_dir("repo-path");
+        let repo = std::fs::canonicalize(&dir).unwrap();
+
+        // Deeply nested missing subdirectories still resolve inside repo.
+        assert_eq!(
+            repo_path(&repo, &repo.join("a/b/c/new.rs")).as_deref(),
+            Some("a/b/c/new.rs")
+        );
+        // `.` and internal `..` that stay inside repo normalize cleanly.
+        assert_eq!(
+            repo_path(&repo, &repo.join("a/b/../c/./new.rs")).as_deref(),
+            Some("a/c/new.rs")
+        );
+        // `..` after a missing directory must never escape the repo root.
+        assert_eq!(repo_path(&repo, &repo.join("nonexistent/../../outside.txt")), None);
+        assert_eq!(repo_path(&repo, &repo.join("../outside.txt")), None);
+
+        #[cfg(unix)]
+        {
+            let link_parent = testutil::temp_dir("repo-path-link");
+            let link = link_parent.join("alias");
+            std::os::unix::fs::symlink(&repo, &link).unwrap();
+            assert_eq!(
+                repo_path(&repo, &link.join("missing/dir/file.rs")).as_deref(),
+                Some("missing/dir/file.rs")
+            );
+            assert_eq!(
+                repo_path(&repo, &link.join("missing/../../escape.rs")),
+                None
+            );
+            let _ = std::fs::remove_dir_all(&link_parent);
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn first_prompt_streams_and_stops_at_first_prompt() {
+        let dir = testutil::temp_dir("first-prompt-stream");
+        let f = dir.join("t.jsonl");
+        let mut bytes =
+            br#"{"type":"user","message":{"content":"hello streaming world"}}"#.to_vec();
+        bytes.push(b'\n');
+        // Invalid UTF-8 on line 2 would fail `read_to_string`, proving we stopped after line 1.
+        bytes.extend_from_slice(b"\xff\xfeinvalid\n");
+        std::fs::write(&f, &bytes).unwrap();
+        assert_eq!(first_prompt(&f).as_deref(), Some("hello streaming world"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

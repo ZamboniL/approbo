@@ -102,8 +102,34 @@ impl Watch {
                 snap.retain(|p, _| self.wants(p, None));
                 Some(Print::Worktree(snap, base))
             }
-            p => Some(p),
+            Print::Staged(raw) => Some(Print::Staged(self.filter_staged_raw(&raw))),
         }
+    }
+
+    /// Filter NUL-delimited `git diff --cached --raw -z --no-renames` records so
+    /// staged changes outside `only` / `pathspec` don't alter the fingerprint.
+    fn filter_staged_raw(&self, raw: &[u8]) -> Vec<u8> {
+        if self.only.is_none() && self.pathspec.is_empty() {
+            return raw.to_vec();
+        }
+        let mut out = Vec::with_capacity(raw.len());
+        let mut parts = raw.split(|&b| b == 0);
+        while let Some(meta) = parts.next() {
+            if meta.is_empty() {
+                continue;
+            }
+            let Some(path) = parts.next() else {
+                break;
+            };
+            let path_str = String::from_utf8_lossy(path);
+            if self.wants(&path_str, None) {
+                out.extend_from_slice(meta);
+                out.push(0);
+                out.extend_from_slice(path);
+                out.push(0);
+            }
+        }
+        out
     }
 
     /// Whether the diff changed since the last look. Looks at most once per
@@ -188,5 +214,49 @@ mod tests {
         assert!(w.wants("src/a.rs", None));
         assert!(!w.wants("src/b.rs", None));
         assert!(w.wants("src/new.rs", Some("src/a.rs")));
+    }
+
+    #[test]
+    fn staged_watch_ignores_unrelated_paths_under_pathspec_and_only() {
+        let dir = testutil::repo("watch-staged-filter");
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::create_dir_all(dir.join("other")).unwrap();
+        std::fs::write(dir.join("src/a.rs"), "a1\n").unwrap();
+        std::fs::write(dir.join("src/c.rs"), "c1\n").unwrap();
+        std::fs::write(dir.join("other/b.rs"), "b1\n").unwrap();
+        git(&dir, &["add", "."]);
+        git(&dir, &["commit", "-qm", "init"]);
+
+        // Pathspec filter: staging outside src/ must not trigger reload.
+        let mut w = Watch::new(&dir, &Source::Staged, None, vec!["src/".into()]);
+        std::fs::write(dir.join("other/b.rs"), "b2\n").unwrap();
+        git(&dir, &["add", "other/b.rs"]);
+        w.next = Instant::now();
+        assert!(!w.changed(&Source::Staged));
+
+        // Staging inside src/ must trigger reload.
+        std::fs::write(dir.join("src/a.rs"), "a2\n").unwrap();
+        git(&dir, &["add", "src/a.rs"]);
+        w.next = Instant::now();
+        assert!(w.changed(&Source::Staged));
+
+        // `only` filter: staging src/c.rs must not trigger reload when only tracks src/a.rs.
+        let mut w_only = Watch::new(
+            &dir,
+            &Source::Staged,
+            Some(["src/a.rs".to_owned()].into()),
+            Vec::new(),
+        );
+        std::fs::write(dir.join("src/c.rs"), "c2\n").unwrap();
+        git(&dir, &["add", "src/c.rs"]);
+        w_only.next = Instant::now();
+        assert!(!w_only.changed(&Source::Staged));
+
+        std::fs::write(dir.join("src/a.rs"), "a3\n").unwrap();
+        git(&dir, &["add", "src/a.rs"]);
+        w_only.next = Instant::now();
+        assert!(w_only.changed(&Source::Staged));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
