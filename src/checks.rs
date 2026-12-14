@@ -125,11 +125,15 @@ impl Checks {
 /// Run `command` in a shell at `repo`; whether it passed, and the end of what it
 /// printed. `None` when the review ended before or while it ran.
 fn run(repo: &Path, command: &str, cur: &Current) -> Option<(bool, String)> {
-    let mut cmd = if cfg!(windows) {
+    #[cfg(windows)]
+    let mut cmd = {
+        use std::os::windows::process::CommandExt;
         let mut c = std::process::Command::new("cmd");
-        c.args(["/C", command]);
+        c.arg("/C").raw_arg(format!("\"{command}\""));
         c
-    } else {
+    };
+    #[cfg(not(windows))]
+    let mut cmd = {
         let mut c = std::process::Command::new("sh");
         c.args(["-c", command]);
         c
@@ -332,6 +336,23 @@ mod tests {
         let late = dir.join("late").exists();
         quiet("kill", &["-KILL", "--", &group]);
         assert!(!late, "the check ran on after verdict was interrupted");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn checks_preserve_quoted_arguments() {
+        let dir = crate::testutil::temp_dir("checks-quotes");
+        let mut c = Checks::start(&dir, &["echo \"hello world\"".into()], || {});
+        let t = Instant::now();
+        while c.running() && t.elapsed().as_secs() < 10 {
+            c.poll();
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(
+            matches!(&c.list[0].state, State::Done { ok: true, output, .. } if output.contains("hello world") && !output.contains("\\\"")),
+            "unexpected check state: {:?}",
+            c.list[0].state
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

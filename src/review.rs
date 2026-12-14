@@ -406,12 +406,12 @@ impl Review {
     /// Returns whether any did.
     pub fn poll(&mut self) -> bool {
         let mut any = self.checks.poll();
-        if let Some((gen, rx)) = &self.risk_rx {
-            let gen = *gen;
+        if let Some((snap_gen, rx)) = &self.risk_rx {
+            let snap_gen = *snap_gen;
             match rx.try_recv() {
                 Ok(refined) => {
                     self.risk_rx = None;
-                    if gen == self.hunk_gen {
+                    if snap_gen == self.hunk_gen {
                         let mut by_path: HashMap<String, Vec<risk::Flag>> =
                             refined.into_iter().collect();
                         for (f, ins) in self.files.iter().zip(&mut self.insight) {
@@ -635,7 +635,7 @@ impl Review {
         if new.ignore_ws || new.diff_algorithm != crate::config::DiffAlgorithm::default() {
             new.recompute_file_hunks();
         }
-        new.carry_from_inner(self);
+        new.carry_from(self);
         new.turn = self.turn.take();
         new.prior = std::mem::take(&mut self.prior);
         new.session = self.session.take();
@@ -687,13 +687,9 @@ impl Review {
 
     /// Take over decisions from `old` for hunks of the same file whose lines are
     /// exactly the same, and whole-file notes of files that are still here.
-    pub fn carry_from(&mut self, old: &Review) {
-        if self.carry_from_inner(old) {
-            self.sync_after_draft_restore();
-        }
-    }
-
-    fn carry_from_inner(&mut self, old: &Review) -> bool {
+    /// Must run before `prepare` (or be followed by `sync_after_draft_restore`)
+    /// so derived indices stay aligned with any replayed splits.
+    fn carry_from(&mut self, old: &Review) {
         let same = |a: &Hunk, b: &Hunk| {
             a.lines.len() == b.lines.len()
                 && a.lines
@@ -701,7 +697,6 @@ impl Review {
                     .zip(&b.lines)
                     .all(|(x, y)| x.kind == y.kind && x.text == y.text)
         };
-        let mut replayed = false;
         for f in &mut self.files {
             let Some(of) = old.files.iter().find(|o| o.path == f.path) else {
                 continue;
@@ -723,7 +718,6 @@ impl Review {
                 if ok {
                     f.hunks = hunks;
                     f.split_ops.clone_from(&of.split_ops);
-                    replayed = true;
                 }
             }
             if f.file_mode.is_none() && of.file_mode.is_some() {
@@ -758,7 +752,6 @@ impl Review {
                 }
             }
         }
-        replayed
     }
 
     /// Re-sync cached indices, links, notes, risk flags and gaps after restoring
@@ -2852,5 +2845,321 @@ pub(crate) mod tests {
         // Reverting back to original drops the suggestion.
         assert!(r.apply_suggest_edit(&t2, t2.original.clone()).is_none());
         assert!(r.files[0].hunks[0].suggestions.is_empty());
+    }
+
+    #[test]
+    fn recompute_hunks_syncs_derived_state_preserves_renames_and_bumps_rev() {
+        let dir = crate::testutil::temp_dir("recompute-sync");
+        // File 0: unchanged-content rename (old_bytes == new_bytes).
+        let mut renamed = file("new_name.rs", "fn same() {}\n", "fn same() {}\n");
+        renamed.old_path = Some("old_name.rs".into());
+        renamed.status = Status::Renamed;
+        renamed.hunks = vec![Hunk::placeholder(
+            "renamed, content unchanged",
+            "old_name.rs -> new_name.rs".into(),
+        )];
+        renamed.hunks[0].decision = Approve;
+
+        // File 1: hunk 0 is whitespace-only, hunk 1 has a TODO risk flag + note.
+        let old1 = "fn a() {}\n1\n2\n3\n4\n5\n6\n7\n8\nfn b() {}\n";
+        let new1 = "fn a() {}  \n1\n2\n3\n4\n5\n6\n7\n8\nfn b() {} // TODO: fix\n";
+        let f1 = file("code.rs", old1, new1);
+        assert_eq!(f1.hunks.len(), 2);
+
+        let mut r = Review::new(vec![renamed, f1], false, Source::Worktree);
+        r.extra_notes = notes::NoteFile {
+            files: vec![notes::FileNotes {
+                path: "code.rs".into(),
+                summary: String::new(),
+                annotations: vec![notes::Note {
+                    new_range: Some([10, 10]),
+                    summary: "added todo".into(),
+                    ..Default::default()
+                }],
+            }],
+            ..notes::NoteFile::default()
+        };
+        r.prepare_fast(&dir);
+
+        let rename_fi = r.files.iter().position(|f| f.path == "new_name.rs").unwrap();
+        let code_fi = r.files.iter().position(|f| f.path == "code.rs").unwrap();
+        assert_eq!(r.files[code_fi].hunks.len(), 2);
+        assert!(r.insight[code_fi].hunk_flags(1).any(|f| f.kind == risk::FlagKind::Todo));
+        assert_eq!(r.notes.on_hunk(code_fi, 1).count(), 1);
+
+        // Decide on hunk 0 (the whitespace-only hunk) and set jump_line.
+        r.select_hunk(code_fi, 0);
+        r.set_decision(Approve);
+        r.jump_line = Some((code_fi, 1, 0));
+        let rev_before = r.rev;
+
+        // Toggle ignore_ws: hunk 0 disappears, hunk 1 becomes hunk 0, unmatched
+        // decision is dropped so rev must bump, and renamed file keeps its header.
+        r.toggle_ignore_ws();
+        assert!(r.rev > rev_before, "dropping unmatched decision must bump rev");
+        assert_eq!(r.jump_line, None);
+        assert_eq!(
+            r.files[rename_fi].hunks[0].header,
+            "renamed, content unchanged"
+        );
+        assert_eq!(r.files[rename_fi].hunks[0].decision, Approve);
+        assert_eq!(r.files[code_fi].hunks.len(), 1);
+        assert!(
+            r.insight[code_fi].hunk_flags(0).any(|f| f.kind == risk::FlagKind::Todo),
+            "risk flag must re-anchor to hunk 0"
+        );
+        assert_eq!(
+            r.notes.on_hunk(code_fi, 0).count(),
+            1,
+            "agent note must re-anchor to hunk 0"
+        );
+        assert!(
+            r.collapsed_hunks
+                .iter()
+                .all(|&(fi, hi)| hi < r.files[fi].hunks.len()),
+            "collapsed_hunks must not retain out-of-bounds indices"
+        );
+
+        // Toggling back with no decisions lost should NOT bump rev.
+        let rev_stable = r.rev;
+        r.toggle_ignore_ws();
+        assert_eq!(r.rev, rev_stable);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn split_hunk_remaps_risk_flags_clears_jump_line_and_discards_stale_risk_rx() {
+        let dir = crate::testutil::temp_dir("split-risk");
+        // Hunk 0 has two changes separated by context (splittable): second change has TODO.
+        // Hunk 1 (farther down) also has a TODO.
+        let old = "a\nb\nc\nd\ne\nf\ng\nh\ni\nj\nk\nl\nm\nn\no\np\nq\nr\ns\nt\n";
+        let new = "a\nB\nc\nd\ne\nf\ng\n// TODO: second part\ni\nj\nk\nl\nm\nn\no\np\nq\nr\n// TODO: later hunk\nt\n";
+        let mut r = Review::new(vec![file("a.rs", old, new)], false, Source::Worktree);
+        r.prepare_fast(&dir);
+        assert_eq!(r.files[0].hunks.len(), 2);
+        assert!(r.insight[0].hunk_flags(0).any(|f| f.kind == risk::FlagKind::Todo));
+        assert!(r.insight[0].hunk_flags(1).any(|f| f.kind == risk::FlagKind::Todo));
+
+        // Simulate a background risk pass started before the split.
+        let (tx, rx) = mpsc::channel();
+        let pre_split_gen = r.hunk_gen;
+        r.risk_rx = Some((pre_split_gen, rx));
+        r.jump_line = Some((0, 0, 2));
+
+        // Split hunk 0 into 2 sub-hunks -> total 3 hunks.
+        assert_eq!(r.split_hunk(), Some((0, 0, 2)));
+        assert_eq!(r.jump_line, None, "jump_line on split hunk must be cleared");
+        assert!(!r.risk_pending(), "split must invalidate in-flight risk_rx");
+        // The TODO from the second half of hunk 0 now lives on sub-hunk 1,
+        // and the TODO from old hunk 1 shifted to hunk 2.
+        assert_eq!(r.insight[0].hunk_flags(0).count(), 0);
+        assert!(r.insight[0].hunk_flags(1).any(|f| f.kind == risk::FlagKind::Todo));
+        assert!(r.insight[0].hunk_flags(2).any(|f| f.kind == risk::FlagKind::Todo));
+
+        // Even if a stale channel result were polled with an older generation,
+        // poll() must discard it rather than clobbering remapped flags.
+        let stale_flag = risk::Flag {
+            kind: risk::FlagKind::Todo,
+            hunk: Some(0),
+            line: Some(0),
+            detail: "stale".into(),
+        };
+        let (tx2, rx2) = mpsc::channel();
+        r.risk_rx = Some((pre_split_gen, rx2));
+        tx2.send(vec![("a.rs".into(), vec![stale_flag])]).unwrap();
+        drop(tx);
+        assert!(!r.poll());
+        assert_eq!(r.insight[0].hunk_flags(0).count(), 0);
+        assert!(r.insight[0].hunk_flags(1).any(|f| f.kind == risk::FlagKind::Todo));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn reloaded_preserves_ignore_ws_and_diff_algorithm_before_carry_from() {
+        let dir = crate::testutil::temp_dir("reload-ws");
+        let old = "fn a() {}\n1\n2\n3\n4\n5\n6\n7\n8\nfn b() {}\n";
+        let new = "fn a() {}  \n1\n2\n3\n4\n5\n6\n7\n8\nfn b() { 1 }\n";
+        let mut r = Review::new(vec![file("a.rs", old, new)], false, Source::Worktree);
+        r.prepare_fast(&dir);
+        r.toggle_ignore_ws();
+        r.set_diff_algorithm(crate::config::DiffAlgorithm::Patience);
+        assert_eq!(r.files[0].hunks.len(), 1);
+        r.set_decision(Approve);
+
+        // Reload with fresh files (computed with default algorithm and ignore_ws = false).
+        let reloaded = r.reloaded_fast(&dir, vec![file("a.rs", old, new)]);
+        assert!(reloaded.ignore_ws, "reload must preserve ignore_ws");
+        assert_eq!(
+            reloaded.diff_algorithm,
+            crate::config::DiffAlgorithm::Patience,
+            "reload must preserve diff_algorithm"
+        );
+        assert_eq!(reloaded.files[0].hunks.len(), 1);
+        assert_eq!(
+            reloaded.files[0].hunks[0].decision, Approve,
+            "decision on ws-ignored hunk must carry across reload"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn reloaded_resyncs_notes_linked_and_risk_flags_after_split_replay() {
+        let dir = crate::testutil::temp_dir("reload-split-sync");
+        let old = "a\nb\nc\nd\ne\nf\ng\nh\ni\nj\nk\nl\nm\nn\no\np\nq\nr\ns\nt\n";
+        let new = "a\nB\nc\nd\ne\nf\ng\nH\ni\nj\nk\nl\nm\nn\no\np\nq\nr\n// TODO: later\nt\n";
+        let mut r = Review::new(vec![file("a.rs", old, new)], false, Source::Worktree);
+        r.extra_notes = notes::NoteFile {
+            files: vec![notes::FileNotes {
+                path: "a.rs".into(),
+                summary: String::new(),
+                annotations: vec![notes::Note {
+                    new_range: Some([19, 19]),
+                    summary: "later note".into(),
+                    ..Default::default()
+                }],
+            }],
+            tour: vec![notes::TourStep {
+                title: "Step 1".into(),
+                path: "a.rs".into(),
+                new_range: Some([19, 19]),
+                hunk: None,
+                description: String::new(),
+                session: String::new(),
+            }],
+            ..notes::NoteFile::default()
+        };
+        r.prior = vec![Asked {
+            kind: followup::AskKind::Comment,
+            path: "a.rs".into(),
+            line: Some(19),
+            note: "check this".into(),
+        }];
+        r.prepare_fast(&dir);
+        assert_eq!(r.files[0].hunks.len(), 2);
+        assert_eq!(r.split_hunk(), Some((0, 0, 2)));
+        assert_eq!(r.files[0].hunks.len(), 3);
+
+        // Reload with fresh unsplit files: carry_from replays split_ops, and all
+        // derived indices must reflect the 3-hunk layout.
+        let reloaded = r.reloaded_fast(&dir, vec![file("a.rs", old, new)]);
+        assert_eq!(reloaded.files[0].hunks.len(), 3);
+        assert_eq!(reloaded.files[0].split_ops, vec![0]);
+        assert!(
+            reloaded.insight[0]
+                .hunk_flags(2)
+                .any(|f| f.kind == risk::FlagKind::Todo),
+            "risk flag must point to hunk 2 after split replay"
+        );
+        assert_eq!(
+            reloaded.notes.on_hunk(0, 2).count(),
+            1,
+            "note must point to hunk 2 after split replay"
+        );
+        assert_eq!(
+            reloaded.notes.tour[0].hunk,
+            Some(2),
+            "tour step must point to hunk 2 after split replay"
+        );
+        assert!(
+            reloaded.linked.by_file[0]
+                .iter()
+                .any(|(h, _)| *h == Some(2)),
+            "prior link must point to hunk 2 after split replay"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn move_line_updates_side_when_entering_one_sided_hunk_in_split_view() {
+        // Hunk 0: Del-only line; Hunk 1: Add-only lines with no context.
+        let mut f = file("a.rs", "x\n", "x\n");
+        f.hunks = vec![
+            Hunk {
+                header: "@@ -1,1 +1,0 @@".into(),
+                ctx_old: 0..1,
+                ctx_new: 0..0,
+                old: 0..1,
+                new: 0..0,
+                lines: vec![DLine {
+                    kind: diff::Kind::Del,
+                    old_no: Some(1),
+                    new_no: None,
+                    text: "removed".into(),
+                    emph: Vec::new(),
+                    decision: None,
+                }],
+                decision: Pending,
+                note: String::new(),
+                comments: Vec::new(),
+                suggestions: Vec::new(),
+                mechanical: None,
+            },
+            Hunk {
+                header: "@@ -10,0 +10,2 @@".into(),
+                ctx_old: 10..10,
+                ctx_new: 10..12,
+                old: 10..10,
+                new: 10..12,
+                lines: vec![
+                    DLine {
+                        kind: diff::Kind::Add,
+                        old_no: None,
+                        new_no: Some(10),
+                        text: "added_one".into(),
+                        emph: Vec::new(),
+                        decision: None,
+                    },
+                    DLine {
+                        kind: diff::Kind::Add,
+                        old_no: None,
+                        new_no: Some(11),
+                        text: "added_two".into(),
+                        emph: Vec::new(),
+                        decision: None,
+                    },
+                ],
+                decision: Pending,
+                note: String::new(),
+                comments: Vec::new(),
+                suggestions: Vec::new(),
+                mechanical: None,
+            },
+        ];
+        let mut r = Review::new(vec![f], true, Source::Worktree);
+        r.toggle_lines();
+        assert_eq!(r.lines.unwrap().right, false);
+
+        // Stepping down enters Add-only hunk 1 and switches `right` to true.
+        r.move_line(true, false);
+        let l1 = r.lines.unwrap();
+        assert_eq!((l1.fi, l1.hi, l1.cursor, l1.right), (0, 1, 0, true));
+
+        // Next step stays in hunk 1 and advances to its second added line.
+        r.move_line(true, false);
+        let l2 = r.lines.unwrap();
+        assert_eq!((l2.fi, l2.hi, l2.cursor, l2.right), (0, 1, 1, true));
+    }
+
+    #[test]
+    fn file_action_clears_line_selection_and_marks_moved() {
+        let old = "a\n1\n2\n3\n4\n5\n6\n7\n8\nb\n";
+        let new = "A\n1\n2\n3\n4\n5\n6\n7\n8\nB\n";
+        let mut r = Review::new(vec![file("a.rs", old, new)], false, Source::Worktree);
+        assert_eq!(r.files[0].hunks.len(), 2);
+        r.toggle_lines();
+        assert!(r.lines.is_some());
+        r.take_moved();
+
+        // Approving the only file moves sel to last hunk, clears lines, and sets moved.
+        r.file_action(0, Approve);
+        assert_eq!(r.lines, None);
+        assert_eq!(r.sel_pair(), Some((0, 1)));
+        assert!(r.take_moved());
+
+        // Rejecting also clears active line selection.
+        r.toggle_lines();
+        assert!(r.lines.is_some());
+        r.file_action(0, Reject);
+        assert_eq!(r.lines, None);
     }
 }

@@ -15,7 +15,7 @@ use fancy_regex::Regex;
 use giallo::{FontStyle, HighlightOptions, ThemeVariant};
 use serde::Deserialize;
 use serde_json::Value;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 /// VS Code's default dark theme.
@@ -182,6 +182,7 @@ fn by_precedence(languages: BTreeMap<String, String>) -> Vec<(String, String)> {
 struct Source {
     path: PathBuf,
     name: Option<String>,
+    aliases: Vec<String>,
     extensions: Vec<String>,
     filenames: Vec<String>,
     first_line: Option<String>,
@@ -193,6 +194,17 @@ struct ThemeSource {
 }
 
 fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
+    let mut visited = HashSet::new();
+    walk_rec(dir, &mut visited, out);
+}
+
+fn walk_rec(dir: &Path, visited: &mut HashSet<PathBuf>, out: &mut Vec<PathBuf>) {
+    let Ok(canon) = std::fs::canonicalize(dir) else {
+        return;
+    };
+    if !visited.insert(canon) {
+        return;
+    }
     let Ok(rd) = std::fs::read_dir(dir) else {
         return;
     };
@@ -205,7 +217,7 @@ fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
             {
                 continue;
             }
-            walk(&p, out);
+            walk_rec(&p, visited, out);
         } else {
             out.push(p);
         }
@@ -247,6 +259,7 @@ fn discover(dir: &Path, warnings: &mut Vec<String>) -> (Vec<Source>, Vec<ThemeSo
             sources.push(Source {
                 path: p,
                 name: None,
+                aliases: vec![],
                 extensions: vec![],
                 filenames: vec![],
                 first_line: None,
@@ -310,9 +323,7 @@ fn discover(dir: &Path, warnings: &mut Vec<String>) -> (Vec<Source>, Vec<ThemeSo
             if e.first_line.is_none() {
                 e.first_line = l["firstLine"].as_str().map(str::to_owned);
             }
-            if e.alias.is_none() {
-                e.alias = l["aliases"][0].as_str().map(str::to_owned);
-            }
+            e.aliases.extend(strs("aliases"));
         }
         for g in contrib["grammars"].as_array().into_iter().flatten() {
             // Injection grammars (no language of their own) aren't supported.
@@ -320,10 +331,19 @@ fn discover(dir: &Path, warnings: &mut Vec<String>) -> (Vec<Source>, Vec<ThemeSo
                 continue;
             };
             let info = langs.get(lang).cloned().unwrap_or_default();
+            let name = info
+                .aliases
+                .first()
+                .cloned()
+                .unwrap_or_else(|| lang.to_owned());
+            let mut aliases = Vec::with_capacity(info.aliases.len() + 1);
+            aliases.push(lang.to_owned());
+            aliases.extend(info.aliases);
             let p = base.join(path);
             sources.push(Source {
                 path: p,
-                name: Some(info.alias.unwrap_or_else(|| lang.to_owned())),
+                name: Some(name),
+                aliases,
                 extensions: info.extensions,
                 filenames: info.filenames,
                 first_line: info.first_line,
@@ -350,7 +370,7 @@ struct ExtLanguage {
     extensions: Vec<String>,
     filenames: Vec<String>,
     first_line: Option<String>,
-    alias: Option<String>,
+    aliases: Vec<String>,
 }
 
 /// The languages and themes verdict knows: giallo's built-in ones and the user's.
@@ -361,6 +381,8 @@ pub struct Registry {
     pub themes: Vec<(String, bool)>,
     /// Languages that come from the user's config dir.
     pub user_names: Vec<String>,
+    /// Built-in grammar names shadowed by a user grammar with the same name/alias.
+    shadowed_builtins: HashSet<String>,
     /// Name or alias (lowercase) -> the grammar's display name, so "rs" shows as "rust".
     canonical: HashMap<String, String>,
     /// From user grammars and extensions: extension / file name / scope -> grammar.
@@ -400,6 +422,7 @@ impl Registry {
             theme_name: String::new(),
             themes: Vec::new(),
             user_names: Vec::new(),
+            shadowed_builtins: HashSet::new(),
             canonical: HashMap::new(),
             user_exts: HashMap::new(),
             user_filenames: HashMap::new(),
@@ -410,6 +433,36 @@ impl Registry {
         };
         for src in sources {
             r.add_grammar(src, &mut warnings);
+        }
+
+        // Collect built-in names/aliases before linking so any built-in shadowed
+        // by a user grammar transfers its aliases to the overriding user grammar.
+        let builtins: Vec<(String, Vec<String>)> = r
+            .hl
+            .get_grammar_names()
+            .into_iter()
+            .filter(|n| !n.name.starts_with(USER_PREFIX) && n.name != giallo::PLAIN_GRAMMAR_NAME)
+            .map(|n| (n.name.to_owned(), n.aliases.to_vec()))
+            .collect();
+        for (name, aliases) in builtins {
+            if let Some(override_label) = r.canonical.get(&name.to_lowercase()).cloned() {
+                r.shadowed_builtins.insert(name);
+                let user_id = format!("{USER_PREFIX}{}", override_label.to_lowercase());
+                for alias in aliases {
+                    let akey = alias.to_lowercase();
+                    if let std::collections::hash_map::Entry::Vacant(e) = r.canonical.entry(akey) {
+                        e.insert(override_label.clone());
+                        r.hl.add_alias(&user_id, &alias);
+                    }
+                }
+            } else {
+                for key in std::iter::once(name.as_str()).chain(aliases.iter().map(String::as_str))
+                {
+                    r.canonical
+                        .entry(key.to_lowercase())
+                        .or_insert_with(|| name.clone());
+                }
+            }
         }
         r.hl.link_grammars();
 
@@ -429,17 +482,6 @@ impl Registry {
             warnings.push(format!("internal probe theme: {e}"));
         }
 
-        for n in r.hl.get_grammar_names() {
-            if n.name.starts_with(USER_PREFIX) {
-                continue;
-            }
-            for key in std::iter::once(n.name).chain(n.aliases.iter().map(String::as_str)) {
-                r.canonical
-                    .entry(key.to_lowercase())
-                    .or_insert_with(|| n.name.to_owned());
-            }
-        }
-
         r.theme_name = match cfg.highlight.theme {
             Some(t) if r.hl.contains_theme(&t) => t,
             Some(t) => {
@@ -448,11 +490,14 @@ impl Registry {
             }
             None => DEFAULT_THEME.to_owned(),
         };
-        r.themes = langs::BUILTIN_THEMES
-            .iter()
-            .map(|t| (t.to_string(), false))
-            .chain(user_themes.into_iter().map(|t| (t, true)))
-            .collect();
+        let mut theme_map: HashMap<String, (String, bool)> = HashMap::new();
+        for t in langs::BUILTIN_THEMES {
+            theme_map.insert(t.to_lowercase(), ((*t).to_owned(), false));
+        }
+        for t in user_themes {
+            theme_map.insert(t.to_lowercase(), (t, true));
+        }
+        r.themes = theme_map.into_values().collect();
         r.themes.sort_by_key(|t| t.0.to_lowercase());
 
         for (glob, target) in by_precedence(cfg.languages) {
@@ -480,15 +525,22 @@ impl Registry {
             Ok(d) => d,
             Err(e) => return warnings.push(format!("{path}: {e}")),
         };
+        let Some(obj) = doc.as_object_mut() else {
+            return warnings.push(format!("{path}: grammar must be a JSON object"));
+        };
         let Some(label) = src
             .name
-            .or_else(|| doc["name"].as_str().map(str::to_owned))
-            .or_else(|| doc["scopeName"].as_str().map(str::to_owned))
+            .or_else(|| obj.get("name").and_then(Value::as_str).map(str::to_owned))
+            .or_else(|| {
+                obj.get("scopeName")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+            })
         else {
             return warnings.push(format!("{path}: grammar has no name"));
         };
         let id = format!("{USER_PREFIX}{}", label.to_lowercase());
-        doc["name"] = Value::String(id.clone());
+        obj.insert("name".into(), Value::String(id.clone()));
         let bytes = serde_json::to_vec(&doc).unwrap_or_default();
         if let Err(e) = self.hl.add_grammar_from_bytes(&bytes) {
             return warnings.push(format!("{path}: {e}"));
@@ -520,8 +572,21 @@ impl Registry {
                 Err(e) => warnings.push(format!("{path}: first line pattern: {e}")),
             }
         }
-        self.canonical.insert(key, label.clone());
-        self.user_names.push(label);
+        self.canonical.insert(key.clone(), label.clone());
+        for alias in src.aliases {
+            let akey = alias.to_lowercase();
+            if akey != key {
+                self.hl.add_alias(&id, &alias);
+                self.canonical.entry(akey).or_insert_with(|| label.clone());
+            }
+        }
+        if !self
+            .user_names
+            .iter()
+            .any(|existing| existing.eq_ignore_ascii_case(&label))
+        {
+            self.user_names.push(label);
+        }
     }
 
     /// Every language, with its aliases.
@@ -530,12 +595,24 @@ impl Registry {
             .hl
             .get_grammar_names()
             .into_iter()
-            .filter(|n| n.name != giallo::PLAIN_GRAMMAR_NAME)
+            .filter(|n| {
+                n.name != giallo::PLAIN_GRAMMAR_NAME && !self.shadowed_builtins.contains(n.name)
+            })
             .map(|n| match n.name.strip_prefix(USER_PREFIX) {
                 // Its first alias is the label, lowercased by giallo.
                 Some(_) => {
                     let a = n.aliases.first().cloned().unwrap_or_default();
-                    (self.canonical.get(&a).cloned().unwrap_or(a), vec![])
+                    let display = self.canonical.get(&a).cloned().unwrap_or(a);
+                    let display_lower = display.to_lowercase();
+                    let mut aliases: Vec<String> = n
+                        .aliases
+                        .iter()
+                        .filter(|al| al.to_lowercase() != display_lower)
+                        .cloned()
+                        .collect();
+                    aliases.sort();
+                    aliases.dedup();
+                    (display, aliases)
                 }
                 None => (n.name.to_owned(), n.aliases.to_vec()),
             })
@@ -568,6 +645,12 @@ impl Registry {
     /// Pick the language for a repo-relative path, VS Code style:
     /// user associations > exact file names > extension > first line.
     pub fn lang_for(&self, path: &str, first_line: Option<&str>) -> Option<String> {
+        let normalized = if path.contains('\\') {
+            std::borrow::Cow::Owned(path.replace('\\', "/"))
+        } else {
+            std::borrow::Cow::Borrowed(path)
+        };
+        let path = normalized.as_ref();
         let fname = path.rsplit('/').next().unwrap_or(path);
         for (matcher, has_slash, target) in &self.assoc {
             let subject = if *has_slash { path } else { fname };
@@ -782,6 +865,7 @@ mod tests {
             theme_name: DEFAULT_THEME.to_owned(),
             themes: Vec::new(),
             user_names: Vec::new(),
+            shadowed_builtins: HashSet::new(),
             canonical: HashMap::new(),
             user_exts: HashMap::new(),
             user_filenames: HashMap::new(),
@@ -1022,6 +1106,179 @@ mod tests {
         assert!(
             py[0].1.contains("noqa") && py[0].2.contains("pass"),
             "{py:?}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn walk_breaks_symlink_cycles() {
+        let dir = crate::testutil::temp_dir("hl-symlink-cycle");
+        let sub = dir.join("grammars/sub");
+        std::fs::create_dir_all(&sub).unwrap();
+        std::fs::write(
+            sub.join("verd.tmLanguage.json"),
+            r#"{ "name": "Verd", "scopeName": "source.verd", "patterns": [] }"#,
+        )
+        .unwrap();
+        std::os::unix::fs::symlink(dir.join("grammars"), sub.join("loop")).unwrap();
+
+        let r = Registry::load_from(&dir);
+        assert!(r.user_names.contains(&"Verd".to_owned()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn extension_registers_language_id_and_all_aliases() {
+        let dir = crate::testutil::temp_dir("hl-ext-aliases");
+        let ext = dir.join("extensions/myext");
+        std::fs::create_dir_all(&ext).unwrap();
+        std::fs::write(
+            ext.join("package.json"),
+            r#"{
+                "contributes": {
+                    "languages": [{
+                        "id": "mytsx",
+                        "aliases": ["My TSX", "mtsx", "my-tsx"],
+                        "extensions": [".mtsx"]
+                    }],
+                    "grammars": [{
+                        "language": "mytsx",
+                        "scopeName": "source.mytsx",
+                        "path": "./mytsx.tmLanguage.json"
+                    }]
+                }
+            }"#,
+        )
+        .unwrap();
+        std::fs::write(
+            ext.join("mytsx.tmLanguage.json"),
+            r#"{ "scopeName": "source.mytsx", "patterns": [{"match": "\\bfn\\b", "name": "keyword.mytsx"}] }"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("config.toml"),
+            "[languages]\n\"*.foo\" = \"mytsx\"\n\"*.bar\" = \"mtsx\"\n",
+        )
+        .unwrap();
+
+        let r = Registry::load_from(&dir);
+        assert!(r.warnings.is_empty(), "{:?}", r.warnings);
+        for alias in ["My TSX", "mytsx", "mtsx", "my-tsx"] {
+            assert_eq!(r.resolve(alias).as_deref(), Some("My TSX"), "{alias}");
+        }
+        assert_eq!(r.lang_for("a.foo", None).as_deref(), Some("My TSX"));
+        assert_eq!(r.lang_for("a.bar", None).as_deref(), Some("My TSX"));
+        assert!(r.highlight_snippet("mytsx", "fn x", None).is_some());
+        assert!(r.highlight_snippet("mtsx", "fn x", None).is_some());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn non_object_extension_grammar_warns_instead_of_panicking() {
+        let dir = crate::testutil::temp_dir("hl-non-obj-grammar");
+        let ext = dir.join("extensions/bad");
+        std::fs::create_dir_all(&ext).unwrap();
+        std::fs::write(
+            ext.join("package.json"),
+            r#"{
+                "contributes": {
+                    "languages": [{"id": "badjson"}, {"id": "badplist"}],
+                    "grammars": [
+                        {"language": "badjson", "path": "./arr.json"},
+                        {"language": "badplist", "path": "./arr.tmLanguage"}
+                    ]
+                }
+            }"#,
+        )
+        .unwrap();
+        std::fs::write(ext.join("arr.json"), "[1, 2, 3]").unwrap();
+        std::fs::write(
+            ext.join("arr.tmLanguage"),
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><array><string>nope</string></array></plist>"#,
+        )
+        .unwrap();
+
+        let r = Registry::load_from(&dir);
+        let joined = r.warnings.join("\n");
+        assert!(joined.contains("arr.json") && joined.contains("JSON object"), "{joined}");
+        assert!(
+            joined.contains("arr.tmLanguage") && joined.contains("JSON object"),
+            "{joined}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn user_grammar_and_theme_overrides_deduplicate_and_keep_builtin_aliases() {
+        let dir = crate::testutil::temp_dir("hl-overrides");
+        std::fs::create_dir_all(dir.join("grammars")).unwrap();
+        std::fs::create_dir_all(dir.join("themes/sub")).unwrap();
+        std::fs::write(
+            dir.join("grammars/rust.tmLanguage.json"),
+            r#"{ "name": "Rust", "scopeName": "source.rust.custom", "patterns": [] }"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("themes/dark-plus.json"),
+            r##"{ "colors": {"editor.foreground": "#111111"}, "tokenColors": [] }"##,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("themes/dup.json"),
+            r##"{ "colors": {"editor.foreground": "#222222"}, "tokenColors": [] }"##,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("themes/sub/dup.json"),
+            r##"{ "colors": {"editor.foreground": "#333333"}, "tokenColors": [] }"##,
+        )
+        .unwrap();
+
+        let r = Registry::load_from(&dir);
+        assert_eq!(r.resolve("rs").as_deref(), Some("Rust"));
+        assert_eq!(r.lang_for("foo.rs", None).as_deref(), Some("Rust"));
+        let rust_entries: Vec<_> = r
+            .grammars()
+            .into_iter()
+            .filter(|(name, _)| name.eq_ignore_ascii_case("rust"))
+            .collect();
+        assert_eq!(rust_entries.len(), 1, "{rust_entries:?}");
+        assert_eq!(rust_entries[0].0, "Rust");
+        assert!(rust_entries[0].1.iter().any(|a| a == "rs"), "{rust_entries:?}");
+
+        let dark_plus: Vec<_> = r
+            .themes
+            .iter()
+            .filter(|(n, _)| n.eq_ignore_ascii_case("dark-plus"))
+            .collect();
+        assert_eq!(dark_plus, vec![&("dark-plus".to_owned(), true)]);
+        let dups: Vec<_> = r
+            .themes
+            .iter()
+            .filter(|(n, _)| n.eq_ignore_ascii_case("dup"))
+            .collect();
+        assert_eq!(dups.len(), 1, "{dups:?}");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn lang_for_handles_windows_backslash_paths() {
+        let dir = crate::testutil::temp_dir("hl-win-paths");
+        std::fs::write(
+            dir.join("config.toml"),
+            "[languages]\n\"docker/**/*.env\" = \"shellscript\"\n",
+        )
+        .unwrap();
+        let r = Registry::load_from(&dir);
+        assert_eq!(r.lang_for(r"dir\Dockerfile", None).as_deref(), Some("docker"));
+        assert_eq!(r.lang_for(r"dir.py\Makefile", None).as_deref(), Some("make"));
+        assert_eq!(r.lang_for(r"src\main.rs", None).as_deref(), Some("rust"));
+        assert_eq!(
+            r.lang_for(r"docker\a\x.env", None).as_deref(),
+            Some("shellscript")
         );
         let _ = std::fs::remove_dir_all(&dir);
     }

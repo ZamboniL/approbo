@@ -769,6 +769,30 @@ fn json_key_before_colon(prefix: &str) -> Option<&str> {
     (!key.is_empty()).then_some(key)
 }
 
+/// Split a JSON line at its first unquoted `:`, returning `(key, rhs)`.
+fn json_first_key_value(line: &str) -> Option<(&str, &str)> {
+    let mut in_str = false;
+    let mut escaped = false;
+    for (idx, c) in line.char_indices() {
+        if in_str {
+            if escaped {
+                escaped = false;
+            } else if c == '\\' {
+                escaped = true;
+            } else if c == '"' {
+                in_str = false;
+            }
+        } else if c == '"' {
+            in_str = true;
+        } else if c == ':' {
+            let key = line[..idx].trim();
+            let rhs = line[idx + 1..].trim();
+            return (!key.is_empty()).then_some((key, rhs));
+        }
+    }
+    None
+}
+
 /// Whether line `i` (0-based) of a manifest is about dependencies, not the
 /// package's own version, name or settings, read the way its format says.
 fn declares_dependency(m: &Manifest, lines: &[String], i: usize) -> bool {
@@ -826,11 +850,10 @@ fn declares_dependency(m: &Manifest, lines: &[String], i: usize) -> bool {
         ManifestFormat::Json => {
             // Single-line dependency object/array on line `i` itself, e.g.
             // `"dependencies": { "pkg": "^1.0" }`.
-            if let Some(key) = json_key_before_colon(t)
+            if let Some((key, rhs)) = json_first_key_value(t)
                 && is_dep(key)
-                && let Some((_, rhs)) = t.split_once(':')
             {
-                let val = rhs.trim().trim_end_matches(',').trim();
+                let val = rhs.trim_end_matches(',').trim();
                 if !val.is_empty() && !matches!(val, "{" | "{}" | "[" | "[]") {
                     return true;
                 }
@@ -1291,7 +1314,7 @@ pub fn analyze(repo: Option<&Path>, files: &[FileDiff], cfg: &ReviewConfig) -> V
         if noise[fi] {
             continue;
         }
-        file_flags(f, || None, &mut flags[fi]);
+        file_flags(f, || grammar_of(f), &mut flags[fi]);
         if !f.binary && f.status != Status::Deleted {
             let (lang, pack) = &langs[fi];
             let tests = TestRegion::of(f, *pack);
@@ -2122,5 +2145,157 @@ mod tests {
             ),
             Vec::<FlagKind>::new()
         );
+    }
+
+    #[test]
+    fn assert_weakened_counts_removed_independently_and_keeps_rule_label() {
+        // 3 assertions removed, 2 weak `assert!(true)` added: net removed is 1 (not max(2, 1) = 2).
+        let old = "#[test]\nfn t() {\n    assert_eq!(a, 1);\n    assert_eq!(b, 2);\n    assert_eq!(c, 3);\n}\n";
+        let new = "#[test]\nfn t() {\n    assert!(true);\n    assert!(true);\n}\n";
+        let ins = analyze_fast(&[file("src/lib.rs", old, new)], &ReviewConfig::default());
+        let flag = ins[0]
+            .flags
+            .iter()
+            .find(|f| f.kind == FlagKind::AssertWeakened)
+            .expect("AssertWeakened flag");
+        assert!(
+            flag.detail.starts_with("1 assertion removed; "),
+            "unexpected detail: {}",
+            flag.detail
+        );
+        assert!(flag.detail.contains("assert!(true)"));
+        assert!(flag.detail.contains("(+1 more)"));
+        assert_eq!(flag.head(), flag.detail);
+
+        // Rule-only AssertWeakened (no net assertion deletions) keeps its label in head().
+        let old2 = "#[test]\nfn t() {\n    let x = 1;\n}\n";
+        let new2 = "#[test]\nfn t() {\n    let x = 1;\n    assert!(true);\n    assert!(true);\n}\n";
+        let ins2 = analyze_fast(&[file("src/lib.rs", old2, new2)], &ReviewConfig::default());
+        let flag2 = ins2[0]
+            .flags
+            .iter()
+            .find(|f| f.kind == FlagKind::AssertWeakened)
+            .expect("rule-sourced AssertWeakened flag");
+        assert!(
+            flag2.detail.contains("assert!(true)") && flag2.detail.contains("(+1 more)"),
+            "unexpected detail: {}",
+            flag2.detail
+        );
+        assert!(
+            flag2.head().starts_with("assertions removed: "),
+            "rule-sourced AssertWeakened must keep its label in head(): {}",
+            flag2.head()
+        );
+    }
+
+    #[test]
+    fn file_flags_avoids_grammar_lookup_when_unneeded_and_in_analyze_fast() {
+        let mut del_src = file("src/lib.rs", "fn a() {}\n", "");
+        del_src.status = Status::Deleted;
+        let mut called = false;
+        let mut out = Vec::new();
+        file_flags(
+            &del_src,
+            || {
+                called = true;
+                Some("rust".into())
+            },
+            &mut out,
+        );
+        assert!(!called, "non-test deleted file must not query grammar");
+        assert!(out.is_empty());
+
+        let mut del_test = file("tests/unit_test.rs", "#[test]\nfn a() {}\n", "");
+        del_test.status = Status::Deleted;
+        let mut called_test = false;
+        let mut out_test = Vec::new();
+        file_flags(
+            &del_test,
+            || {
+                called_test = true;
+                Some("rust".into())
+            },
+            &mut out_test,
+        );
+        assert!(
+            !called_test,
+            "known-extension deleted test file must not query grammar"
+        );
+        assert!(out_test.iter().any(|f| f.kind == FlagKind::TestRemoved));
+
+        // Unknown extension in a test directory only queries grammar when given one.
+        let mut del_unknown = file("tests/run_suite", "#!/usr/bin/env python3\n", "");
+        del_unknown.status = Status::Deleted;
+        let mut called_unknown = false;
+        let mut out_unknown = Vec::new();
+        file_flags(
+            &del_unknown,
+            || {
+                called_unknown = true;
+                Some("python".into())
+            },
+            &mut out_unknown,
+        );
+        assert!(called_unknown);
+        assert!(out_unknown.iter().any(|f| f.kind == FlagKind::TestRemoved));
+
+        // analyze_fast passes None and still flags known deleted test files.
+        let fast = analyze_fast(&[del_test], &ReviewConfig::default());
+        assert!(fast[0].flags.iter().any(|f| f.kind == FlagKind::TestRemoved));
+    }
+
+    #[test]
+    fn declares_dependency_handles_single_line_toml_json_and_yaml_same_indent() {
+        let has_dep = |path: &str, old: &str, new: &str| {
+            analyze_fast(&[file(path, old, new)], &ReviewConfig::default())[0]
+                .flags
+                .iter()
+                .any(|f| f.kind == FlagKind::Dependency)
+        };
+
+        // Single-line PEP 621 / PEP 517 TOML dependency arrays.
+        assert!(has_dep(
+            "pyproject.toml",
+            "[project]\nname = \"app\"\n",
+            "[project]\nname = \"app\"\ndependencies = [\"requests>=2.0\"]\n",
+        ));
+        assert!(has_dep(
+            "pyproject.toml",
+            "[build-system]\nbuild-backend = \"hatchling.build\"\n",
+            "[build-system]\nrequires = [\"hatchling\"]\nbuild-backend = \"hatchling.build\"\n",
+        ));
+        assert!(!has_dep(
+            "pyproject.toml",
+            "[project]\nname = \"app\"\n",
+            "[project]\nname = \"app\"\ndependencies = []\n",
+        ));
+
+        // Single-line JSON dependency object.
+        assert!(has_dep(
+            "package.json",
+            "{\n  \"name\": \"app\"\n}\n",
+            "{\n  \"name\": \"app\",\n  \"dependencies\": { \"lodash\": \"^4.0.0\" }\n}\n",
+        ));
+        assert!(!has_dep(
+            "package.json",
+            "{\n  \"name\": \"app\"\n}\n",
+            "{\n  \"name\": \"app\",\n  \"dependencies\": {}\n}\n",
+        ));
+        // JSON brace on the line following `"dependencies":` plus braces inside strings.
+        assert!(has_dep(
+            "package.json",
+            "{\n  \"description\": \"uses { brace } and { unclosed\",\n  \"dependencies\":\n  {\n  }\n}\n",
+            "{\n  \"description\": \"uses { brace } and { unclosed\",\n  \"dependencies\":\n  {\n    \"pkg\": \"^1.0\"\n  }\n}\n",
+        ));
+
+        // YAML sequence items at the same indentation column as their parent key.
+        let yaml_manifest = crate::packs::manifest_for("pubspec.yaml").expect("yaml manifest");
+        let y_lines: Vec<String> = "dependencies:\n- requests\n- numpy\nother:\n- ignored\n"
+            .lines()
+            .map(str::to_owned)
+            .collect();
+        assert!(declares_dependency(yaml_manifest, &y_lines, 1));
+        assert!(declares_dependency(yaml_manifest, &y_lines, 2));
+        assert!(!declares_dependency(yaml_manifest, &y_lines, 4));
     }
 }

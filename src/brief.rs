@@ -7,6 +7,7 @@
 use crate::checks::State;
 use crate::review::Review;
 use crate::turn::{CmdKind, TurnInfo, Verify};
+use std::collections::{HashMap, HashSet};
 
 /// How a line should look.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -287,7 +288,21 @@ fn guided_tour(r: &Review) -> Option<Section> {
 }
 
 fn agent_notes(r: &Review) -> Option<Section> {
-    let total = r.notes.total();
+    if r.notes.summary.trim().is_empty() && r.notes.total() == 0 {
+        return None;
+    }
+    let mut items: Vec<(usize, Option<usize>, &str)> = Vec::new();
+    for fi in 0..r.files.len() {
+        if let Some(summary) = r.notes.summary_of(fi) {
+            items.push((fi, None, summary));
+        }
+        if let Some(notes) = r.notes.by_file.get(fi) {
+            for (h, n) in notes {
+                items.push((fi, *h, n.summary.as_str()));
+            }
+        }
+    }
+    let total = items.len();
     if r.notes.summary.trim().is_empty() && total == 0 {
         return None;
     }
@@ -295,19 +310,13 @@ fn agent_notes(r: &Review) -> Option<Section> {
     if !r.notes.summary.trim().is_empty() {
         s.text = Some(r.notes.summary.clone());
     }
-    let placed = r
-        .notes
-        .by_file
-        .iter()
-        .enumerate()
-        .flat_map(|(fi, v)| v.iter().map(move |(h, n)| (fi, *h, n)));
-    for (fi, h, n) in placed.take(NOTES_LISTED) {
+    for &(fi, h, summary) in items.iter().take(NOTES_LISTED) {
         let target = match h {
             Some(h) => Target::Hunk(fi, h),
             None => Target::File(fi),
         };
         s.lines.push(
-            Line::new(Tone::Text, n.summary.clone())
+            Line::new(Tone::Text, summary.to_owned())
                 .meta(r.files[fi].path.clone())
                 .to(Some(target)),
         );
@@ -410,18 +419,19 @@ fn prior_target(r: &Review, i: usize) -> Option<Target> {
 
 /// The files of the review that the agent edited after its last passing check.
 fn unchecked_in_review<'a>(r: &Review, t: &'a TurnInfo) -> Vec<&'a str> {
+    let in_review: HashSet<&str> = r.files.iter().map(|f| f.path.as_str()).collect();
     t.unchecked()
         .into_iter()
-        .filter(|p| r.files.iter().any(|f| f.path == *p))
+        .filter(|p| in_review.contains(p))
         .collect()
 }
 
 fn files(r: &Review) -> Section {
-    let unchecked = r
+    let unchecked: HashSet<&str> = r
         .turn
         .as_ref()
         .filter(|t| !t.edits.is_empty())
-        .map(|t| t.unchecked())
+        .map(|t| t.unchecked().into_iter().collect())
         .unwrap_or_default();
     let mut s = Section::new("Files");
     s.aside = true;
@@ -436,7 +446,7 @@ fn files(r: &Review) -> Section {
         if let Some(by) = r.turn.as_ref().and_then(|t| t.subagent_authors(&f.path)) {
             meta.push(format!("by {by}"));
         }
-        let late = unchecked.contains(&f.path.as_str());
+        let late = unchecked.contains(f.path.as_str());
         if late {
             meta.push("edited after the last check".into());
         }
@@ -497,6 +507,12 @@ fn timeline(r: &Review, t: &TurnInfo) -> Section {
         .chain(t.commands.iter().map(|c| (c.seq, Step::Cmd(c))))
         .collect();
     steps.sort_by_key(|(seq, _)| *seq);
+    let file_idx: HashMap<&str, usize> = r
+        .files
+        .iter()
+        .enumerate()
+        .map(|(fi, f)| (f.path.as_str(), fi))
+        .collect();
     let by = |b: Option<&str>| b.map(|b| format!("by {b}")).unwrap_or_default();
     let mut i = 0;
     while i < steps.len() {
@@ -526,7 +542,7 @@ fn timeline(r: &Review, t: &TurnInfo) -> Section {
                 let target = e
                     .path
                     .as_deref()
-                    .and_then(|p| r.files.iter().position(|f| f.path == p))
+                    .and_then(|p| file_idx.get(p).copied())
                     .map(Target::File);
                 s.lines.push(
                     Line::new(
@@ -782,6 +798,98 @@ mod tests {
         assert_eq!(
             failed.detail.as_deref(),
             Some("$ cargo test\noutput of cargo test")
+        );
+    }
+
+    #[test]
+    fn agent_notes_renders_file_summaries_and_counts_accurately() {
+        let patch = "diff --git a/a.rs b/a.rs\n--- a/a.rs\n+++ a/a.rs\n@@ -1 +1 @@\n-x\n+y\n\
+                     diff --git a/b.rs b/b.rs\n--- a/b.rs\n+++ a/b.rs\n@@ -1 +1 @@\n-x\n+y\n";
+        let files = crate::diff::files_from_patch(patch, None).unwrap();
+        let mut r = Review::new(files, false, Source::Worktree);
+
+        // Whitespace-only file summary produces no section.
+        r.notes = crate::notes::Placed {
+            file_summary: vec!["   ".into(), String::new()],
+            by_file: vec![Vec::new(), Vec::new()],
+            ..Default::default()
+        };
+        assert!(agent_notes(&r).is_none());
+
+        // File summaries alone are rendered as file-targeted lines (never an empty section).
+        r.notes.file_summary[0] = "Refactored parser".into();
+        let sec = agent_notes(&r).expect("section with file summary");
+        assert_eq!(sec.lines.len(), 1);
+        assert_eq!(sec.lines[0].text, "Refactored parser");
+        assert_eq!(sec.lines[0].target, Some(Target::File(0)));
+
+        // 29 by_file notes + 1 file_summary = 30 total: no overflow footer.
+        for i in 0..29 {
+            r.notes.by_file[0].push((
+                Some(0),
+                crate::notes::Note {
+                    summary: format!("note {i}"),
+                    ..Default::default()
+                },
+            ));
+        }
+        let sec = agent_notes(&r).unwrap();
+        assert_eq!(sec.lines.len(), NOTES_LISTED);
+        assert!(!sec.lines.last().unwrap().text.contains("more"));
+
+        // Adding 2 more items (1 file_summary on b.rs + 1 annotation) -> "…and 2 more".
+        r.notes.file_summary[1] = "Updated helper".into();
+        r.notes.by_file[1].push((
+            Some(0),
+            crate::notes::Note {
+                summary: "extra note".into(),
+                ..Default::default()
+            },
+        ));
+        let sec = agent_notes(&r).unwrap();
+        assert_eq!(sec.lines.len(), NOTES_LISTED + 1);
+        assert!(sec.lines.last().unwrap().text.contains("…and 2 more"));
+    }
+
+    #[test]
+    fn brief_indexes_files_and_unchecked_edits_accurately() {
+        let mut patch = String::new();
+        for i in 0..40 {
+            patch.push_str(&format!(
+                "diff --git a/f{i:02}.rs b/f{i:02}.rs\n--- a/f{i:02}.rs\n+++ b/f{i:02}.rs\n@@ -1 +1 @@\n-x\n+y\n"
+            ));
+        }
+        let files = crate::diff::files_from_patch(&patch, None).unwrap();
+        let mut r = Review::new(files, false, Source::Worktree);
+        r.turn = Some(TurnInfo {
+            commands: vec![cmd("cargo test", CmdKind::Test, true, 5)],
+            edits: vec![
+                edit("f00.rs", 1),
+                edit("f39.rs", 10),
+                edit("outside.rs", 11),
+            ],
+            ..TurnInfo::default()
+        });
+        let secs = sections(&r);
+        let files_sec = secs.iter().find(|s| s.title == "Files").unwrap();
+        assert_eq!(files_sec.lines[0].tone, Tone::Text);
+        assert_eq!(files_sec.lines[39].tone, Tone::Warn);
+        let tl = secs
+            .iter()
+            .find(|s| s.title == "Did the agent check its work?")
+            .unwrap();
+        assert!(tl
+            .lines
+            .iter()
+            .any(|l| l.text == "edited f39.rs" && l.target == Some(Target::File(39))));
+        assert!(tl
+            .lines
+            .iter()
+            .any(|l| l.text == "edited outside.rs" && l.target.is_none()));
+        let g = glance(&r);
+        assert_eq!(
+            g[0],
+            (Tone::Warn, "1 file(s) edited after the last test".into())
         );
     }
 }

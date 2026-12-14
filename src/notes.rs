@@ -596,7 +596,11 @@ impl Placed {
     /// Notes placed in the review, file summaries included.
     pub fn total(&self) -> usize {
         self.by_file.iter().map(Vec::len).sum::<usize>()
-            + self.file_summary.iter().filter(|s| !s.is_empty()).count()
+            + self
+                .file_summary
+                .iter()
+                .filter(|s| !s.trim().is_empty())
+                .count()
     }
 
     /// Hunks with a note, in review order, for jumping between them.

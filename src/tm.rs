@@ -99,48 +99,62 @@ pub fn read_doc(path: &Path) -> Result<Value, String> {
     }
 }
 
-pub(crate) fn token_colors(
-    path: &Path,
-    depth: usize,
-) -> Result<(Vec<Value>, Map<String, Value>), String> {
+pub(crate) struct ThemeParts {
+    pub(crate) tokens: Vec<Value>,
+    pub(crate) colors: Map<String, Value>,
+    pub(crate) theme_type: Option<String>,
+}
+
+pub(crate) fn token_colors(path: &Path, depth: usize) -> Result<ThemeParts, String> {
     if depth > 4 {
         return Err("theme include chain too deep".into());
     }
     let v = read_doc(path)?;
     let dir = path.parent().unwrap_or(Path::new("."));
-    let (mut tokens, mut colors) = match v["include"].as_str() {
+    let mut parts = match v["include"].as_str() {
         Some(base) => {
             let base = dir.join(base);
             token_colors(&base, depth + 1).map_err(|e| format!("{}: {e}", base.display()))?
         }
-        None => (Vec::new(), Map::new()),
+        None => ThemeParts {
+            tokens: Vec::new(),
+            colors: Map::new(),
+            theme_type: None,
+        },
     };
+    if let Some(t) = v["type"].as_str() {
+        parts.theme_type = Some(t.to_owned());
+    }
     if let Some(c) = v["colors"].as_object() {
-        colors.extend(c.clone());
+        parts.colors.extend(c.clone());
     }
     match &v["tokenColors"] {
-        Value::Array(a) => tokens.extend(a.iter().cloned()),
+        Value::Array(a) => parts.tokens.extend(a.iter().cloned()),
         Value::String(p) => {
             let p = dir.join(p);
             let sub = read_doc(&p).map_err(|e| format!("{}: {e}", p.display()))?;
             // a referenced .tmTheme keeps its rules under "settings"
             let arr = sub["settings"].as_array().or(sub["tokenColors"].as_array());
-            tokens.extend(arr.into_iter().flatten().cloned());
+            parts.tokens.extend(arr.into_iter().flatten().cloned());
         }
         _ => {}
     }
     // plain .tmTheme converted from plist
     if let Some(a) = v["settings"].as_array() {
-        tokens.extend(a.iter().cloned());
+        parts.tokens.extend(a.iter().cloned());
     }
-    Ok((tokens, colors))
+    Ok(parts)
 }
 
 /// A color theme (VS Code JSON, with `include`s, or a plist .tmTheme) as the JSON
 /// giallo reads, named `name`.
 pub fn theme_json(path: &Path, name: &str) -> Result<Value, String> {
-    let (mut tokens, mut colors) = token_colors(path, 0)?;
-    let light = read_doc(path)?["type"].as_str() == Some("light");
+    let ThemeParts {
+        mut tokens,
+        mut colors,
+        theme_type,
+    } = token_colors(path, 0)?;
+    let light = theme_type.as_deref() == Some("light");
     // .tmTheme: the scope-less entry holds the editor colors.
     if let Some(i) = tokens.iter().position(|v| v.get("scope").is_none()) {
         let global = tokens.remove(i);
@@ -202,5 +216,33 @@ mod tests {
         assert_eq!(t["colors"]["editor.foreground"], "#112233");
         assert_eq!(t["colors"]["editor.background"], "#1e1e1e");
         assert_eq!(t["tokenColors"].as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn theme_json_inherits_type_from_included_base_and_allows_child_override() {
+        let dir = crate::testutil::temp_dir("tm-inherit-type");
+        let base = dir.join("base.json");
+        let child = dir.join("child.json");
+        let dark_child = dir.join("dark-child.json");
+
+        std::fs::write(&base, r#"{ "type": "light", "tokenColors": [] }"#).unwrap();
+        std::fs::write(&child, r#"{ "include": "./base.json", "tokenColors": [] }"#).unwrap();
+        std::fs::write(
+            &dark_child,
+            r#"{ "include": "./base.json", "type": "dark", "tokenColors": [] }"#,
+        )
+        .unwrap();
+
+        let inherited = theme_json(&child, "Child").unwrap();
+        assert_eq!(inherited["type"], "light");
+        assert_eq!(inherited["colors"]["editor.foreground"], "#000000");
+        assert_eq!(inherited["colors"]["editor.background"], "#ffffff");
+
+        let overridden = theme_json(&dark_child, "DarkChild").unwrap();
+        assert_eq!(overridden["type"], "dark");
+        assert_eq!(overridden["colors"]["editor.foreground"], "#d4d4d4");
+        assert_eq!(overridden["colors"]["editor.background"], "#1e1e1e");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
