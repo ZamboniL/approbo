@@ -254,7 +254,7 @@ struct App {
     /// File rail organization: tree view, collapsed dirs, quick filters, cached rows.
     rail: crate::rail::Rail,
     /// The file rail's rows as last drawn, for the mouse.
-    rail_rows: Vec<crate::rail::RailRow>,
+    rail_rows: std::sync::Arc<[crate::rail::RailRow]>,
     /// Multi-session inbox controller (`verdict inbox`).
     inbox: Option<crate::inbox::Inbox>,
 }
@@ -314,7 +314,7 @@ fn run_with_inbox(
         line_drag: None,
         search: crate::search::Search::default(),
         rail: crate::rail::Rail::default(),
-        rail_rows: Vec::new(),
+        rail_rows: std::sync::Arc::default(),
         inbox,
     };
     if restored > 0 {

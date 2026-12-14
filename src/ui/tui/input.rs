@@ -991,7 +991,7 @@ pub(super) mod tests {
             line_drag: None,
             search: crate::search::Search::default(),
             rail: crate::rail::Rail::default(),
-            rail_rows: Vec::new(),
+            rail_rows: std::sync::Arc::default(),
             inbox: None,
         }
     }

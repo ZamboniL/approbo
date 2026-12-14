@@ -28,9 +28,8 @@ pub fn is_ident_start(c: char) -> bool {
     c.is_alphabetic() || c == '_'
 }
 
-/// Whether `s` is a single valid identifier (trimmed).
+/// Whether `s` is a single valid identifier.
 pub fn is_ident(s: &str) -> bool {
-    let s = s.trim();
     let mut chars = s.chars();
     let Some(first) = chars.next() else {
         return false;
@@ -251,23 +250,8 @@ pub fn collect_quick_items(files: &[FileDiff]) -> Vec<QuickItem> {
         let pack = packs::for_file(&f.path, None);
         let mut seen_in_file: HashSet<(usize, String)> = HashSet::new();
         for (hi, h) in f.hunks.iter().enumerate() {
-            // 1. Check hunk header context (`@@ -a,b +c,d @@ fn foo(...)`).
-            if let Some(ctx) = hunk_header_context(&h.header)
-                && let Some((name, kind)) = packs::definition_in(pack, ctx)
-                && seen_in_file.insert((hi, name.clone()))
-            {
-                let line_no = h.lines.first().and_then(|l| l.new_no.or(l.old_no));
-                items.push(QuickItem::Symbol {
-                    fi,
-                    hi,
-                    li: (!h.lines.is_empty()).then_some(0),
-                    line_no,
-                    name,
-                    kind,
-                    path: f.path.clone(),
-                });
-            }
-            // 2. Check added/removed/context lines in the hunk for definitions.
+            // 1. Check added/removed/context lines in the hunk first so an explicit
+            // definition inside the hunk records its exact line index and number.
             for (li, l) in h.lines.iter().enumerate() {
                 if let Some((name, kind)) = packs::definition_in(pack, &l.text)
                     && seen_in_file.insert((hi, name.clone()))
@@ -282,6 +266,23 @@ pub fn collect_quick_items(files: &[FileDiff]) -> Vec<QuickItem> {
                         path: f.path.clone(),
                     });
                 }
+            }
+            // 2. Fall back to hunk header context (`@@ -a,b +c,d @@ fn foo(...)`)
+            // when the enclosing definition lies above the hunk.
+            if let Some(ctx) = hunk_header_context(&h.header)
+                && let Some((name, kind)) = packs::definition_in(pack, ctx)
+                && seen_in_file.insert((hi, name.clone()))
+            {
+                let line_no = h.lines.first().and_then(|l| l.new_no.or(l.old_no));
+                items.push(QuickItem::Symbol {
+                    fi,
+                    hi,
+                    li: (!h.lines.is_empty()).then_some(0),
+                    line_no,
+                    name,
+                    kind,
+                    path: f.path.clone(),
+                });
             }
         }
     }
@@ -378,27 +379,80 @@ pub fn fuzzy_score(haystack: &str, needle: &str) -> Option<(i32, Vec<usize>)> {
 }
 
 /// Filter and rank `items` for a Quick-Open query.
-/// A leading `@` switches to symbol-only mode; otherwise files are matched (and symbols if
-/// the query contains `@`, e.g. `file@sym` or `@sym`).
+/// A leading `@` switches to symbol-only mode; `file@sym` (or `file@`) filters symbols
+/// to files matching `file` and symbol names matching `sym`; otherwise files are matched.
 pub fn filter_quick_items<'a>(
     items: &'a [QuickItem],
     raw_query: &str,
 ) -> Vec<(&'a QuickItem, Vec<usize>)> {
+    filter_quick_item_indices(items, raw_query)
+        .into_iter()
+        .map(|(idx, pos)| (&items[idx], pos))
+        .collect()
+}
+
+fn filter_quick_item_indices(items: &[QuickItem], raw_query: &str) -> Vec<(usize, Vec<usize>)> {
     let trimmed = raw_query.trim();
-    let (symbols_only, query) = if let Some(rest) = trimmed.strip_prefix('@') {
-        (true, rest.trim())
-    } else {
-        (false, trimmed)
-    };
+    if let Some((file_part, sym_part)) = trimmed.split_once('@') {
+        let file_q = file_part.trim();
+        let sym_q = sym_part.trim();
+        if file_q.is_empty() {
+            return filter_items_single(items, true, sym_q);
+        }
+        let file_pat = parse_fuzzy_pattern(file_q);
+        let sym_pat = (!sym_q.is_empty()).then(|| parse_fuzzy_pattern(sym_q));
+        let mut candidates: Vec<(i32, usize)> = Vec::new();
+        with_fuzzy(true, |matcher, hay_buf, indices| {
+            for (idx, item) in items.iter().enumerate() {
+                let QuickItem::Symbol { path, .. } = item else {
+                    continue;
+                };
+                if let Some((file_score, _)) =
+                    match_pattern(matcher, hay_buf, indices, path, &file_pat)
+                {
+                    candidates.push((file_score, idx));
+                }
+            }
+        });
+        let mut scored: Vec<(i32, usize, Vec<usize>)> = Vec::new();
+        if let Some(sym_pat) = sym_pat {
+            with_fuzzy(false, |matcher, hay_buf, indices| {
+                for (file_score, idx) in candidates {
+                    if let Some((sym_score, pos)) =
+                        match_pattern(matcher, hay_buf, indices, items[idx].match_text(), &sym_pat)
+                    {
+                        scored.push((file_score.saturating_add(sym_score), idx, pos));
+                    }
+                }
+            });
+        } else {
+            scored.extend(
+                candidates
+                    .into_iter()
+                    .map(|(file_score, idx)| (file_score, idx, Vec::new())),
+            );
+        }
+        scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+        return scored.into_iter().map(|(_, idx, pos)| (idx, pos)).collect();
+    }
+    filter_items_single(items, false, trimmed)
+}
+
+fn filter_items_single(
+    items: &[QuickItem],
+    symbols_only: bool,
+    query: &str,
+) -> Vec<(usize, Vec<usize>)> {
     if query.is_empty() {
         return items
             .iter()
-            .filter(|item| symbols_only == item.is_symbol())
-            .map(|item| (item, Vec::new()))
+            .enumerate()
+            .filter(|(_, item)| symbols_only == item.is_symbol())
+            .map(|(idx, _)| (idx, Vec::new()))
             .collect();
     }
     let pattern = parse_fuzzy_pattern(query);
-    let mut scored: Vec<(i32, usize, &QuickItem, Vec<usize>)> = Vec::new();
+    let mut scored: Vec<(i32, usize, Vec<usize>)> = Vec::new();
     with_fuzzy(!symbols_only, |matcher, hay_buf, indices| {
         for (idx, item) in items.iter().enumerate() {
             if symbols_only != item.is_symbol() {
@@ -407,15 +461,12 @@ pub fn filter_quick_items<'a>(
             if let Some((score, pos)) =
                 match_pattern(matcher, hay_buf, indices, item.match_text(), &pattern)
             {
-                scored.push((score, idx, item, pos));
+                scored.push((score, idx, pos));
             }
         }
     });
     scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
-    scored
-        .into_iter()
-        .map(|(_, _, item, pos)| (item, pos))
-        .collect()
+    scored.into_iter().map(|(_, idx, pos)| (idx, pos)).collect()
 }
 
 // ---------------------------------------------------------------------------
@@ -478,6 +529,7 @@ pub fn locate_in_diff(res: &mut PeekResult, files: &[FileDiff]) {
 /// Uses `rg` if available on PATH, falling back to `git grep`. Hits have no
 /// `diff_loc` until [`locate_in_diff`] fills it in.
 pub fn peek_symbol(repo: &Path, symbol: &str, origin_ext: Option<&str>) -> PeekResult {
+    let symbol = symbol.trim();
     if !is_ident(symbol) {
         return PeekResult {
             symbol: symbol.to_owned(),
@@ -528,6 +580,10 @@ fn classify_hits(
     });
 
     for (path, line_no, content) in raw_hits {
+        if res.defs.len() >= max_defs && res.refs.len() >= max_refs {
+            res.truncated = true;
+            break;
+        }
         let pack = packs::for_file(&path, None);
         let is_def = packs::definition_in(pack, &content).is_some_and(|(n, _)| n == symbol);
         if is_def && res.defs.len() >= max_defs {
@@ -538,11 +594,9 @@ fn classify_hits(
             res.truncated = true;
             continue;
         }
-        let lines = file_lines.entry(path.clone()).or_insert_with(|| {
-            std::fs::read_to_string(repo.join(&path))
-                .map(|s| s.lines().map(String::from).collect())
-                .unwrap_or_default()
-        });
+        let lines = file_lines
+            .entry(path.clone())
+            .or_insert_with(|| read_snippet_lines(&repo.join(&path)));
         let snippet = build_snippet(lines, line_no, &content);
         let hit = PeekHit {
             path,
@@ -627,6 +681,33 @@ fn parse_grep(out: &[u8]) -> Vec<GrepHit> {
         .collect()
 }
 
+/// Maximum file size read into memory to expand a peek snippet (1 MiB, matching
+/// `rg --max-filesize=1M`). Larger files fall back to the matched line alone.
+const MAX_SNIPPET_FILE_BYTES: u64 = 1024 * 1024;
+
+fn read_snippet_lines(path: &Path) -> Vec<String> {
+    use std::io::Read;
+    let Ok(file) = std::fs::File::open(path) else {
+        return Vec::new();
+    };
+    if file
+        .metadata()
+        .is_ok_and(|m| m.len() > MAX_SNIPPET_FILE_BYTES)
+    {
+        return Vec::new();
+    }
+    let mut buf = String::new();
+    if file
+        .take(MAX_SNIPPET_FILE_BYTES + 1)
+        .read_to_string(&mut buf)
+        .is_err()
+        || buf.len() as u64 > MAX_SNIPPET_FILE_BYTES
+    {
+        return Vec::new();
+    }
+    buf.lines().map(String::from).collect()
+}
+
 fn build_snippet(lines: &[String], line_no: usize, fallback: &str) -> Vec<(usize, String)> {
     if lines.is_empty() || line_no == 0 || line_no > lines.len() {
         return vec![(line_no, fallback.to_owned())];
@@ -692,6 +773,15 @@ pub struct QuickOpen {
     /// Index into [`QuickOpen::matches`].
     selected: usize,
     items: Vec<QuickItem>,
+    cache: std::cell::RefCell<QuickOpenCache>,
+}
+
+#[derive(Default)]
+struct QuickOpenCache {
+    query: Option<String>,
+    entries: Vec<(usize, Vec<usize>)>,
+    #[cfg(test)]
+    recomputes: usize,
 }
 
 impl QuickOpen {
@@ -701,12 +791,32 @@ impl QuickOpen {
             query: String::new(),
             selected: 0,
             items: collect_quick_items(files),
+            cache: std::cell::RefCell::new(QuickOpenCache::default()),
+        }
+    }
+
+    fn ensure_cache(&self) {
+        let mut cache = self.cache.borrow_mut();
+        if cache.query.as_deref() == Some(self.query.as_str()) {
+            return;
+        }
+        cache.entries = filter_quick_item_indices(&self.items, &self.query);
+        cache.query = Some(self.query.clone());
+        #[cfg(test)]
+        {
+            cache.recomputes += 1;
         }
     }
 
     /// The items the query matches, best first, with the matched characters.
     pub fn matches(&self) -> Vec<(&QuickItem, Vec<usize>)> {
-        filter_quick_items(&self.items, &self.query)
+        self.ensure_cache();
+        self.cache
+            .borrow()
+            .entries
+            .iter()
+            .map(|(idx, pos)| (&self.items[*idx], pos.clone()))
+            .collect()
     }
 
     pub fn selected(&self) -> usize {
@@ -720,12 +830,15 @@ impl QuickOpen {
     }
 
     pub fn move_by(&mut self, delta: isize) {
-        self.selected = wrap_move(self.selected, delta, self.matches().len());
+        self.ensure_cache();
+        let len = self.cache.borrow().entries.len();
+        self.selected = wrap_move(self.selected, delta, len);
     }
 
     /// Call after changing `query`: the selection goes back to the first match.
     pub fn edited(&mut self) {
         self.selected = 0;
+        self.cache.get_mut().query = None;
     }
 
     /// The Command Palette's query, when the one typed here asks for the palette
@@ -734,19 +847,25 @@ impl QuickOpen {
         self.query.strip_prefix('>')
     }
 
-    /// Whether the query looks for symbols (`@name`) rather than files.
+    /// Whether the query looks for symbols (`@name` or `file@name`) rather than files.
     pub fn symbols(&self) -> bool {
-        self.query.trim_start().starts_with('@')
+        self.query.contains('@')
     }
 
     /// Go to the selected match ([`QuickItem::go`]). False when nothing matches.
     pub fn go(&self, r: &mut crate::review::Review) -> bool {
-        let matches = self.matches();
-        let Some((item, _)) = matches.get(self.selected.min(matches.len().saturating_sub(1)))
-        else {
-            return false;
+        self.ensure_cache();
+        let item_idx = {
+            let cache = self.cache.borrow();
+            let Some(&(idx, _)) = cache
+                .entries
+                .get(self.selected.min(cache.entries.len().saturating_sub(1)))
+            else {
+                return false;
+            };
+            idx
         };
-        item.go(r);
+        self.items[item_idx].go(r);
         true
     }
 }
@@ -1121,7 +1240,7 @@ pub fn build_editor_plan(editor_spec: &str, target: &EditorTarget) -> Option<Edi
         .iter()
         .any(|t| t.contains("{file}") || t.contains("{line}"))
     {
-        let fill = |a: &String| a.replace("{file}", &file_str).replace("{line}", &line_str);
+        let fill = |a: &String| expand_editor_template(a, &file_str, &line_str);
         let program = fill(&program);
         let mut args: Vec<String> = extra.iter().map(fill).collect();
         // A template that only places the line still needs the file.
@@ -1172,6 +1291,28 @@ pub fn build_editor_plan(editor_spec: &str, target: &EditorTarget) -> Option<Edi
         args,
         is_terminal,
     })
+}
+
+/// Single-pass replacement of `{file}` and `{line}` so a file path containing
+/// the literal substring `{line}` (or `{file}`) is never rewritten a second time.
+fn expand_editor_template(s: &str, file: &str, line: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(ch) = rest.chars().next() {
+        if let Some(after) = rest.strip_prefix("{file}") {
+            out.push_str(file);
+            rest = after;
+        } else if let Some(after) = rest.strip_prefix("{line}") {
+            out.push_str(line);
+            rest = after;
+        } else {
+            let skip = ch.len_utf8();
+            let next = rest[skip..].find('{').map_or(rest.len(), |i| skip + i);
+            out.push_str(&rest[..next]);
+            rest = &rest[next..];
+        }
+    }
+    out
 }
 
 fn is_terminal_editor(base: &str, extra: &[String]) -> bool {
@@ -1882,5 +2023,213 @@ mod tests {
             );
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
+    }
+
+    #[test]
+    fn build_editor_plan_does_not_corrupt_paths_containing_placeholders() {
+        let target = EditorTarget {
+            path: PathBuf::from("/repo/{line}/café/{file}.rs"),
+            line: 42,
+        };
+        let plan = build_editor_plan("myed --goto {file}:{line}", &target).unwrap();
+        assert_eq!(plan.args, ["--goto", "/repo/{line}/café/{file}.rs:42"]);
+    }
+
+    #[test]
+    fn collect_quick_items_prefers_in_hunk_definition_line_over_hunk_header() {
+        let l = |kind, old: Option<usize>, new: Option<usize>, text: &str| {
+            DLine::new(kind, old, new, text.into())
+        };
+        let hunk = Hunk {
+            header: "@@ -10,4 +10,5 @@ fn target_fn() {".into(),
+            lines: vec![
+                l(Kind::Ctx, Some(10), Some(10), "// doc comment"),
+                l(Kind::Ctx, Some(11), Some(11), "#[inline]"),
+                l(Kind::Add, None, Some(12), "pub fn target_fn() {"),
+                l(Kind::Ctx, Some(12), Some(13), "    42"),
+            ],
+            ..Hunk::placeholder("@@ -10,4 +10,5 @@ fn target_fn() {", String::new())
+        };
+        let file = FileDiff {
+            path: "src/lib.rs".into(),
+            old_path: None,
+            status: crate::git::Status::Modified,
+            mode: crate::git::Mode::Regular,
+            binary: false,
+            new_exists: true,
+            old_bytes: Vec::new(),
+            new_bytes: Vec::new(),
+            hunks: vec![hunk],
+            hl: None,
+            file_mode: None,
+            old_mode: None,
+            note: String::new(),
+            old: Vec::new(),
+            new: Vec::new(),
+            split_ops: Vec::new(),
+        };
+        let items = collect_quick_items(&[file]);
+        let syms: Vec<_> = items.iter().filter(|i| i.is_symbol()).collect();
+        assert_eq!(syms.len(), 1);
+        assert!(matches!(
+            syms[0],
+            QuickItem::Symbol {
+                li: Some(2),
+                line_no: Some(12),
+                name,
+                ..
+            } if name == "target_fn"
+        ));
+    }
+
+    #[test]
+    fn peek_symbol_trims_whitespace_and_is_ident_rejects_untrimmed() {
+        assert!(!is_ident(" foo "));
+        assert!(is_ident("foo"));
+
+        let dir = crate::testutil::repo("peek-trim");
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::write(
+            dir.join("src/lib.rs"),
+            "pub fn compute_total(x: i32) -> i32 { x + 1 }\nfn main() { compute_total(1); }\n",
+        )
+        .unwrap();
+        crate::testutil::git(&dir, &["add", "-A"]);
+        crate::testutil::git(&dir, &["commit", "-qm", "init"]);
+
+        let res = peek_symbol(&dir, "  compute_total\t", Some("rs"));
+        assert_eq!(res.symbol, "compute_total");
+        assert_eq!(res.defs.len(), 1);
+        assert_eq!(res.defs[0].line, 1);
+        assert_eq!(res.refs.len(), 1);
+        assert_eq!(res.refs[0].line, 2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn filter_quick_items_supports_file_at_symbol_queries() {
+        let items = vec![
+            QuickItem::File {
+                fi: 0,
+                path: "src/alpha.rs".into(),
+                added: 1,
+                removed: 0,
+            },
+            QuickItem::Symbol {
+                fi: 0,
+                hi: 0,
+                li: Some(0),
+                line_no: Some(1),
+                name: "helper".into(),
+                kind: "fn",
+                path: "src/alpha.rs".into(),
+            },
+            QuickItem::Symbol {
+                fi: 0,
+                hi: 0,
+                li: Some(3),
+                line_no: Some(4),
+                name: "other".into(),
+                kind: "fn",
+                path: "src/alpha.rs".into(),
+            },
+            QuickItem::File {
+                fi: 1,
+                path: "src/beta.rs".into(),
+                added: 1,
+                removed: 0,
+            },
+            QuickItem::Symbol {
+                fi: 1,
+                hi: 0,
+                li: Some(0),
+                line_no: Some(1),
+                name: "helper".into(),
+                kind: "fn",
+                path: "src/beta.rs".into(),
+            },
+        ];
+
+        // `file@sym` matches only symbols whose path matches `file` and name matches `sym`.
+        let hits = filter_quick_items(&items, "beta@help");
+        assert_eq!(hits.len(), 1);
+        assert!(matches!(
+            hits[0].0,
+            QuickItem::Symbol { path, name, .. } if path == "src/beta.rs" && name == "helper"
+        ));
+        assert_eq!(hits[0].1, vec![0, 1, 2, 3]);
+
+        // `file@` lists all symbols in matching files.
+        let hits = filter_quick_items(&items, "alpha@");
+        assert_eq!(hits.len(), 2);
+        assert!(hits.iter().all(|(i, _)| matches!(
+            i,
+            QuickItem::Symbol { path, .. } if path == "src/alpha.rs"
+        )));
+
+        // `QuickOpen::symbols()` recognizes both `@sym` and `file@sym`.
+        let mut qo = QuickOpen::new(&[]);
+        qo.query = "beta@help".into();
+        assert!(qo.symbols());
+    }
+
+    #[test]
+    fn classify_hits_caps_truncation_and_skips_oversized_snippet_files() {
+        let dir = crate::testutil::temp_dir("classify-caps");
+        // Write a file strictly larger than MAX_SNIPPET_FILE_BYTES (1 MiB).
+        let big_path = dir.join("big.rs");
+        let mut big = String::from("fn huge() {}\n");
+        big.push_str(&"a".repeat(MAX_SNIPPET_FILE_BYTES as usize + 64));
+        std::fs::write(&big_path, &big).unwrap();
+
+        let mut hits = Vec::new();
+        for i in 1..=60 {
+            hits.push(("big.rs".into(), i, "fn huge() {}".into()));
+        }
+        for i in 1..=140 {
+            hits.push(("big.rs".into(), 100 + i, "huge();".into()));
+        }
+        let res = classify_hits(&dir, "huge", Some("rs"), hits);
+        assert_eq!(res.defs.len(), 50);
+        assert_eq!(res.refs.len(), 120);
+        assert!(res.truncated);
+        // Oversized file must fall back to the single matched line rather than reading 1+ MiB.
+        assert_eq!(res.defs[0].snippet, [(1, "fn huge() {}".to_owned())]);
+
+        // Exact cap (50 defs + 120 refs, no extra hits) must not mark truncated.
+        let mut exact = Vec::new();
+        for i in 1..=50 {
+            exact.push(("missing.rs".into(), i, "fn huge() {}".into()));
+        }
+        for i in 1..=120 {
+            exact.push(("missing.rs".into(), 100 + i, "huge();".into()));
+        }
+        let res_exact = classify_hits(&dir, "huge", Some("rs"), exact);
+        assert_eq!(res_exact.defs.len(), 50);
+        assert_eq!(res_exact.refs.len(), 120);
+        assert!(!res_exact.truncated);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn quick_open_caches_matches_across_calls_until_query_changes() {
+        let mut r = crate::review::tests::review();
+        let mut qo = QuickOpen::new(&r.files);
+        let _ = qo.matches();
+        let _ = qo.matches();
+        qo.move_by(1);
+        assert!(qo.go(&mut r));
+        assert_eq!(qo.cache.borrow().recomputes, 1);
+
+        qo.query = "b.txt".into();
+        qo.edited();
+        assert_eq!(qo.matches().len(), 1);
+        let _ = qo.matches();
+        assert_eq!(qo.cache.borrow().recomputes, 2);
+
+        // Even a direct query mutation without `edited()` invalidates the cache.
+        qo.query = "a.txt".into();
+        assert_eq!(qo.matches().len(), 1);
+        assert_eq!(qo.cache.borrow().recomputes, 3);
     }
 }

@@ -8,7 +8,11 @@ use crate::diff::{Decision, FileDiff};
 use crate::review::Review;
 use crate::risk::Insight;
 use globset::GlobBuilder;
+use std::cell::RefCell;
+use std::collections::hash_map::DefaultHasher;
 use std::collections::{BTreeMap, HashSet};
+use std::hash::{Hash, Hasher};
+use std::sync::Arc;
 
 /// The file rail's layout and filters, kept the same way by both interfaces.
 #[derive(Default)]
@@ -18,21 +22,147 @@ pub struct Rail {
     pub filter: RailFilter,
     /// Directories closed in the tree, by full path.
     collapsed_dirs: HashSet<String>,
+    /// Monotonic counter bumped whenever `collapsed_dirs` changes.
+    dirs_gen: u64,
+    /// Cached compiled path matcher and built rows, invalidated automatically
+    /// when filter, tree, collapsed dirs, or review file/decision state changes.
+    cache: RefCell<RailCache>,
+}
+
+#[derive(Default)]
+struct RailCache {
+    matcher_query: Option<String>,
+    matcher: Option<PathMatcher>,
+    key: Option<RailCacheKey>,
+    rows: Arc<[RailRow]>,
+    shown: usize,
+    #[cfg(test)]
+    matcher_compiles: usize,
+    #[cfg(test)]
+    row_builds: usize,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct RailCacheKey {
+    tree: bool,
+    undecided_only: bool,
+    flagged_only: bool,
+    path_query: String,
+    dirs_gen: u64,
+    file_count: usize,
+    folded_count: usize,
+    review_hash: u64,
+}
+
+impl RailCacheKey {
+    fn matches(
+        &self,
+        tree: bool,
+        filter: &RailFilter,
+        dirs_gen: u64,
+        file_count: usize,
+        folded_count: usize,
+        review_hash: u64,
+    ) -> bool {
+        self.tree == tree
+            && self.undecided_only == filter.undecided_only
+            && self.flagged_only == filter.flagged_only
+            && self.dirs_gen == dirs_gen
+            && self.file_count == file_count
+            && self.folded_count == folded_count
+            && self.review_hash == review_hash
+            && self.path_query == filter.path_query
+    }
+}
+
+fn review_fingerprint(r: &Review) -> u64 {
+    let mut h = DefaultHasher::new();
+    for (fi, f) in r.files.iter().enumerate() {
+        f.path.hash(&mut h);
+        f.old_path.hash(&mut h);
+        let mut decided = 0usize;
+        let mut has_pending = false;
+        let mut has_reject = false;
+        for hunk in &f.hunks {
+            if hunk.decision == Decision::Pending {
+                has_pending = true;
+            } else {
+                decided += 1;
+                if hunk.decision == Decision::Reject {
+                    has_reject = true;
+                }
+            }
+        }
+        f.hunks.len().hash(&mut h);
+        decided.hash(&mut h);
+        has_pending.hash(&mut h);
+        has_reject.hash(&mut h);
+        r.insight
+            .get(fi)
+            .is_some_and(|i| !i.flags.is_empty())
+            .hash(&mut h);
+        r.collapsed.contains(&fi).hash(&mut h);
+    }
+    h.finish()
 }
 
 impl Rail {
     /// The rows to show for `r`'s files, and how many files pass the filters.
-    pub fn rows(&self, r: &Review) -> (Vec<RailRow>, usize) {
-        let visible = self.filter.filter_files(&r.files, &r.insight);
-        let rows = build_rail_rows(
+    pub fn rows(&self, r: &Review) -> (Arc<[RailRow]>, usize) {
+        let review_hash = review_fingerprint(r);
+        let mut cache = self.cache.borrow_mut();
+        if cache.key.as_ref().is_some_and(|k| {
+            k.matches(
+                self.tree,
+                &self.filter,
+                self.dirs_gen,
+                r.files.len(),
+                r.collapsed.len(),
+                review_hash,
+            )
+        }) {
+            return (Arc::clone(&cache.rows), cache.shown);
+        }
+
+        if cache.matcher_query.as_deref() != Some(self.filter.path_query.as_str()) {
+            cache.matcher = Some(PathMatcher::compile(&self.filter.path_query));
+            cache.matcher_query = Some(self.filter.path_query.clone());
+            #[cfg(test)]
+            {
+                cache.matcher_compiles += 1;
+            }
+        }
+        let matcher = cache.matcher.as_ref().unwrap();
+        let visible = self
+            .filter
+            .filter_files_with(&r.files, &r.insight, matcher);
+        let rows: Arc<[RailRow]> = build_rail_rows(
             &r.files,
             &r.insight,
             &r.collapsed,
             &visible,
             self.tree,
             &self.collapsed_dirs,
-        );
-        (rows, visible.len())
+        )
+        .into();
+        let shown = visible.len();
+        cache.key = Some(RailCacheKey {
+            tree: self.tree,
+            undecided_only: self.filter.undecided_only,
+            flagged_only: self.filter.flagged_only,
+            path_query: self.filter.path_query.clone(),
+            dirs_gen: self.dirs_gen,
+            file_count: r.files.len(),
+            folded_count: r.collapsed.len(),
+            review_hash,
+        });
+        cache.rows = Arc::clone(&rows);
+        cache.shown = shown;
+        #[cfg(test)]
+        {
+            cache.row_builds += 1;
+        }
+        (rows, shown)
     }
 
     /// Open the directory at `path` in the tree if it's closed, or close it.
@@ -40,6 +170,7 @@ impl Rail {
         if !self.collapsed_dirs.remove(path) {
             self.collapsed_dirs.insert(path.to_owned());
         }
+        self.dirs_gen = self.dirs_gen.wrapping_add(1);
     }
 }
 
@@ -66,11 +197,24 @@ impl RailFilter {
     }
 
     /// Return the indices of `files` that pass all active filters, preserving order.
+    #[cfg(test)]
     pub fn filter_files(&self, files: &[FileDiff], insight: &[Insight]) -> Vec<usize> {
         if !self.is_active() {
             return (0..files.len()).collect();
         }
         let path_matcher = PathMatcher::compile(&self.path_query);
+        self.filter_files_with(files, insight, &path_matcher)
+    }
+
+    fn filter_files_with(
+        &self,
+        files: &[FileDiff],
+        insight: &[Insight],
+        path_matcher: &PathMatcher,
+    ) -> Vec<usize> {
+        if !self.is_active() {
+            return (0..files.len()).collect();
+        }
         files
             .iter()
             .enumerate()
@@ -133,14 +277,24 @@ impl PathMatcher {
         match self {
             Self::All => true,
             Self::Substring(needle) => {
-                path.to_ascii_lowercase().contains(needle)
-                    || old_path.is_some_and(|o| o.to_ascii_lowercase().contains(needle))
+                contains_ascii_ignore_case(path, needle)
+                    || old_path.is_some_and(|o| contains_ascii_ignore_case(o, needle))
             }
             Self::Globs(globs) => globs
                 .iter()
                 .any(|g| g.is_match(path) || old_path.is_some_and(|o| g.is_match(o))),
         }
     }
+}
+
+fn contains_ascii_ignore_case(haystack: &str, needle_lower: &str) -> bool {
+    let h = haystack.as_bytes();
+    let n = needle_lower.as_bytes();
+    if n.is_empty() {
+        return true;
+    }
+    h.windows(n.len())
+        .any(|w| w.iter().zip(n).all(|(&a, &b)| a.to_ascii_lowercase() == b))
 }
 
 /// One visible row in the file rail (either a directory header or a file entry).
@@ -175,15 +329,19 @@ struct TreeNode {
 }
 
 impl TreeNode {
-    fn insert(&mut self, components: &[&str], fi: usize) {
-        if components.len() <= 1 {
+    fn insert(&mut self, path: &str, fi: usize) {
+        let Some((head, tail)) = path.split_once('/') else {
             self.files.push(fi);
             return;
+        };
+        if let Some(child) = self.dirs.get_mut(head) {
+            child.insert(tail, fi);
+        } else {
+            self.dirs
+                .entry(head.to_owned())
+                .or_default()
+                .insert(tail, fi);
         }
-        self.dirs
-            .entry(components[0].to_owned())
-            .or_default()
-            .insert(&components[1..], fi);
     }
 
     fn collect_all_files(&self, out: &mut Vec<usize>) {
@@ -216,13 +374,12 @@ fn build_rail_rows(
 
     let mut root = TreeNode::default();
     for &fi in visible_files {
-        let parts: Vec<&str> = files[fi].path.split('/').collect();
-        root.insert(&parts, fi);
+        root.insert(&files[fi].path, fi);
     }
 
     let mut out = Vec::new();
     emit_children(
-        &root,
+        &mut root,
         "",
         0,
         files,
@@ -236,7 +393,7 @@ fn build_rail_rows(
 
 #[allow(clippy::too_many_arguments)]
 fn emit_children(
-    node: &TreeNode,
+    node: &mut TreeNode,
     prefix: &str,
     depth: usize,
     files: &[FileDiff],
@@ -246,7 +403,7 @@ fn emit_children(
     out: &mut Vec<RailRow>,
 ) {
     // Directories first (sorted alphabetically), then direct files (sorted by filename).
-    for (name, child) in &node.dirs {
+    for (name, child) in &mut node.dirs {
         // Compact single-child directory chains that have no direct files.
         let mut label = name.clone();
         let mut full_path = if prefix.is_empty() {
@@ -256,7 +413,7 @@ fn emit_children(
         };
         let mut cur = child;
         while cur.files.is_empty() && cur.dirs.len() == 1 {
-            let (next_name, next_node) = cur.dirs.iter().next().unwrap();
+            let (next_name, next_node) = cur.dirs.iter_mut().next().unwrap();
             label.push('/');
             label.push_str(next_name);
             full_path.push('/');
@@ -319,13 +476,12 @@ fn emit_children(
         }
     }
 
-    let mut direct = node.files.clone();
-    direct.sort_by(|&a, &b| {
+    node.files.sort_by(|&a, &b| {
         let na = files[a].path.rsplit('/').next().unwrap_or(&files[a].path);
         let nb = files[b].path.rsplit('/').next().unwrap_or(&files[b].path);
         na.cmp(nb)
     });
-    for fi in direct {
+    for &fi in &node.files {
         out.push(RailRow::File { fi, depth });
     }
 }
@@ -431,7 +587,8 @@ mod tests {
             crate::git::Source::Worktree,
         );
         let mut rail = Rail::default();
-        assert_eq!(rail.rows(&r), (rows_of(&[0, 1, 2]), 3));
+        let (rows, shown) = rail.rows(&r);
+        assert_eq!((rows.as_ref(), shown), (rows_of(&[0, 1, 2]).as_slice(), 3));
 
         rail.tree = true;
         let (rows, shown) = rail.rows(&r);
@@ -491,5 +648,64 @@ mod tests {
         collapsed.insert("src/ui/gui".into());
         let rows2 = build_rail_rows(&files, &insights, &folded, &visible, true, &collapsed);
         assert_eq!(rows2.len(), 5);
+    }
+
+    #[test]
+    fn rail_rows_caches_tree_and_glob_matcher_across_frames_and_invalidates_on_changes() {
+        let mut r = Review::new(
+            vec![
+                fake_file("src/a.rs", &[Decision::Pending]),
+                fake_file("src/b.rs", &[Decision::Pending]),
+                fake_file("README.md", &[Decision::Pending]),
+            ],
+            false,
+            crate::git::Source::Worktree,
+        );
+        let mut rail = Rail {
+            tree: true,
+            filter: RailFilter {
+                path_query: "*.rs".into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+
+        let (rows1, shown1) = rail.rows(&r);
+        let (rows2, shown2) = rail.rows(&r);
+        assert_eq!(shown1, 2);
+        assert_eq!(shown2, 2);
+        assert!(Arc::ptr_eq(&rows1, &rows2), "repeated frame must reuse cached rows");
+        assert_eq!(rail.cache.borrow().row_builds, 1);
+        assert_eq!(rail.cache.borrow().matcher_compiles, 1);
+
+        // Changing a hunk decision invalidates the rows cache, but keeps the compiled glob matcher.
+        r.files[0].hunks[0].decision = Decision::Approve;
+        let (rows3, _) = rail.rows(&r);
+        assert!(!Arc::ptr_eq(&rows1, &rows3));
+        assert_eq!(rail.cache.borrow().row_builds, 2);
+        assert_eq!(rail.cache.borrow().matcher_compiles, 1);
+        assert!(matches!(
+            &rows3[0],
+            RailRow::Dir { decided: 1, total: 2, .. }
+        ));
+
+        // Folding a file invalidates the rows cache (updating `all_folded`).
+        r.collapsed.insert(0);
+        r.collapsed.insert(1);
+        let (rows4, _) = rail.rows(&r);
+        assert_eq!(rail.cache.borrow().row_builds, 3);
+        assert_eq!(rail.cache.borrow().matcher_compiles, 1);
+        assert!(matches!(
+            &rows4[0],
+            RailRow::Dir { all_folded: true, .. }
+        ));
+
+        // Changing path_query recompiles the matcher and rebuilds rows.
+        rail.filter.path_query = "README".into();
+        let (rows5, shown5) = rail.rows(&r);
+        assert_eq!(shown5, 1);
+        assert_eq!(rows5.as_ref(), &[RailRow::File { fi: 2, depth: 0 }]);
+        assert_eq!(rail.cache.borrow().row_builds, 4);
+        assert_eq!(rail.cache.borrow().matcher_compiles, 2);
     }
 }

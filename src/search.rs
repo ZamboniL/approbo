@@ -148,6 +148,9 @@ impl Search {
     /// Stop showing the search. The query and options stay for next time.
     pub fn close(&mut self) {
         self.active = false;
+        self.matches = Vec::new();
+        self.compiled = None;
+        self.error = None;
     }
 
     pub fn is_active(&self) -> bool {
@@ -162,11 +165,14 @@ impl Search {
     }
 
     /// Match against `files` again, e.g. after a reload, keeping the current match
-    /// in range.
+    /// in range. Does nothing while the search is closed.
     pub fn recompute(&mut self, files: &[FileDiff]) {
-        self.matches.clear();
+        self.matches = Vec::new();
         self.compiled = None;
         self.error = None;
+        if !self.active {
+            return;
+        }
         match CompiledSearch::compile(&self.query, self.opts) {
             Ok(Some(c)) => {
                 self.matches = collect_matches(files, &c);
@@ -351,5 +357,41 @@ mod tests {
             .unwrap();
         assert_eq!(s.find_char_ranges("→ Café!"), vec![(2, 6)]);
         assert_eq!(s.find_byte_ranges("→ Café!"), vec![4..9]);
+    }
+
+    #[test]
+    fn closed_search_releases_matches_and_skips_recompute() {
+        let r = crate::review::tests::review();
+        let mut s = Search {
+            query: "L".into(),
+            ..Default::default()
+        };
+        s.open(&r.files);
+        assert_eq!(s.matches.len(), 2);
+        assert!(s.step(1));
+        assert_eq!(s.current(), 1);
+
+        // Closing frees match buffer and compiled regex while keeping query and cursor.
+        s.close();
+        assert!(s.matches.is_empty());
+        assert_eq!(s.matches.capacity(), 0);
+        assert!(s.compiled.is_none());
+        assert!(s.error.is_none());
+
+        // Recomputing while closed does not compile or scan (even with an invalid regex).
+        s.opts.regex = true;
+        s.query = "[unclosed".into();
+        s.recompute(&r.files);
+        assert!(s.matches.is_empty());
+        assert!(s.compiled.is_none());
+        assert!(s.error.is_none());
+        assert_eq!(s.current(), 1);
+
+        // Reopening with a valid query restores matches and preserves the cursor.
+        s.opts.regex = false;
+        s.query = "L".into();
+        s.open(&r.files);
+        assert_eq!(s.matches.len(), 2);
+        assert_eq!(s.current(), 1);
     }
 }

@@ -1528,7 +1528,7 @@ impl App {
                         pal,
                     );
                 }
-                for row in &rows {
+                for row in rows.iter() {
                     match row {
                         crate::rail::RailRow::Dir {
                             path,
