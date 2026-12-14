@@ -11,8 +11,15 @@ use std::sync::Arc;
 
 /// Side of the generated icon, in pixels.
 const SIZE: usize = 64;
-/// Graphite, the dark theme's surface.
-const BASE: [u8; 4] = [0x23, 0x27, 0x2e, 0xff];
+// The colors of the logo (`site/src/assets/logo.svg`).
+const BASE: [u8; 4] = [0x14, 0x17, 0x1e, 0xff];
+const BORDER: [u8; 4] = [0x24, 0x29, 0x36, 0xff];
+const LETTER: [u8; 4] = [0xe5, 0xe8, 0xef, 0xff];
+const BARS: [[u8; 4]; 3] = [
+    [0x4f, 0xc8, 0x8d, 0xff],
+    [0xeb, 0x6e, 0x7a, 0xff],
+    [0xe2, 0xb3, 0x54, 0xff],
+];
 /// The badge's fill.
 const RED: [u8; 4] = [0xe5, 0x48, 0x4d, 0xff];
 const WHITE: [u8; 4] = [0xff, 0xff, 0xff, 0xff];
@@ -41,25 +48,35 @@ pub(super) struct Badge {
 }
 
 impl Badge {
-    /// Puts `pending` on the window's icon, or takes the icon back when it's zero.
+    /// Puts `pending` on the window's icon; at zero the icon has no badge.
+    ///
+    /// The icon is replaced, never removed: some taskbars (WSLg's) keep showing the
+    /// last icon they were given when the window drops its own.
     pub(super) fn sync(&mut self, ctx: &egui::Context, pending: usize) {
         if pending == self.shown {
             return;
         }
         self.shown = pending;
-        let icon = (pending > 0).then(|| Arc::new(icon(pending)));
-        ctx.send_viewport_cmd(egui::ViewportCommand::Icon(icon));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Icon(Some(Arc::new(icon(pending)))));
     }
 }
 
-/// The app's icon with `count` on a red badge in its corner.
+/// The app's icon with `count` on a red badge in its corner, or bare when it's zero.
 fn icon(count: usize) -> IconData {
     let mut px = vec![0u8; SIZE * SIZE * 4];
-    // The base: a rounded square with a check mark in it.
-    fill(&mut px, |x, y| rounded(x, y, 12.0), BASE);
-    check(&mut px);
+    // The logo: a rounded square with a V and three colored bars.
+    fill(&mut px, |x, y| rounded(x, y, 0.0, 14.0), BORDER);
+    fill(&mut px, |x, y| rounded(x, y, 1.0, 13.0), BASE);
+    logo(&mut px);
+    if count == 0 {
+        return IconData {
+            rgba: px,
+            width: SIZE as u32,
+            height: SIZE as u32,
+        };
+    }
     // The badge fills the top right, big enough to read at taskbar size.
-    let (cx, cy, r) = (40.0, 24.0, 22.0);
+    let (cx, cy, r) = (45.0, 19.0, 18.0);
     fill(&mut px, |x, y| (x - cx).hypot(y - cy) <= r, RED);
     let glyphs = glyphs(count);
     let scale = if glyphs.len() > 1 { 4 } else { 6 };
@@ -94,9 +111,14 @@ fn glyphs(count: usize) -> Vec<[u8; 5]> {
         .collect()
 }
 
-/// Whether the point is inside the icon's square, whose corners have radius `r`.
-fn rounded(x: f32, y: f32, r: f32) -> bool {
-    let size = SIZE as f32;
+/// Whether the point is inside the icon's square, `inset` in from the edge, whose
+/// corners have radius `r`.
+fn rounded(x: f32, y: f32, inset: f32, r: f32) -> bool {
+    let size = SIZE as f32 - 2.0 * inset;
+    let (x, y) = (x - inset, y - inset);
+    if x < 0.0 || y < 0.0 || x > size || y > size {
+        return false;
+    }
     // How far the point is past the straight part of the nearest corner, if it is in one.
     let dx = (r - x).max(x - (size - r)).max(0.0);
     let dy = (r - y).max(y - (size - r)).max(0.0);
@@ -126,15 +148,24 @@ fn block(px: &mut [u8], x: usize, y: usize, size: usize) {
     }
 }
 
-/// A check mark in the lower left, where the badge doesn't reach.
-fn check(px: &mut [u8]) {
-    let thick = 3.0;
-    let segments = [((9.0, 40.0), (19.0, 51.0)), ((19.0, 51.0), (36.0, 33.0))];
+/// The V, and under it the three bars, as in the logo.
+fn logo(px: &mut [u8]) {
+    let thick = 3.4;
+    let strokes = [((11.0, 15.0), (21.0, 43.0)), ((21.0, 43.0), (34.0, 15.0))];
     fill(
         px,
-        |x, y| segments.iter().any(|&(a, b)| distance(x, y, a, b) <= thick),
-        [0x7d, 0xd3, 0x9a, 0xff],
+        |x, y| strokes.iter().any(|&(a, b)| distance(x, y, a, b) <= thick),
+        LETTER,
     );
+    // Each bar is a segment with round ends: (start, end) along the row at y = 56.
+    let bars = [(11.0, 31.0), (35.0, 45.0), (49.0, 53.0)];
+    for (&(a, b), color) in bars.iter().zip(BARS) {
+        fill(
+            px,
+            |x, y| distance(x, y, (a, 56.0), (b, 56.0)) <= 2.0,
+            color,
+        );
+    }
 }
 
 /// How far the point is from the segment `a`-`b`.
@@ -164,7 +195,11 @@ mod tests {
         assert_eq!((one.width, one.height), (SIZE as u32, SIZE as u32));
         assert_ne!(one.rgba, two.rgba);
         // The badge is drawn: its center is red or white, never the base.
-        let center = (24 * SIZE + 40) * 4;
+        let center = (19 * SIZE + 45) * 4;
         assert_ne!(one.rgba[center..center + 4], BASE);
+        // At zero the badge is gone, but there's still an icon to replace the last one.
+        let none = icon(0);
+        assert_eq!(none.rgba[center..center + 4], BASE);
+        assert_ne!(none.rgba, one.rgba);
     }
 }
