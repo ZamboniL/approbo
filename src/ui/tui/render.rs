@@ -36,7 +36,10 @@ pub(super) fn digits(f: &FileDiff) -> usize {
 impl App {
     pub(super) fn diff_view(&mut self, f: &mut Frame, area: Rect) {
         self.main_area = area;
+        self.visible.clear();
         if self.r.files.is_empty() {
+            self.rows_cache.clear();
+            self.rows_key = None;
             f.render_widget(
                 Line::from(" No changes to review.").style(fg(pal::DIM)),
                 area,
@@ -155,7 +158,7 @@ impl App {
                 .search
                 .current_match()
                 .filter(|m| m.fi == r.fi)
-                .map(|m| (&f.hunks[m.hi].lines[m.li], m.nth)),
+                .and_then(|m| f.hunks.get(m.hi)?.lines.get(m.li).map(|line| (line, m.nth))),
         };
         let hi = r.hi.unwrap_or(0);
         match &r.kind {
@@ -173,7 +176,7 @@ impl App {
             RowKind::Diff(li) => {
                 let bar = self.line_bar(r.fi, hi, &[*li], bar);
                 self.render_dline(buf, rect, bar, &f.hunks[hi].lines[*li], code);
-                self.mark_line(buf, rect, r.fi, hi, &[*li]);
+                self.mark_line_in(buf, after_bar(rect), r.fi, hi, *li);
             }
             RowKind::SplitDiff(left, right) => {
                 let lines = &f.hunks[hi].lines;
@@ -181,7 +184,24 @@ impl App {
                 let both: Vec<usize> = left.iter().chain(right).copied().collect();
                 let bar = self.line_bar(r.fi, hi, &both, bar);
                 self.render_split(buf, rect, bar, pick(left), pick(right), code);
-                self.mark_line(buf, rect, r.fi, hi, &both);
+                let inner = rect.width.saturating_sub(2);
+                let lw = self.split_left_width(inner);
+                if let Some(li) = *left {
+                    let left_area = Rect {
+                        x: rect.x.saturating_add(1),
+                        width: lw,
+                        ..rect
+                    };
+                    self.mark_line_in(buf, left_area, r.fi, hi, li);
+                }
+                if let Some(li) = *right {
+                    let right_area = Rect {
+                        x: rect.x.saturating_add(2).saturating_add(lw),
+                        width: inner.saturating_sub(lw),
+                        ..rect
+                    };
+                    self.mark_line_in(buf, right_area, r.fi, hi, li);
+                }
             }
             RowKind::Gap(g, li) => {
                 let gap = self.r.full.get(&r.fi).and_then(|gs| gs.get(*g));
@@ -306,35 +326,35 @@ impl App {
         }
     }
 
-    /// Shade lines picked for a comment; color per-line decisions (`✓`/`✗`) and comments (`●`).
-    fn mark_line(&self, buf: &mut Buffer, rect: Rect, fi: usize, hi: usize, lis: &[usize]) {
-        let rest = after_bar(rect);
-        if self
-            .r
-            .lines
-            .is_some_and(|l| lis.iter().any(|&li| l.contains(fi, hi, li)))
-        {
-            buf.set_style(rest, Style::new().bg(pal::PICKED));
+    /// Shade a line picked for a comment and draw its per-line decision (`✓`/`✗`)
+    /// or comment (`●`) marker in the leftmost column of `area`.
+    fn mark_line_in(&self, buf: &mut Buffer, area: Rect, fi: usize, hi: usize, li: usize) {
+        if area.width == 0 {
+            return;
         }
-        let h = &self.r.files[fi].hunks[hi];
-        if rest.width > 0 {
-            let line_dec = lis
-                .iter()
-                .filter_map(|&li| h.lines.get(li)?.decision)
-                .find(|d| matches!(d, Decision::Approve | Decision::Reject));
-            if let Some(d) = line_dec {
-                let (sym, col) = match d {
-                    Decision::Approve => ("✓", pal::GREEN),
-                    _ => ("✗", pal::RED),
-                };
-                buf.set_string(rest.x, rest.y, sym, fg(col));
-            } else if h
-                .comments
-                .iter()
-                .any(|c| lis.iter().any(|li| (c.first..=c.last).contains(li)))
-            {
-                buf.set_string(rest.x, rest.y, "●", fg(pal::AMBER));
-            }
+        if self.r.lines.is_some_and(|l| l.contains(fi, hi, li)) {
+            buf.set_style(area, Style::new().bg(pal::PICKED));
+        }
+        let Some(h) = self.r.files.get(fi).and_then(|f| f.hunks.get(hi)) else {
+            return;
+        };
+        let line_dec = h
+            .lines
+            .get(li)
+            .and_then(|l| l.decision)
+            .filter(|d| matches!(d, Decision::Approve | Decision::Reject));
+        if let Some(d) = line_dec {
+            let (sym, col) = match d {
+                Decision::Approve => ("✓", pal::GREEN),
+                _ => ("✗", pal::RED),
+            };
+            buf.set_string(area.x, area.y, sym, fg(col));
+        } else if h
+            .comments
+            .iter()
+            .any(|c| (c.first..=c.last).contains(&li))
+        {
+            buf.set_string(area.x, area.y, "●", fg(pal::AMBER));
         }
     }
 
@@ -724,5 +744,107 @@ mod tests {
         assert_eq!(top_for(&rows, 5, 20), 4);
         assert_eq!(top_for(&rows, 7, 20), 5);
         assert_eq!(top_for(&rows, 0, 20), 0);
+    }
+
+    #[test]
+    fn search_recomputes_after_split_hunk_and_whitespace_toggle_without_panic() {
+        use crate::diff::{FileDiff, compute_hunks, split_lines};
+        use crate::git::{Source, Status};
+        use crate::review::Review;
+        use crate::ui::keys::Command;
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+
+        let old = "one\n  two\nthree\nfour\nfive\nsix\n";
+        let new = "ONE\n  two\nthree\nfour\nFIVE_TARGET\nsix\n";
+        let o = split_lines(old);
+        let n = split_lines(new);
+        let f = FileDiff {
+            path: "split.rs".into(),
+            old_path: None,
+            status: Status::Modified,
+            mode: crate::git::Mode::Regular,
+            binary: false,
+            new_exists: true,
+            old_bytes: old.into(),
+            new_bytes: new.into(),
+            hunks: compute_hunks(&o, &n),
+            hl: None,
+            file_mode: None,
+            old_mode: None,
+            note: String::new(),
+            split_ops: Vec::new(),
+            old: o,
+            new: n,
+        };
+        let mut app = super::super::input::tests::test_app();
+        app.r = Review::new(vec![f], false, Source::Worktree);
+        app.search.open(&app.r.files);
+        app.search.query = "FIVE_TARGET".into();
+        app.search.edited(&app.r.files);
+        assert_eq!(app.search.matches().len(), 1);
+        assert_eq!(app.search.current_match().unwrap().hi, 0);
+
+        // Split the hunk: search must recompute so `current_match` stays in bounds.
+        app.run(Command::SplitHunk);
+        assert!(app.r.files[0].hunks.len() > 1);
+        let mut term = Terminal::new(TestBackend::new(80, 20)).unwrap();
+        term.draw(|f| app.diff_view(f, Rect::new(0, 0, 80, 20)))
+            .unwrap();
+        let m = app.search.current_match().unwrap();
+        assert!(m.hi < app.r.files[0].hunks.len());
+        assert!(m.li < app.r.files[0].hunks[m.hi].lines.len());
+
+        // Toggle whitespace: search must recompute and drawing must not panic.
+        app.run(Command::ToggleWhitespace);
+        term.draw(|f| app.diff_view(f, Rect::new(0, 0, 80, 20)))
+            .unwrap();
+    }
+
+    #[test]
+    fn split_view_marks_left_and_right_panes_independently() {
+        use crate::diff::{Decision, LineComment};
+        use ratatui::buffer::Buffer;
+
+        let mut app = super::super::input::tests::test_app();
+        app.r.split = true;
+        // Hunk 0 lines: 0="a"(Ctx), 1="-b"(Del), 2="+c"(Add), 3="d"(Ctx).
+        app.r.files[0].hunks[0].lines[1].decision = Some(Decision::Approve);
+        app.r.files[0].hunks[0].lines[2].decision = Some(Decision::Reject);
+
+        let rect = Rect::new(0, 0, 60, 1);
+        let mut buf = Buffer::empty(rect);
+        let row = Row {
+            fi: 0,
+            hi: Some(0),
+            kind: RowKind::SplitDiff(Some(1), Some(2)),
+        };
+        app.render_row(&mut buf, rect, &row, false);
+        let lw = app.split_left_width(rect.width.saturating_sub(2));
+        let left_cell = &buf[(1, 0)];
+        let right_cell = &buf[(2 + lw, 0)];
+        assert_eq!(left_cell.symbol(), "✓");
+        assert_eq!(left_cell.fg, pal::GREEN);
+        assert_eq!(right_cell.symbol(), "✗");
+        assert_eq!(right_cell.fg, pal::RED);
+
+        // When only the right side is present with a comment, the marker goes in the
+        // right pane and the empty left pane stays clear.
+        app.r.files[0].hunks[0].lines[2].decision = None;
+        app.r.files[0].hunks[0].comments.push(LineComment {
+            first: 2,
+            last: 2,
+            text: "note".into(),
+        });
+        let mut buf2 = Buffer::empty(rect);
+        let right_only = Row {
+            fi: 0,
+            hi: Some(0),
+            kind: RowKind::SplitDiff(None, Some(2)),
+        };
+        app.render_row(&mut buf2, rect, &right_only, false);
+        assert_eq!(buf2[(1, 0)].symbol(), " ");
+        assert_eq!(buf2[(2 + lw, 0)].symbol(), "●");
+        assert_eq!(buf2[(2 + lw, 0)].fg, pal::AMBER);
     }
 }

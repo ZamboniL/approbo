@@ -11,10 +11,10 @@ mod rows;
 mod theme;
 mod tty;
 
-use crate::diff::{self, Decision, FileHl};
+use crate::diff::{self, Decision};
 use crate::draft::Drafts;
 use crate::review::{Effect, Review};
-use crate::ui::{Mode, Outcome, hl_jobs, spawn_highlighter};
+use crate::ui::{HlReceiver, Mode, Outcome, hl_jobs, spawn_highlighter};
 use crossterm::event;
 use ratatui::layout::Rect;
 use ratatui::style::Color;
@@ -232,7 +232,7 @@ struct App {
     /// Fraction of the inner diff width given to the left pane in split view.
     split_ratio: f32,
     flash: Option<(String, Color)>,
-    hl_rx: mpsc::Receiver<(usize, FileHl)>,
+    hl_rx: HlReceiver,
     update_rx: Option<mpsc::Receiver<crate::update::ReleaseInfo>>,
     result: Option<Outcome>,
     quit: bool,
@@ -257,6 +257,10 @@ struct App {
     rail_rows: std::sync::Arc<[crate::rail::RailRow]>,
     /// Multi-session inbox controller (`verdict inbox`).
     inbox: Option<crate::inbox::Inbox>,
+    /// Deferred inbox active-session reload detected while a modal/input was open.
+    pending_inbox_reload: bool,
+    /// Deferred switch to `Mode::Hook` for a pending inbox reload.
+    pending_inbox_hook: bool,
 }
 
 /// Show `review` in the terminal until it's submitted (`Some`) or quit (`None`).
@@ -282,12 +286,11 @@ fn run_with_inbox(
     mode: Mode,
     inbox: Option<crate::inbox::Inbox>,
 ) -> Result<Option<Outcome>, String> {
-    let (tx, rx) = mpsc::channel();
     let jobs = hl_jobs(&review.files);
     let (drafts, restored) = Drafts::open(&repo, &mut review);
     review.start_checks(&repo, || {});
     review.start_risk(&repo, || {});
-    spawn_highlighter(jobs, tx, || {});
+    let rx = spawn_highlighter(jobs, || {});
     let update_rx = crate::update::maybe_check_background(|| {});
     let mut app = App {
         repo,
@@ -316,6 +319,8 @@ fn run_with_inbox(
         rail: crate::rail::Rail::default(),
         rail_rows: std::sync::Arc::default(),
         inbox,
+        pending_inbox_reload: false,
+        pending_inbox_hook: false,
     };
     if restored > 0 {
         app.info(format!(
@@ -359,34 +364,8 @@ fn run_with_inbox(
         if matches!(app.state, State::Normal) && app.reload(false) {
             needs_draw = true;
         }
-        if let Some(inbox) = app.inbox.as_mut() {
-            let prev_active = inbox
-                .active_item()
-                .map(|i| (i.pending_hunks, i.high_flags, i.waiting_hook, i.updated_at));
-            let changed = inbox.poll();
-            let next_active = inbox
-                .active_item()
-                .map(|i| (i.pending_hunks, i.high_flags, i.waiting_hook, i.updated_at));
-            let auto_load = if inbox.active_id.is_none() {
-                inbox.first_id()
-            } else {
-                None
-            };
-            let active_changed = prev_active.is_some() && next_active != prev_active;
-            let became_waiting = next_active.is_some_and(|(_, _, w, _)| w);
-            if let Some(next_id) = auto_load {
-                app.switch_inbox_session(&next_id);
-                needs_draw = true;
-            } else if active_changed {
-                if became_waiting {
-                    app.mode = Mode::Hook;
-                }
-                if app.reload(true) {
-                    needs_draw = true;
-                }
-            } else if changed {
-                needs_draw = true;
-            }
+        if app.poll_inbox() {
+            needs_draw = true;
         }
         app.drafts.tick(&app.r);
         if needs_draw {
@@ -397,11 +376,16 @@ fn run_with_inbox(
             continue;
         }
         needs_draw = true;
-        match app.handle(event::read().map_err(io)?) {
-            Action::None => {}
+        let tty_res = match app.handle(event::read().map_err(io)?) {
+            Action::None => Ok(()),
             Action::EditInput => app.edit_input(&mut tty),
             Action::EditSuggest => app.edit_suggest(&mut tty),
             Action::OpenEditor(plan) => app.launch_editor(&mut tty, &plan),
+        };
+        if let Err(e) = tty_res {
+            app.drafts.save(&app.r);
+            drop(tty);
+            return Err(e);
         }
     }
     app.drafts.save(&app.r);
@@ -411,24 +395,29 @@ fn run_with_inbox(
 
 impl App {
     /// Move the open text box's text to $EDITOR, and save what comes back.
-    fn edit_input(&mut self, tty: &mut Tty) {
+    fn edit_input(&mut self, tty: &mut Tty) -> Result<(), String> {
         let State::Input(inp) = std::mem::replace(&mut self.state, State::Normal) else {
-            return;
+            return Ok(());
         };
         let text: String = inp.buf.iter().collect();
-        match run_editor(tty, &text, "md") {
+        let run = run_editor(tty, &text, "md");
+        match run.result {
             Ok(t) => self.set_text(inp.target, t.trim_end().to_owned()),
             Err(e) => {
                 self.error(e);
                 self.state = State::Input(inp);
             }
         }
+        match run.tty_err {
+            Some(e) => Err(e),
+            None => Ok(()),
+        }
     }
 
     /// Move the open suggested-edit buffer to $EDITOR, and save what comes back as a diff.
-    fn edit_suggest(&mut self, tty: &mut Tty) {
+    fn edit_suggest(&mut self, tty: &mut Tty) -> Result<(), String> {
         let State::SuggestEdit(ed) = std::mem::replace(&mut self.state, State::Normal) else {
-            return;
+            return Ok(());
         };
         let ext = self
             .r
@@ -438,7 +427,8 @@ impl App {
             .filter(|e| !e.is_empty())
             .unwrap_or("txt");
         let text = ed.text();
-        match run_editor(tty, &text, ext) {
+        let run = run_editor(tty, &text, ext);
+        match run.result {
             Ok(t) => {
                 let normalized = t.replace("\r\n", "\n");
                 let cleaned = if !ed.target.original.ends_with('\n') && normalized.ends_with('\n') {
@@ -460,14 +450,19 @@ impl App {
                 self.state = State::SuggestEdit(ed);
             }
         }
+        match run.tty_err {
+            Some(e) => Err(e),
+            None => Ok(()),
+        }
     }
 
     /// Launch an external editor for a source file at `file:line`.
-    fn launch_editor(&mut self, tty: &mut Tty, plan: &crate::nav::EditorPlan) {
-        let res = if plan.is_terminal {
-            run_editor_plan(tty, plan)
+    fn launch_editor(&mut self, tty: &mut Tty, plan: &crate::nav::EditorPlan) -> Result<(), String> {
+        let (res, tty_err) = if plan.is_terminal {
+            let run = run_editor_plan(tty, plan);
+            (run.result, run.tty_err)
         } else {
-            crate::nav::spawn_editor_detached(plan, &[])
+            (crate::nav::spawn_editor_detached(plan, &[]), None)
         };
         match res {
             Ok(()) => {
@@ -476,6 +471,10 @@ impl App {
                 }
             }
             Err(e) => self.error(e),
+        }
+        match tty_err {
+            Some(e) => Err(e),
+            None => Ok(()),
         }
     }
 
@@ -508,11 +507,13 @@ impl App {
     fn apply_reload(&mut self, res: Result<Option<crate::ui::Reloaded>, String>) -> bool {
         match res {
             Ok(Some((jobs, msg))) => {
-                let (tx, rx) = mpsc::channel();
-                spawn_highlighter(jobs, tx, || {});
+                let rx = spawn_highlighter(jobs, || {});
                 self.r.start_risk(&self.repo, || {});
                 self.hl_rx = rx;
+                self.rows_cache.clear();
                 self.rows_key = None;
+                self.visible.clear();
+                self.line_drag = None;
                 self.search.recompute(&self.r.files);
                 if let Some(msg) = msg {
                     self.info(msg);
@@ -527,35 +528,145 @@ impl App {
         }
     }
 
+    fn poll_inbox(&mut self) -> bool {
+        let Some(inbox) = self.inbox.as_mut() else {
+            return false;
+        };
+        let prev_active = inbox
+            .active_item()
+            .map(|i| (i.pending_hunks, i.high_flags, i.waiting_hook, i.updated_at));
+        let changed = inbox.poll();
+        let next_active = inbox
+            .active_item()
+            .map(|i| (i.pending_hunks, i.high_flags, i.waiting_hook, i.updated_at));
+        let active_changed = prev_active.is_some() && next_active != prev_active;
+        let became_waiting = next_active.is_some_and(|(_, _, w, _)| w);
+        self.apply_inbox_poll(changed, active_changed, became_waiting)
+    }
+
+    fn apply_inbox_poll(
+        &mut self,
+        changed: bool,
+        active_changed: bool,
+        became_waiting: bool,
+    ) -> bool {
+        let Some(inbox) = self.inbox.as_ref() else {
+            return false;
+        };
+        let item_len = inbox.items.len();
+        if let State::Inbox(sel) = &mut self.state {
+            *sel = (*sel).min(item_len.saturating_sub(1));
+        }
+        let auto_load = if inbox.active_id.is_none() {
+            inbox.first_id()
+        } else {
+            None
+        };
+        if !matches!(self.state, State::Normal) {
+            if active_changed {
+                self.pending_inbox_reload = true;
+                if became_waiting {
+                    self.pending_inbox_hook = true;
+                }
+            }
+            return changed;
+        }
+        if let Some(next_id) = auto_load {
+            self.pending_inbox_reload = false;
+            self.pending_inbox_hook = false;
+            self.switch_inbox_session(&next_id);
+            return true;
+        }
+        if active_changed || self.pending_inbox_reload {
+            let hook = became_waiting || self.pending_inbox_hook;
+            self.pending_inbox_reload = false;
+            self.pending_inbox_hook = false;
+            if hook {
+                self.mode = Mode::Hook;
+            }
+            return self.reload(true) || changed;
+        }
+        changed
+    }
+
     fn info(&mut self, s: impl Into<String>) {
         self.flash = Some((s.into(), pal::DIM));
     }
 
     fn text_of(&self, t: Target) -> String {
         match t {
-            Target::Hunk(fi, hi) => self.r.files[fi].hunks[hi].note.clone(),
-            Target::Line(fi, hi, ci) => self.r.files[fi].hunks[hi].comments[ci].text.clone(),
-            Target::File(fi) => self.r.files[fi].note.clone(),
+            Target::Hunk(fi, hi) => self
+                .r
+                .files
+                .get(fi)
+                .and_then(|f| f.hunks.get(hi))
+                .map(|h| h.note.clone())
+                .unwrap_or_default(),
+            Target::Line(fi, hi, ci) => self
+                .r
+                .files
+                .get(fi)
+                .and_then(|f| f.hunks.get(hi))
+                .and_then(|h| h.comments.get(ci))
+                .map(|c| c.text.clone())
+                .unwrap_or_default(),
+            Target::File(fi) => self
+                .r
+                .files
+                .get(fi)
+                .map(|f| f.note.clone())
+                .unwrap_or_default(),
             Target::General => self.r.general.clone(),
             Target::Rules => self.r.rules.join("\n"),
         }
     }
 
     fn set_text(&mut self, t: Target, s: String) {
-        self.r.dirty = true;
-        self.r.touch();
-        match t {
-            Target::Hunk(fi, hi) => self.r.files[fi].hunks[hi].note = s,
-            Target::Line(fi, hi, ci) => {
-                self.r.files[fi].hunks[hi].comments[ci].text = s;
-                self.r.drop_if_empty(fi, hi, ci);
+        let updated = match t {
+            Target::Hunk(fi, hi) => {
+                if let Some(h) = self.r.files.get_mut(fi).and_then(|f| f.hunks.get_mut(hi)) {
+                    h.note = s;
+                    true
+                } else {
+                    false
+                }
             }
-            Target::File(fi) => self.r.files[fi].note = s,
-            Target::General => self.r.general = s,
+            Target::Line(fi, hi, ci) => {
+                if let Some(c) = self
+                    .r
+                    .files
+                    .get_mut(fi)
+                    .and_then(|f| f.hunks.get_mut(hi))
+                    .and_then(|h| h.comments.get_mut(ci))
+                {
+                    c.text = s;
+                    self.r.drop_if_empty(fi, hi, ci);
+                    true
+                } else {
+                    false
+                }
+            }
+            Target::File(fi) => {
+                if let Some(f) = self.r.files.get_mut(fi) {
+                    f.note = s;
+                    true
+                } else {
+                    false
+                }
+            }
+            Target::General => {
+                self.r.general = s;
+                true
+            }
             Target::Rules => {
                 self.r.rules = s.lines().map(|l| l.trim().to_owned()).collect();
                 self.r.tidy_rules();
+                true
             }
+        };
+        if updated {
+            self.r.dirty = true;
+            self.r.touch();
         }
     }
 
@@ -641,28 +752,33 @@ impl App {
         let Some((fi, hi)) = self.r.sel_pair() else {
             return;
         };
-        match self.r.files[fi].hunks[hi].decision {
+        let Some(f) = self.r.files.get(fi) else {
+            return;
+        };
+        let Some(h) = f.hunks.get(hi) else {
+            return;
+        };
+        match h.decision {
             Decision::Reject | Decision::Comment | Decision::Ask => {
                 self.open_input(Target::Hunk(fi, hi));
             }
-            _ if self.r.files[fi].file_mode.is_some() => self.open_input(Target::File(fi)),
+            _ if f.file_mode.is_some() => self.open_input(Target::File(fi)),
             _ => self.info("press r to reject, c to comment or w to ask first"),
         }
     }
 
-    fn switch_inbox_session(&mut self, id: &str) {
+    fn switch_inbox_session(&mut self, id: &str) -> bool {
         self.drafts.save(&self.r);
         let ui_cfg = crate::ui::ui_config();
         let Some(inbox) = self.inbox.as_mut() else {
-            return;
+            return false;
         };
         match inbox.load_session(id, &ui_cfg) {
             Ok((repo, mut review, mode)) => {
                 let (drafts, _) = Drafts::open(&repo, &mut review);
                 review.start_checks(&repo, || {});
                 review.start_risk(&repo, || {});
-                let (tx, rx) = mpsc::channel();
-                spawn_highlighter(hl_jobs(&review.files), tx, || {});
+                let rx = spawn_highlighter(hl_jobs(&review.files), || {});
                 self.repo = repo;
                 self.r = review;
                 self.mode = mode;
@@ -671,11 +787,18 @@ impl App {
                 self.scroll = 0;
                 self.hscroll_left = 0;
                 self.hscroll_right = 0;
+                self.rows_cache.clear();
                 self.rows_key = None;
+                self.visible.clear();
+                self.line_drag = None;
                 self.search.recompute(&self.r.files);
                 self.state = State::Normal;
+                true
             }
-            Err(e) => self.error(e),
+            Err(e) => {
+                self.error(e);
+                false
+            }
         }
     }
 
@@ -689,8 +812,28 @@ impl App {
         self.scroll = 0;
         self.hscroll_left = 0;
         self.hscroll_right = 0;
+        self.rows_cache.clear();
         self.rows_key = None;
+        self.visible.clear();
+        self.line_drag = None;
         self.search.recompute(&self.r.files);
+    }
+
+    fn finish_inbox_submit(&mut self, notice: Option<String>, next: Option<String>) {
+        let switched = if let Some(next_id) = next {
+            if self.switch_inbox_session(&next_id) {
+                true
+            } else {
+                self.load_empty_inbox();
+                false
+            }
+        } else {
+            self.load_empty_inbox();
+            true
+        };
+        if switched && let Some(notice) = notice {
+            self.info(notice);
+        }
     }
 
     fn submit(&mut self) {
@@ -709,14 +852,7 @@ impl App {
                     self.drafts.discard();
                     let ui_cfg = crate::ui::ui_config();
                     let (notice, next) = self.inbox.as_mut().unwrap().complete_submit(&s, &ui_cfg);
-                    if let Some(next_id) = next {
-                        self.switch_inbox_session(&next_id);
-                    } else {
-                        self.load_empty_inbox();
-                    }
-                    if let Some(notice) = notice {
-                        self.info(notice);
-                    }
+                    self.finish_inbox_submit(notice, next);
                 }
                 Err(e) => self.error(format!("could not apply: {e}")),
             }
@@ -730,5 +866,92 @@ impl App {
             }
             Err(e) => self.error(format!("could not apply: {e}")),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fake_item(id: &str) -> crate::inbox::InboxItem {
+        crate::inbox::InboxItem {
+            id: id.into(),
+            short_id: id.into(),
+            repo_name: format!("repo-{id}"),
+            repo_root: PathBuf::from("."),
+            repos: vec![PathBuf::from(".")],
+            agent: "claude".into(),
+            summary: String::new(),
+            files: 1,
+            pending_hunks: 1,
+            high_flags: 0,
+            waiting_hook: false,
+            updated_at: 0,
+        }
+    }
+
+    #[test]
+    fn inbox_poll_defers_reload_and_autoload_while_modal_open() {
+        let mut app = input::tests::test_app();
+        let mut inbox = crate::inbox::Inbox::open(false);
+        inbox.items = vec![fake_item("s1")];
+        inbox.active_id = Some("s1".into());
+        app.inbox = Some(inbox);
+
+        // Open State::Input on hunk 0: active_changed must be deferred, not run immediately.
+        app.open_input(Target::Hunk(0, 0));
+        assert!(matches!(app.state, State::Input(_)));
+        app.apply_inbox_poll(true, true, true);
+        assert!(matches!(app.state, State::Input(_)));
+        assert!(app.pending_inbox_reload);
+        assert!(app.pending_inbox_hook);
+        assert!(app.mode == Mode::Manual);
+
+        // Returning to State::Normal flushes the deferred reload and hook mode.
+        app.state = State::Normal;
+        app.apply_inbox_poll(false, false, false);
+        assert!(!app.pending_inbox_reload);
+        assert!(!app.pending_inbox_hook);
+        assert!(app.mode == Mode::Hook);
+
+        // State::Inbox(sel) is clamped when items shrink during poll.
+        app.inbox.as_mut().unwrap().items = vec![fake_item("s1"), fake_item("s2")];
+        app.state = State::Inbox(5);
+        app.apply_inbox_poll(true, false, false);
+        assert!(matches!(app.state, State::Inbox(1)));
+    }
+
+    #[test]
+    fn stale_target_indices_do_not_panic_in_text_of_set_text_and_prompt() {
+        let mut app = input::tests::test_app();
+        app.r.files.clear();
+        for t in [Target::File(0), Target::Hunk(0, 0), Target::Line(0, 0, 0)] {
+            assert_eq!(app.text_of(t), "");
+            app.set_text(t, "hello".into());
+            assert!(!app.r.dirty);
+            assert!(!app.prompt(t).is_empty());
+        }
+    }
+
+    #[test]
+    fn failed_switch_inbox_session_after_submit_loads_empty_and_keeps_error_flash() {
+        let mut app = input::tests::test_app();
+        let inbox = crate::inbox::Inbox::open(false);
+        app.inbox = Some(inbox);
+
+        app.finish_inbox_submit(
+            Some("sent feedback".into()),
+            Some("nonexistent-session-id".into()),
+        );
+        assert!(
+            app.r.files.is_empty(),
+            "stale submitted review should be cleared when next session fails to load"
+        );
+        let (msg, col) = app.flash.as_ref().expect("expected error flash");
+        assert_eq!(*col, pal::RED, "error flash was overwritten: {msg:?}");
+        assert!(
+            msg.contains("nonexistent-session-id"),
+            "unexpected error flash: {msg:?}"
+        );
     }
 }

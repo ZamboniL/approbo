@@ -212,6 +212,33 @@ const ROUTINE_RUN: usize = 3;
 /// Notes listed by name in "What the agent says it did"; the rest are counted.
 const NOTES_LISTED: usize = 30;
 
+/// Whether [`sections`] would return at least one section, without allocating.
+pub fn has_sections(r: &Review) -> bool {
+    r.turn.is_some()
+        || !r.notes.tour.is_empty()
+        || has_agent_notes(r)
+        || !r.notes.others.is_empty()
+        || !r.linked.unaddressed.is_empty()
+        || r.prior
+            .iter()
+            .any(|a| a.kind == crate::followup::AskKind::General)
+        || !r.checks.list.is_empty()
+        || r.agent_message.is_some()
+}
+
+fn has_agent_notes(r: &Review) -> bool {
+    if !r.notes.summary.trim().is_empty() {
+        return true;
+    }
+    if r.notes.total() == 0 {
+        return false;
+    }
+    (0..r.files.len()).any(|fi| {
+        r.notes.summary_of(fi).is_some()
+            || r.notes.by_file.get(fi).is_some_and(|n| !n.is_empty())
+    })
+}
+
 /// Every section that has something in it, in reading order.
 pub fn sections(r: &Review) -> Vec<Section> {
     let mut out = Vec::new();
@@ -891,5 +918,57 @@ mod tests {
             g[0],
             (Tone::Warn, "1 file(s) edited after the last test".into())
         );
+    }
+
+    #[test]
+    fn has_sections_matches_sections_non_empty() {
+        let empty = Review::new(Vec::new(), false, Source::Worktree);
+        assert_eq!(has_sections(&empty), !sections(&empty).is_empty());
+        assert!(!has_sections(&empty));
+
+        let mut with_msg = Review::new(Vec::new(), false, Source::Worktree);
+        with_msg.agent_message = Some("done".into());
+        assert_eq!(has_sections(&with_msg), !sections(&with_msg).is_empty());
+        assert!(has_sections(&with_msg));
+
+        let mut with_summary = Review::new(Vec::new(), false, Source::Worktree);
+        with_summary.notes.summary = "Refactored auth".into();
+        assert_eq!(
+            has_sections(&with_summary),
+            !sections(&with_summary).is_empty()
+        );
+        assert!(has_sections(&with_summary));
+
+        let mut with_others = Review::new(Vec::new(), false, Source::Worktree);
+        with_others.notes.others.push((
+            "old.rs".into(),
+            crate::notes::Note {
+                summary: "touched".into(),
+                ..Default::default()
+            },
+        ));
+        assert_eq!(
+            has_sections(&with_others),
+            !sections(&with_others).is_empty()
+        );
+        assert!(has_sections(&with_others));
+
+        let mut with_general_prior = Review::new(Vec::new(), false, Source::Worktree);
+        with_general_prior.prior.push(crate::followup::Asked {
+            kind: crate::followup::AskKind::General,
+            path: String::new(),
+            note: "add tests".into(),
+            line: None,
+        });
+        assert_eq!(
+            has_sections(&with_general_prior),
+            !sections(&with_general_prior).is_empty()
+        );
+        assert!(has_sections(&with_general_prior));
+
+        let mut with_turn = Review::new(Vec::new(), false, Source::Worktree);
+        with_turn.turn = Some(TurnInfo::default());
+        assert_eq!(has_sections(&with_turn), !sections(&with_turn).is_empty());
+        assert!(has_sections(&with_turn));
     }
 }

@@ -351,21 +351,35 @@ fn wrap(text: &str, width: usize) -> Vec<String> {
     let width = width.max(1);
     let mut out = Vec::new();
     for para in text.lines() {
+        let indent_len = para.bytes().take_while(|&b| b == b' ').count();
+        let rest = &para[indent_len..];
+        if rest.is_empty() {
+            out.push(String::new());
+            continue;
+        }
         let mut line = String::new();
         let mut len = 0;
-        for word in para.split(' ') {
+        let lead = indent_len.min(width.saturating_sub(1));
+        if lead > 0 {
+            line.push_str(&para[..lead]);
+            len = lead;
+        }
+        let mut has_word = false;
+        for word in rest.split(' ') {
             let w = word.width();
-            if len > 0 && len + 1 + w > width {
+            if has_word && len + 1 + w > width {
                 out.push(std::mem::take(&mut line));
                 len = 0;
+                has_word = false;
             }
-            if len > 0 {
+            if has_word {
                 line.push(' ');
                 len += 1;
             }
             if len + w <= width {
                 line.push_str(word);
                 len += w;
+                has_word = true;
                 continue;
             }
             for c in word.chars() {
@@ -377,6 +391,7 @@ fn wrap(text: &str, width: usize) -> Vec<String> {
                 line.push(c);
                 len += cw;
             }
+            has_word = true;
         }
         out.push(line);
     }
@@ -399,6 +414,16 @@ mod tests {
     fn wrap_breaks_on_words() {
         assert_eq!(wrap("aaa bbb ccc", 7), ["aaa bbb", "ccc"]);
         assert_eq!(wrap("one\ntwo", 80), ["one", "two"]);
+    }
+
+    #[test]
+    fn wrap_preserves_leading_indentation() {
+        assert_eq!(
+            wrap("  - sub-item\n    nested", 80),
+            ["  - sub-item", "    nested"]
+        );
+        assert_eq!(wrap("  aaa bbb", 6), ["  aaa", "bbb"]);
+        assert_eq!(wrap("   ", 10), [""]);
     }
 
     /// Text without spaces (Japanese, a long URL) still fits the width, in cells.

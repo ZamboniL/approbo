@@ -111,7 +111,7 @@ impl App {
     }
 
     /// Carry out a shortcut.
-    fn run(&mut self, c: Command) -> Action {
+    pub(super) fn run(&mut self, c: Command) -> Action {
         let page = (self.main_area.height as isize / 2).max(1);
         match c {
             Command::Next => self.r.next(),
@@ -134,7 +134,10 @@ impl App {
             Command::File(d) => return self.file_action(d),
             Command::Clear => self.r.clear(),
             Command::SplitHunk => match self.r.split_hunk() {
-                Some((_, _, n)) => self.info(format!("split hunk into {n} parts")),
+                Some((_, _, n)) => {
+                    self.search.recompute(&self.r.files);
+                    self.info(format!("split hunk into {n} parts"));
+                }
                 None => self.info(self.r.split_refusal()),
             },
             Command::SuggestEdit => match self.r.prepare_suggest_edit() {
@@ -154,7 +157,10 @@ impl App {
             | Command::ToggleTheme
             | Command::Settings
             | Command::SkipReview => {}
-            Command::ToggleWhitespace => self.r.toggle_ignore_ws(),
+            Command::ToggleWhitespace => {
+                self.r.toggle_ignore_ws();
+                self.search.recompute(&self.r.files);
+            }
             Command::ResizeSplit { wider_left } => {
                 if self.r.split {
                     let delta = if wider_left { 0.05 } else { -0.05 };
@@ -184,7 +190,7 @@ impl App {
                 self.reload(true);
             }
             Command::AgentMessage => {
-                if crate::brief::sections(&self.r).is_empty() {
+                if !crate::brief::has_sections(&self.r) {
                     self.info("nothing is known about the turn behind this review");
                 } else {
                     self.state = State::Agent(0);
@@ -390,9 +396,23 @@ impl App {
     fn mouse(&mut self, kind: MouseEventKind, x: u16, y: u16, shift: bool) {
         let inside = |r: Rect| r.contains(Position { x, y });
         match kind {
-            MouseEventKind::ScrollDown if inside(self.main_area) => self.scroll_by(3),
-            MouseEventKind::ScrollUp if inside(self.main_area) => self.scroll_by(-3),
-            MouseEventKind::ScrollRight | MouseEventKind::ScrollLeft => {
+            MouseEventKind::ScrollDown => {
+                if let State::Agent(scroll) = &mut self.state {
+                    *scroll = scroll.saturating_add(3);
+                } else if matches!(self.state, State::Normal) && inside(self.main_area) {
+                    self.scroll_by(3);
+                }
+            }
+            MouseEventKind::ScrollUp => {
+                if let State::Agent(scroll) = &mut self.state {
+                    *scroll = scroll.saturating_sub(3);
+                } else if matches!(self.state, State::Normal) && inside(self.main_area) {
+                    self.scroll_by(-3);
+                }
+            }
+            MouseEventKind::ScrollRight | MouseEventKind::ScrollLeft
+                if matches!(self.state, State::Normal) =>
+            {
                 let right = matches!(kind, MouseEventKind::ScrollRight);
                 let step = |v: &mut usize| {
                     if right {
@@ -485,16 +505,25 @@ impl App {
                 // The code: select the hunk, and highlight the identifier clicked, or
                 // stop highlighting when the click missed one.
                 None => {
-                    self.r.select_quietly(fi, hi);
-                    if let Some((li, ch)) = self.code_hit(fi, hi, col, sides) {
-                        let text = &self.r.files[fi].hunks[hi].lines[li].text;
-                        let ident = crate::nav::ident_at_char(text, ch);
-                        self.r.set_highlight(fi, ident);
+                    if fi < self.r.files.len() {
+                        self.r.select_quietly(fi, hi);
+                        if let Some((li, ch)) = self.code_hit(fi, hi, col, sides)
+                            && let Some(text) = self
+                                .r
+                                .files
+                                .get(fi)
+                                .and_then(|f| f.hunks.get(hi))
+                                .and_then(|h| h.lines.get(li))
+                                .map(|l| l.text.as_str())
+                        {
+                            let ident = crate::nav::ident_at_char(text, ch);
+                            self.r.set_highlight(fi, ident);
+                        }
                     }
                 }
             },
-            Some((fi, None, _)) => self.r.select_quietly(fi, 0),
-            None => {}
+            Some((fi, None, _)) if fi < self.r.files.len() => self.r.select_quietly(fi, 0),
+            Some((_, None, _)) | None => {}
         }
     }
 
@@ -531,7 +560,7 @@ impl App {
     /// The hunk line whose line number is at column `col` of a diff row, if any,
     /// along with whether it was hit on the right gutter in split view.
     fn gutter_hit(&self, fi: usize, col: u16, (left, right): diff::Pair) -> Option<(usize, bool)> {
-        let digits = super::render::digits(&self.r.files[fi]) as u16;
+        let digits = super::render::digits(self.r.files.get(fi)?) as u16;
         if !self.r.is_file_split(fi) {
             // Bar, then " old new ".
             return (col < 2 * digits + 4)
@@ -560,7 +589,8 @@ impl App {
         col: u16,
         (left, right): diff::Pair,
     ) -> Option<(usize, usize)> {
-        let digits = super::render::digits(&self.r.files[fi]) as u16;
+        let f = self.r.files.get(fi)?;
+        let digits = super::render::digits(f) as u16;
         let (li, start, hscroll) = if !self.r.is_file_split(fi) {
             // Bar, " old new ", sign.
             (left, 2 * digits + 6, self.hscroll_left)
@@ -576,11 +606,16 @@ impl App {
         };
         let li = li?;
         let cell = (col.checked_sub(start)? as usize) + hscroll;
-        let text = &self.r.files[fi].hunks[hi].lines[li].text;
+        let text = &f.hunks.get(hi)?.lines.get(li)?.text;
         let mut at = 0;
         for (ci, c) in text.chars().enumerate() {
-            at += if c == '\t' { 4 } else { 1 };
-            if cell < at {
+            let cw = if c == '\t' {
+                4
+            } else {
+                unicode_width::UnicodeWidthChar::width(c).unwrap_or(0)
+            };
+            at += cw;
+            if cw > 0 && cell < at {
                 return Some((li, ci));
             }
         }
@@ -865,6 +900,7 @@ impl App {
             return Action::None;
         };
         let len = self.inbox.as_ref().map_or(0, |i| i.items.len());
+        *sel = (*sel).min(len.saturating_sub(1));
         match k.code {
             KeyCode::Esc | KeyCode::Char('q' | 'I') => {
                 self.state = State::Normal;
@@ -932,7 +968,6 @@ pub(super) mod tests {
     use crate::review::Review;
     use crate::ui::Mode;
     use std::path::PathBuf;
-    use std::sync::mpsc;
 
     /// One file, a.rs, with one hunk: "a", "-b", "+c", "d", shown unified with
     /// three-digit line numbers, so the code starts at column 12.
@@ -960,7 +995,6 @@ pub(super) mod tests {
             new: n,
         };
         let r = Review::new(vec![f], false, Source::Worktree);
-        let (_tx, rx) = mpsc::channel();
         App {
             repo: PathBuf::new(),
             r,
@@ -971,7 +1005,7 @@ pub(super) mod tests {
             hscroll_right: 0,
             split_ratio: 0.5,
             flash: None,
-            hl_rx: rx,
+            hl_rx: crate::ui::HlReceiver::empty(),
             update_rx: None,
             result: None,
             quit: false,
@@ -993,6 +1027,8 @@ pub(super) mod tests {
             rail: crate::rail::Rail::default(),
             rail_rows: std::sync::Arc::default(),
             inbox: None,
+            pending_inbox_reload: false,
+            pending_inbox_hook: false,
         }
     }
 
@@ -1074,5 +1110,135 @@ pub(super) mod tests {
             &app.r.files[0].hunks[0].suggestions[0],
         );
         assert!(diff.contains("+d!"), "{diff}");
+    }
+
+    #[test]
+    fn click_after_empty_diff_and_stale_visible_does_not_panic() {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+
+        let mut app = test_app();
+        let mut term = Terminal::new(TestBackend::new(80, 12)).unwrap();
+        term.draw(|f| app.diff_view(f, Rect::new(0, 2, 80, 10)))
+            .unwrap();
+        assert!(!app.visible.is_empty());
+
+        // Transitioning to an empty file list clears `visible`.
+        app.r.files.clear();
+        term.draw(|f| app.diff_view(f, Rect::new(0, 2, 80, 10)))
+            .unwrap();
+        assert!(app.visible.is_empty());
+
+        // Even if `visible` somehow retains stale out-of-bounds indices, clicking
+        // the gutter or code pane must not panic.
+        app.visible
+            .push((0, Some(0), (Some(0), Some(0))));
+        app.mouse(MouseEventKind::Down(MouseButton::Left), 2, 2, false);
+        app.mouse(MouseEventKind::Down(MouseButton::Left), 12, 2, false);
+
+        // `load_empty_inbox` also clears stale `visible` and `line_drag`.
+        let mut app2 = test_app();
+        app2.line_drag = Some((0, 0, false));
+        app2.load_empty_inbox();
+        assert!(app2.visible.is_empty());
+        assert!(app2.line_drag.is_none());
+    }
+
+    #[test]
+    fn mouse_wheel_does_not_scroll_diff_while_modal_open() {
+        let mut app = test_app();
+        app.scroll = 5;
+        app.hscroll_left = 4;
+        app.hscroll_right = 4;
+
+        app.state = State::Help;
+        app.mouse(MouseEventKind::ScrollDown, 10, 3, false);
+        app.mouse(MouseEventKind::ScrollUp, 10, 3, false);
+        app.mouse(MouseEventKind::ScrollRight, 10, 3, false);
+        app.mouse(MouseEventKind::ScrollLeft, 10, 3, false);
+        assert_eq!(app.scroll, 5);
+        assert_eq!(app.hscroll_left, 4);
+        assert_eq!(app.hscroll_right, 4);
+
+        // State::Agent routes vertical wheel events to the modal, not the diff.
+        app.state = State::Agent(0);
+        app.mouse(MouseEventKind::ScrollDown, 10, 3, false);
+        assert!(matches!(app.state, State::Agent(3)));
+        assert_eq!(app.scroll, 5);
+        app.mouse(MouseEventKind::ScrollUp, 10, 3, false);
+        assert!(matches!(app.state, State::Agent(0)));
+        assert_eq!(app.scroll, 5);
+    }
+
+    #[test]
+    fn code_hit_accounts_for_wide_and_combining_unicode_chars() {
+        let old = "a\n";
+        let new = "あいう foo\ne\u{0301} bar\n";
+        let o = split_lines(old);
+        let n = split_lines(new);
+        let f = FileDiff {
+            path: "u.rs".into(),
+            old_path: None,
+            status: Status::Modified,
+            mode: crate::git::Mode::Regular,
+            binary: false,
+            new_exists: true,
+            old_bytes: old.into(),
+            new_bytes: new.into(),
+            hunks: compute_hunks(&o, &n),
+            hl: None,
+            file_mode: None,
+            old_mode: None,
+            note: String::new(),
+            split_ops: Vec::new(),
+            old: o,
+            new: n,
+        };
+        let mut app = test_app();
+        app.r = Review::new(vec![f], false, Source::Worktree);
+        // Line 1 is "+あいう foo" (del "a" is 0, add "あいう foo" is 1, add "é bar" is 2).
+        app.visible = vec![
+            (0, Some(0), (Some(0), Some(0))),
+            (0, Some(0), (Some(1), Some(1))),
+            (0, Some(0), (Some(2), Some(2))),
+        ];
+        // Unified 3-digit gutter: code starts at col 12.
+        // "あいう " takes 2+2+2+1 = 7 display cells, so "foo" starts at col 12 + 7 = 19.
+        app.mouse(MouseEventKind::Down(MouseButton::Left), 19, 3, false);
+        assert_eq!(app.r.highlight_in(0), Some("foo"));
+
+        // "e\u{0301} " takes 1+0+1 = 2 display cells, so "bar" starts at col 12 + 2 = 14.
+        app.mouse(MouseEventKind::Down(MouseButton::Left), 14, 4, false);
+        assert_eq!(app.r.highlight_in(0), Some("bar"));
+    }
+
+    #[test]
+    fn inbox_key_clamps_out_of_bounds_selection() {
+        let mut app = test_app();
+        let mut inbox = crate::inbox::Inbox::open(false);
+        inbox.items = (0..3)
+            .map(|i| crate::inbox::InboxItem {
+                id: format!("s{i}"),
+                short_id: format!("s{i}"),
+                repo_name: format!("repo-{i}"),
+                repo_root: PathBuf::from("."),
+                repos: vec![PathBuf::from(".")],
+                agent: "claude".into(),
+                summary: String::new(),
+                files: 1,
+                pending_hunks: 1,
+                high_flags: 0,
+                waiting_hook: false,
+                updated_at: 0,
+            })
+            .collect();
+        app.inbox = Some(inbox);
+        // Out-of-bounds selection (4 >= 3): clamping puts it at 2, then k/Up moves to 1.
+        app.state = State::Inbox(4);
+        app.handle(Event::Key(KeyEvent::new(
+            KeyCode::Char('k'),
+            KeyModifiers::NONE,
+        )));
+        assert!(matches!(app.state, State::Inbox(1)));
     }
 }

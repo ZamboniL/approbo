@@ -61,13 +61,14 @@ impl Tty {
         )?;
         // Lets us tell Ctrl+Enter from Enter, where the terminal supports it. crossterm
         // sends the query to stdout, so only ask when stdout is the terminal.
-        self.kbd = std::io::stdout().is_terminal()
+        let want_kbd = std::io::stdout().is_terminal()
             && matches!(terminal::supports_keyboard_enhancement(), Ok(true));
-        if self.kbd {
+        if want_kbd {
             execute!(
                 self.term.backend_mut(),
                 PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES)
             )?;
+            self.kbd = true;
         }
         // A fresh Terminal redraws everything on the next frame. (Terminal::clear would
         // ask the terminal for the cursor position, again through stdout.)
@@ -77,20 +78,26 @@ impl Tty {
 
     /// Put the terminal back the way it was.
     pub fn leave(&mut self) {
-        if self.kbd {
-            let _ = execute!(self.term.backend_mut(), PopKeyboardEnhancementFlags);
-        }
-        let _ = execute!(
-            self.term.backend_mut(),
-            DisableMouseCapture,
-            terminal::LeaveAlternateScreen,
-            cursor::Show
-        );
+        leave_writer(self.term.backend_mut(), &mut self.kbd);
         let _ = terminal::disable_raw_mode();
         if let Some(cp) = self.codepage.take() {
             console::restore(cp);
         }
     }
+}
+
+/// Write the terminal-restore escape sequences to `out`, clearing `*kbd` so
+/// `PopKeyboardEnhancementFlags` is never emitted twice without a matching push.
+fn leave_writer(out: &mut impl std::io::Write, kbd: &mut bool) {
+    if std::mem::take(kbd) {
+        let _ = execute!(out, PopKeyboardEnhancementFlags);
+    }
+    let _ = execute!(
+        out,
+        DisableMouseCapture,
+        terminal::LeaveAlternateScreen,
+        cursor::Show
+    );
 }
 
 impl Drop for Tty {
@@ -116,17 +123,36 @@ pub(super) fn install_panic_hook() {
     }));
 }
 
+/// Result of running an external editor while the TUI is suspended.
+pub(super) struct EditorRun<T> {
+    pub result: Result<T, String>,
+    /// Set if restoring raw mode / alternate screen failed after the editor exited.
+    pub tty_err: Option<String>,
+}
+
 /// Edit `text` in $VISUAL / $EDITOR (default vi, or notepad on Windows). An error if
 /// the editor failed.
-pub(super) fn run_editor(tty: &mut Tty, text: &str, ext: &str) -> Result<String, String> {
+pub(super) fn run_editor(tty: &mut Tty, text: &str, ext: &str) -> EditorRun<String> {
     let ext = if ext.is_empty() { "txt" } else { ext };
-    let mut tmp = tempfile::Builder::new()
+    let mut tmp = match tempfile::Builder::new()
         .prefix("verdict-")
         .suffix(&format!(".{ext}"))
         .tempfile()
-        .map_err(|e| format!("temp file: {e}"))?;
-    std::io::Write::write_all(&mut tmp, text.as_bytes())
-        .map_err(|e| format!("{}: {e}", tmp.path().display()))?;
+    {
+        Ok(t) => t,
+        Err(e) => {
+            return EditorRun {
+                result: Err(format!("temp file: {e}")),
+                tty_err: None,
+            };
+        }
+    };
+    if let Err(e) = std::io::Write::write_all(&mut tmp, text.as_bytes()) {
+        return EditorRun {
+            result: Err(format!("{}: {e}", tmp.path().display())),
+            tty_err: None,
+        };
+    }
     // Close the handle before launching the editor (Windows editors can't overwrite open handles).
     let path = tmp.into_temp_path();
     let fail = |e: std::io::Error| format!("{}: {e}", path.display());
@@ -143,17 +169,21 @@ pub(super) fn run_editor(tty: &mut Tty, text: &str, ext: &str) -> Result<String,
             .stderr(terminal_file(true)?)
             .status()
     })();
-    let _ = tty.enter();
+    let tty_err = tty
+        .enter()
+        .err()
+        .map(|e| format!("could not restore the terminal: {e}"));
     let out = std::fs::read_to_string(&path);
-    match status {
+    let result = match status {
         Ok(s) if s.success() => out.map_err(fail),
         Ok(s) => Err(format!("{editor} exited with {s}")),
         Err(e) => Err(format!("could not run {editor}: {e}")),
-    }
+    };
+    EditorRun { result, tty_err }
 }
 
 /// Open a source file at `file:line` in a terminal editor, suspending the TUI until it exits.
-pub(super) fn run_editor_plan(tty: &mut Tty, plan: &crate::nav::EditorPlan) -> Result<(), String> {
+pub(super) fn run_editor_plan(tty: &mut Tty, plan: &crate::nav::EditorPlan) -> EditorRun<()> {
     tty.leave();
     let status = (|| {
         std::process::Command::new(&plan.program)
@@ -163,12 +193,16 @@ pub(super) fn run_editor_plan(tty: &mut Tty, plan: &crate::nav::EditorPlan) -> R
             .stderr(terminal_file(true)?)
             .status()
     })();
-    let _ = tty.enter();
-    match status {
+    let tty_err = tty
+        .enter()
+        .err()
+        .map(|e| format!("could not restore the terminal: {e}"));
+    let result = match status {
         Ok(s) if s.success() => Ok(()),
         Ok(s) => Err(format!("{} exited with {s}", plan.name)),
         Err(e) => Err(format!("could not run {}: {e}", plan.name)),
-    }
+    };
+    EditorRun { result, tty_err }
 }
 
 /// `editor` on `path`, through the shell so the editor may carry arguments
@@ -183,14 +217,24 @@ fn editor_command(editor: &str, path: &std::path::Path) -> std::process::Command
     c
 }
 
+/// Format the raw command argument for `cmd /S /C` on Windows.
+///
+/// With `/S /C`, `cmd.exe` deterministically strips only the outer pair of `"`
+/// characters, preserving any quotes inside `editor` (e.g. `"C:\Program Files\...\code.cmd" --wait`)
+/// as well as the quotes around `path`.
+#[cfg(any(windows, test))]
+fn windows_editor_raw_arg(editor: &str, path: &std::path::Path) -> String {
+    format!("\"{editor} \"{}\"\"", path.display())
+}
+
 /// `editor` on `path`, through cmd so the editor may carry arguments. The temp
 /// file's path is ours and quoted; the editor comes from the reviewer's own setting.
 #[cfg(windows)]
 fn editor_command(editor: &str, path: &std::path::Path) -> std::process::Command {
     use std::os::windows::process::CommandExt;
     let mut c = std::process::Command::new("cmd");
-    c.arg("/C")
-        .raw_arg(format!("{editor} \"{}\"", path.display()));
+    c.args(["/S", "/C"])
+        .raw_arg(windows_editor_raw_arg(editor, path));
     c
 }
 
@@ -228,4 +272,49 @@ mod console {
 
     /// Nothing to restore.
     pub fn restore(_: u32) {}
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+
+    #[test]
+    fn windows_editor_raw_arg_preserves_quoted_editor_path() {
+        let path = Path::new(r"C:\tmp\verdict-1.md");
+        assert_eq!(
+            windows_editor_raw_arg(r#""C:\Program Files\VS Code\code.cmd" --wait"#, path),
+            r#"""C:\Program Files\VS Code\code.cmd" --wait "C:\tmp\verdict-1.md"""#
+        );
+        assert_eq!(
+            windows_editor_raw_arg("notepad", path),
+            r#""notepad "C:\tmp\verdict-1.md"""#
+        );
+    }
+
+    #[test]
+    fn leave_writer_clears_kbd_and_does_not_double_pop() {
+        let mut pop_seq = Vec::new();
+        execute!(&mut pop_seq, PopKeyboardEnhancementFlags).unwrap();
+        let pop_s = String::from_utf8(pop_seq).unwrap();
+
+        let mut kbd = true;
+        let mut first = Vec::new();
+        leave_writer(&mut first, &mut kbd);
+        assert!(!kbd);
+        let first_s = String::from_utf8_lossy(&first);
+        assert!(
+            first_s.contains(&pop_s),
+            "expected PopKeyboardEnhancementFlags ({pop_s:?}) on first leave: {first_s:?}"
+        );
+
+        let mut second = Vec::new();
+        leave_writer(&mut second, &mut kbd);
+        assert!(!kbd);
+        let second_s = String::from_utf8_lossy(&second);
+        assert!(
+            !second_s.contains(&pop_s),
+            "PopKeyboardEnhancementFlags emitted twice: {second_s:?}"
+        );
+    }
 }

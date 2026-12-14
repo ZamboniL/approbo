@@ -158,7 +158,7 @@ impl App {
         if self.r.wants_commit() {
             spans.push(Span::styled(" · commit on submit (o)", fg(pal::GREEN)));
         }
-        if !brief::sections(&self.r).is_empty() {
+        if brief::has_sections(&self.r) {
             spans.push(Span::styled(" · t: the turn", fg(pal::ACCENT)));
         }
         let submit = match (self.mode, self.r.will_send()) {
@@ -455,7 +455,7 @@ impl App {
             .map(|&c| if c == '\n' { '↵' } else { c })
             .collect();
         let cw = |c: &char| c.width().unwrap_or(0);
-        let room = area.width.saturating_sub(pw + 1).max(1) as usize;
+        let room = area.width.saturating_sub(pw.saturating_add(1)).max(1) as usize;
         let mut start = inp.cur;
         let mut before = 0;
         while start > 0 && before + cw(&shown[start - 1]) <= room {
@@ -480,10 +480,16 @@ impl App {
             ]),
             area,
         );
-        f.set_cursor_position(Position {
-            x: area.x.saturating_add(pw).saturating_add(cells(before)),
-            y: area.y,
-        });
+        if area.width > 0 {
+            f.set_cursor_position(Position {
+                x: area
+                    .x
+                    .saturating_add(pw)
+                    .saturating_add(cells(before))
+                    .min(area.right().saturating_sub(1)),
+                y: area.y,
+            });
+        }
     }
 
     fn submit_question(&self) -> String {
@@ -615,7 +621,17 @@ impl App {
             );
         };
         let (a, b) = l.range();
-        let what = self.r.files[l.fi].hunks[l.hi].lines_label(a, b);
+        let Some(what) = self
+            .r
+            .files
+            .get(l.fi)
+            .and_then(|f| f.hunks.get(l.hi))
+            .map(|h| h.lines_label(a, b))
+        else {
+            return hint(
+                " j/k move · / find · Ctrl+P jump · a/r/c/w decide · p split · E suggest · ? help · S submit",
+            );
+        };
         Line::from(vec![
             Span::styled(
                 format!(" Lines {what} "),
@@ -628,27 +644,36 @@ impl App {
         ])
     }
 
-    fn prompt(&self, t: Target) -> String {
+    pub(super) fn prompt(&self, t: Target) -> String {
         match t {
             Target::General => "Message to the agent: ".into(),
             Target::Rules => format!("Rules for {}, one per line: ", self.r.cfg.rules_file),
-            Target::File(fi) => match self.r.files[fi].file_mode {
+            Target::File(fi) => match self.r.files.get(fi).and_then(|f| f.file_mode) {
                 Some(Decision::Reject) => "Why reject the whole file? ".into(),
                 _ => "Comment on the file: ".into(),
             },
             Target::Line(fi, hi, ci) => {
-                let h = &self.r.files[fi].hunks[hi];
-                let c = &h.comments[ci];
-                format!("Comment on {}: ", h.lines_label(c.first, c.last))
+                if let Some(h) = self.r.files.get(fi).and_then(|f| f.hunks.get(hi))
+                    && let Some(c) = h.comments.get(ci)
+                {
+                    format!("Comment on {}: ", h.lines_label(c.first, c.last))
+                } else {
+                    "Comment on lines: ".into()
+                }
             }
             Target::Hunk(fi, hi) => {
-                let f = &self.r.files[fi];
+                let Some(f) = self.r.files.get(fi) else {
+                    return "Comment on hunk: ".into();
+                };
+                let Some(h) = f.hunks.get(hi) else {
+                    return "Comment on hunk: ".into();
+                };
                 let n = if f.hunks.len() > 1 {
                     format!(" {}/{}", hi + 1, f.hunks.len())
                 } else {
                     String::new()
                 };
-                match f.hunks[hi].decision {
+                match h.decision {
                     Decision::Reject if f.file_mode == Some(Decision::Reject) => {
                         format!("Extra detail for hunk{n} (optional): ")
                     }
@@ -1211,11 +1236,18 @@ fn inbox_box(f: &mut Frame, area: Rect, inbox: &crate::inbox::Inbox, sel: usize)
         );
         return;
     }
+    let visible = usize::from(inner.height);
+    if visible == 0 {
+        return;
+    }
+    let sel = sel.min(inbox.items.len() - 1);
+    let start = sel.saturating_sub(visible.saturating_sub(1));
     let rows: Vec<Line> = inbox
         .items
         .iter()
         .enumerate()
-        .take(usize::from(inner.height))
+        .skip(start)
+        .take(visible)
         .map(|(i, item)| {
             let is_sel = i == sel;
             let is_active = inbox.active_id.as_deref() == Some(item.id.as_str());
@@ -1294,7 +1326,8 @@ fn suggest_box(f: &mut Frame, area: Rect, ed: &mut SuggestEditor) {
     let [code_area, foot_area] =
         Layout::vertical([Constraint::Min(1), Constraint::Length(1)]).areas(inner);
 
-    let gutter_w = 5usize; // "123  "
+    let num_w = ed.lines.len().to_string().len().max(3);
+    let gutter_w = num_w + 2; // "<num>  "
     let text_w = usize::from(code_area.width).saturating_sub(gutter_w).max(1);
     let cur_prefix: String = ed.lines[ed.row].chars().take(ed.col).collect();
     let cur_disp_x = cur_prefix.width();
@@ -1310,7 +1343,7 @@ fn suggest_box(f: &mut Frame, area: Rect, ed: &mut SuggestEditor) {
             let sliced = slice_cols(line, h_off, text_w);
             let num_col = if idx == ed.row { pal::ACCENT } else { pal::DIM };
             Line::from(vec![
-                Span::styled(format!("{:>3}  ", idx + 1), fg(num_col)),
+                Span::styled(format!("{:>num_w$}  ", idx + 1), fg(num_col)),
                 Span::styled(sliced, fg(pal::TEXT)),
             ])
         })
@@ -1345,7 +1378,14 @@ fn slice_cols(s: &str, skip: usize, width: usize) -> String {
         if col >= skip + width {
             break;
         }
-        if col >= skip && col + cw <= skip + width {
+        if col < skip {
+            // A wide character straddles the left boundary: pad the remaining
+            // visible cell(s) with spaces so subsequent columns stay aligned.
+            let pad = (col + cw - skip).min(width);
+            for _ in 0..pad {
+                out.push(' ');
+            }
+        } else if col + cw <= skip + width {
             out.push(ch);
         }
         col += cw;
@@ -1393,7 +1433,7 @@ mod tests {
             hscroll_right: 0,
             split_ratio: 0.5,
             flash: None,
-            hl_rx: std::sync::mpsc::channel().1,
+            hl_rx: crate::ui::HlReceiver::empty(),
             update_rx: None,
             result: None,
             quit: false,
@@ -1410,6 +1450,8 @@ mod tests {
             rail: crate::rail::Rail::default(),
             rail_rows: std::sync::Arc::default(),
             inbox: None,
+            pending_inbox_reload: false,
+            pending_inbox_hook: false,
         };
         let mut term = Terminal::new(TestBackend::new(60, 1)).unwrap();
         term.draw(|f| app.text_box(f, Rect::new(0, 0, 60, 1), &inp))
@@ -1419,5 +1461,104 @@ mod tests {
         let cursor = term.backend_mut().get_cursor_position().unwrap();
         assert!(end.is_some(), "last character not shown: {shown:?}");
         assert_eq!(cursor.x, end.unwrap() + 2);
+    }
+
+    #[test]
+    fn text_box_clamps_cursor_on_narrow_terminal() {
+        use ratatui::Terminal;
+        use ratatui::backend::{Backend, TestBackend};
+
+        let app = super::super::input::tests::test_app();
+        let inp = Input {
+            target: Target::General,
+            buf: "hello".chars().collect(),
+            cur: 5,
+            reason: None,
+        };
+        let mut term = Terminal::new(TestBackend::new(8, 1)).unwrap();
+        term.draw(|f| app.text_box(f, Rect::new(0, 0, 8, 1), &inp))
+            .unwrap();
+        let cursor = term.backend_mut().get_cursor_position().unwrap();
+        assert!(cursor.x < 8, "cursor {} escaped narrow area", cursor.x);
+    }
+
+    #[test]
+    fn slice_cols_pads_split_wide_char_and_suggest_box_aligns_wide_and_large_gutter() {
+        use crate::review::SuggestTarget;
+        use ratatui::Terminal;
+        use ratatui::backend::{Backend, TestBackend};
+
+        // Splitting a 2-cell char at skip=1 emits a space for its remaining cell.
+        assert_eq!(slice_cols("あabc", 1, 4), " abc");
+        assert_eq!(slice_cols("あいう", 1, 4), " い");
+
+        // Suggest box with 1005 lines uses a 4-digit gutter ("1004  " = 6 cols).
+        let mut ed = SuggestEditor::new(SuggestTarget {
+            fi: 0,
+            hi: 0,
+            range: Some((0, 0)),
+            original: String::new(),
+            prefill: (0..1005).map(|_| "abcd").collect::<Vec<_>>().join("\n"),
+            existing: None,
+        });
+        ed.row = 1003;
+        ed.col = 2;
+        let mut term = Terminal::new(TestBackend::new(80, 20)).unwrap();
+        term.draw(|f| suggest_box(f, Rect::new(0, 0, 80, 20), &mut ed))
+            .unwrap();
+        let buf = term.backend().buffer().clone();
+        let cursor = term.backend_mut().get_cursor_position().unwrap();
+        let row_text: String = (0..80)
+            .map(|x| buf[(x, cursor.y)].symbol())
+            .collect();
+        assert!(row_text.contains("1004  abcd"), "row was: {row_text:?}");
+        // The cell under the cursor should be 'c' (col 2 of "abcd").
+        assert_eq!(buf[(cursor.x, cursor.y)].symbol(), "c");
+    }
+
+    #[test]
+    fn inbox_box_scrolls_selected_item_into_view_and_clamps_oob_sel() {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+        use std::path::PathBuf;
+
+        let mut inbox = crate::inbox::Inbox::open(false);
+        inbox.items = (0..12)
+            .map(|i| crate::inbox::InboxItem {
+                id: format!("id-{i}"),
+                short_id: format!("id-{i}"),
+                repo_name: format!("repo-{i:02}"),
+                repo_root: PathBuf::from("."),
+                repos: vec![PathBuf::from(".")],
+                agent: "claude".into(),
+                summary: String::new(),
+                files: 1,
+                pending_hunks: 1,
+                high_flags: 0,
+                waiting_hook: false,
+                updated_at: 0,
+            })
+            .collect();
+
+        // Height 12 -> modal height 8 -> inner height 6 (< 12 items).
+        let mut term = Terminal::new(TestBackend::new(80, 12)).unwrap();
+        term.draw(|f| inbox_box(f, Rect::new(0, 0, 80, 12), &inbox, 10))
+            .unwrap();
+        let buf = term.backend().buffer().clone();
+        let all: String = (0..12)
+            .map(|y| (0..80).map(|x| buf[(x, y)].symbol()).collect::<String>())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(all.contains("repo-10"), "selected row clipped: {all}");
+
+        // Out-of-bounds sel (99) clamps to the last item ("repo-11").
+        term.draw(|f| inbox_box(f, Rect::new(0, 0, 80, 12), &inbox, 99))
+            .unwrap();
+        let buf2 = term.backend().buffer().clone();
+        let all2: String = (0..12)
+            .map(|y| (0..80).map(|x| buf2[(x, y)].symbol()).collect::<String>())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(all2.contains("repo-11"), "clamped row missing: {all2}");
     }
 }
