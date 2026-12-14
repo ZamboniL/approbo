@@ -1916,6 +1916,15 @@ impl Review {
         diff::counts(&self.files)
     }
 
+    /// How many files still have at least one undecided hunk: what is left to review.
+    #[cfg(any(feature = "gui", test))]
+    pub fn files_pending(&self) -> usize {
+        self.files
+            .iter()
+            .filter(|f| f.hunks.iter().any(|h| h.decision == Decision::Pending))
+            .count()
+    }
+
     /// How many lines were added and removed.
     pub fn line_stats(&self) -> diff::LineStats {
         diff::line_stats(&self.files)
@@ -2248,6 +2257,19 @@ pub(crate) mod tests {
         let mut r = review();
         r.files[1].binary = true;
         assert_eq!(r.toggle_full(1), Effect::Binary);
+    }
+
+    #[test]
+    fn files_pending_counts_files_with_an_undecided_hunk() {
+        let mut r = review();
+        assert_eq!(r.files_pending(), 2);
+        // a.txt has two hunks: deciding one leaves the file pending.
+        r.set_decision(Approve);
+        assert_eq!(r.files_pending(), 2);
+        r.file_action(0, Approve);
+        assert_eq!(r.files_pending(), 1);
+        r.file_action(1, Approve);
+        assert_eq!(r.files_pending(), 0);
     }
 
     #[test]
