@@ -29,15 +29,41 @@ impl CompiledSearch {
         if query.is_empty() {
             return Ok(None);
         }
-        let core = if opts.regex {
-            query.to_owned()
+        let pattern = if opts.regex {
+            let core_re = RegexBuilder::new(query)
+                .case_insensitive(!opts.case_sensitive)
+                .build()
+                .map_err(|e| short_regex_err(&e))?;
+            if !opts.whole_word {
+                return Ok(Some(Self { re: core_re }));
+            }
+            let wrapped = format!(r"\b(?:{query})\b");
+            if let Ok(re) = RegexBuilder::new(&wrapped)
+                .case_insensitive(!opts.case_sensitive)
+                .build()
+            {
+                return Ok(Some(Self { re }));
+            }
+            // A `(?x)` trailing `#` comment swallows the closing `)`: terminate
+            // the comment with an actual newline before `)` (ignored in `(?x)`).
+            format!("\\b(?:{query}\n)\\b")
         } else {
-            regex::escape(query)
-        };
-        let pattern = if opts.whole_word {
-            format!(r"\b(?:{core})\b")
-        } else {
-            core
+            let core = regex::escape(query);
+            if opts.whole_word {
+                let lead = if query.chars().next().is_some_and(is_word_char) {
+                    r"\b"
+                } else {
+                    ""
+                };
+                let trail = if query.chars().next_back().is_some_and(is_word_char) {
+                    r"\b"
+                } else {
+                    ""
+                };
+                format!("{lead}(?:{core}){trail}")
+            } else {
+                core
+            }
         };
         let re = RegexBuilder::new(&pattern)
             .case_insensitive(!opts.case_sensitive)
@@ -83,6 +109,10 @@ impl CompiledSearch {
         }
         out
     }
+}
+
+fn is_word_char(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
 }
 
 fn short_regex_err(e: &regex::Error) -> String {
@@ -181,10 +211,7 @@ impl Search {
             Ok(None) => {}
             Err(e) => self.error = Some(e),
         }
-        self.current = match self.matches.len() {
-            0 => 0,
-            n => self.current % n,
-        };
+        self.current = self.current.min(self.matches.len().saturating_sub(1));
     }
 
     /// Move `delta` matches on, wrapping at either end. False when nothing matches.
@@ -193,7 +220,8 @@ impl Search {
         if n == 0 {
             return false;
         }
-        self.current = (self.current as isize + delta).rem_euclid(n as isize) as usize;
+        self.current =
+            (self.current.min(n - 1) as i128 + delta as i128).rem_euclid(n as i128) as usize;
         true
     }
 
@@ -393,5 +421,89 @@ mod tests {
         s.open(&r.files);
         assert_eq!(s.matches.len(), 2);
         assert_eq!(s.current(), 1);
+    }
+
+    #[test]
+    fn whole_word_punctuation_queries_match_without_spurious_boundaries() {
+        let opts = SearchOpts {
+            whole_word: true,
+            ..Default::default()
+        };
+        let call = CompiledSearch::compile("foo()", opts).unwrap().unwrap();
+        assert_eq!(call.count("foo();"), 1);
+        assert_eq!(call.count("x foo() y"), 1);
+        assert_eq!(call.count("barfoo()"), 0);
+
+        let path = CompiledSearch::compile("::bar", opts).unwrap().unwrap();
+        assert_eq!(path.count("use ::bar;"), 1);
+        assert_eq!(path.count("crate::bar"), 1);
+        assert_eq!(path.count("::bar2"), 0);
+
+        let eq = CompiledSearch::compile("==", opts).unwrap().unwrap();
+        assert_eq!(eq.count("a == b"), 1);
+        assert_eq!(eq.count("a==b"), 1);
+    }
+
+    #[test]
+    fn whole_word_regex_with_extended_mode_trailing_comment_compiles_and_matches() {
+        let opts = SearchOpts {
+            regex: true,
+            whole_word: true,
+            ..Default::default()
+        };
+        let s = CompiledSearch::compile("(?x) foo # trailing comment", opts)
+            .unwrap()
+            .unwrap();
+        assert_eq!(s.count("let foo = foobar;"), 1);
+        assert_eq!(s.find_byte_ranges("let foo = foobar;"), vec![4..7]);
+
+        // Normal whole-word regex without (?x) must still match single-line text.
+        let plain = CompiledSearch::compile("foo|bar", opts).unwrap().unwrap();
+        assert_eq!(plain.count("foo bar baz"), 2);
+    }
+
+    #[test]
+    fn recompute_clamps_current_when_match_count_shrinks() {
+        let mut r = crate::review::tests::review();
+        r.files[1].hunks[0].lines[1].text = "y-y-y-y-y".into();
+        let mut s = Search {
+            query: "y".into(),
+            ..Default::default()
+        };
+        s.open(&r.files);
+        assert_eq!(s.matches().len(), 5);
+        // Move to the last match (index 4).
+        assert!(s.step(-1));
+        assert_eq!(s.current(), 4);
+
+        // Shrink matches from 5 to 3: cursor clamps to index 2 (not 4 % 3 == 1).
+        r.files[1].hunks[0].lines[1].text = "y-y-y".into();
+        s.recompute(&r.files);
+        assert_eq!(s.matches().len(), 3);
+        assert_eq!(s.current(), 2);
+
+        // Shrink to 0: cursor clamps to 0.
+        r.files[1].hunks[0].lines[1].text = "none".into();
+        s.recompute(&r.files);
+        assert_eq!(s.matches().len(), 0);
+        assert_eq!(s.current(), 0);
+    }
+
+    #[test]
+    fn step_handles_extreme_deltas_without_overflow() {
+        let mut r = crate::review::tests::review();
+        r.files[1].hunks[0].lines[1].text = "y-y-y".into();
+        let mut s = Search {
+            query: "y".into(),
+            ..Default::default()
+        };
+        s.open(&r.files);
+        assert!(s.step(1));
+        assert_eq!(s.current(), 1);
+
+        assert!(s.step(isize::MAX));
+        assert!(s.current() < 3);
+        assert!(s.step(isize::MIN));
+        assert!(s.current() < 3);
     }
 }

@@ -9,9 +9,7 @@ use crate::review::Review;
 use crate::risk::Insight;
 use globset::GlobBuilder;
 use std::cell::RefCell;
-use std::collections::hash_map::DefaultHasher;
 use std::collections::{BTreeMap, HashSet};
-use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
 /// The file rail's layout and filters, kept the same way by both interfaces.
@@ -51,7 +49,7 @@ struct RailCacheKey {
     dirs_gen: u64,
     file_count: usize,
     folded_count: usize,
-    review_hash: u64,
+    view_rev: u64,
 }
 
 impl RailCacheKey {
@@ -62,7 +60,7 @@ impl RailCacheKey {
         dirs_gen: u64,
         file_count: usize,
         folded_count: usize,
-        review_hash: u64,
+        view_rev: u64,
     ) -> bool {
         self.tree == tree
             && self.undecided_only == filter.undecided_only
@@ -70,46 +68,14 @@ impl RailCacheKey {
             && self.dirs_gen == dirs_gen
             && self.file_count == file_count
             && self.folded_count == folded_count
-            && self.review_hash == review_hash
+            && self.view_rev == view_rev
             && self.path_query == filter.path_query
     }
-}
-
-fn review_fingerprint(r: &Review) -> u64 {
-    let mut h = DefaultHasher::new();
-    for (fi, f) in r.files.iter().enumerate() {
-        f.path.hash(&mut h);
-        f.old_path.hash(&mut h);
-        let mut decided = 0usize;
-        let mut has_pending = false;
-        let mut has_reject = false;
-        for hunk in &f.hunks {
-            if hunk.decision == Decision::Pending {
-                has_pending = true;
-            } else {
-                decided += 1;
-                if hunk.decision == Decision::Reject {
-                    has_reject = true;
-                }
-            }
-        }
-        f.hunks.len().hash(&mut h);
-        decided.hash(&mut h);
-        has_pending.hash(&mut h);
-        has_reject.hash(&mut h);
-        r.insight
-            .get(fi)
-            .is_some_and(|i| !i.flags.is_empty())
-            .hash(&mut h);
-        r.collapsed.contains(&fi).hash(&mut h);
-    }
-    h.finish()
 }
 
 impl Rail {
     /// The rows to show for `r`'s files, and how many files pass the filters.
     pub fn rows(&self, r: &Review) -> (Arc<[RailRow]>, usize) {
-        let review_hash = review_fingerprint(r);
         let mut cache = self.cache.borrow_mut();
         if cache.key.as_ref().is_some_and(|k| {
             k.matches(
@@ -118,7 +84,7 @@ impl Rail {
                 self.dirs_gen,
                 r.files.len(),
                 r.collapsed.len(),
-                review_hash,
+                r.view_rev,
             )
         }) {
             return (Arc::clone(&cache.rows), cache.shown);
@@ -152,7 +118,7 @@ impl Rail {
             dirs_gen: self.dirs_gen,
             file_count: r.files.len(),
             folded_count: r.collapsed.len(),
-            review_hash,
+            view_rev: r.view_rev,
         });
         cache.rows = Arc::clone(&rows);
         cache.shown = shown;
@@ -245,9 +211,9 @@ impl PathMatcher {
         if q.is_empty() {
             return Self::All;
         }
-        let is_glob = q.contains('*') || q.contains('?') || q.contains('[') || q.contains('{');
+        let is_glob = q.contains('*') || q.contains('?');
         if !is_glob {
-            return Self::Substring(q.to_ascii_lowercase());
+            return Self::Substring(q.to_lowercase());
         }
         let mut matchers = Vec::new();
         let mut push = |pat: &str| {
@@ -265,7 +231,7 @@ impl PathMatcher {
             push(&format!("**/{q}"));
         }
         if matchers.is_empty() {
-            Self::Substring(q.to_ascii_lowercase())
+            Self::Substring(q.to_lowercase())
         } else {
             Self::Globs(matchers)
         }
@@ -275,8 +241,8 @@ impl PathMatcher {
         match self {
             Self::All => true,
             Self::Substring(needle) => {
-                contains_ascii_ignore_case(path, needle)
-                    || old_path.is_some_and(|o| contains_ascii_ignore_case(o, needle))
+                contains_ignore_case(path, needle)
+                    || old_path.is_some_and(|o| contains_ignore_case(o, needle))
             }
             Self::Globs(globs) => globs
                 .iter()
@@ -285,14 +251,18 @@ impl PathMatcher {
     }
 }
 
-fn contains_ascii_ignore_case(haystack: &str, needle_lower: &str) -> bool {
-    let h = haystack.as_bytes();
-    let n = needle_lower.as_bytes();
-    if n.is_empty() {
+fn contains_ignore_case(haystack: &str, needle_lower: &str) -> bool {
+    if needle_lower.is_empty() {
         return true;
     }
-    h.windows(n.len())
-        .any(|w| w.iter().zip(n).all(|(&a, &b)| a.to_ascii_lowercase() == b))
+    if haystack.is_ascii() && needle_lower.is_ascii() {
+        let h = haystack.as_bytes();
+        let n = needle_lower.as_bytes();
+        return h
+            .windows(n.len())
+            .any(|w| w.iter().zip(n).all(|(&a, &b)| a.to_ascii_lowercase() == b));
+    }
+    haystack.to_lowercase().contains(needle_lower)
 }
 
 /// One visible row in the file rail (either a directory header or a file entry).
@@ -410,7 +380,7 @@ fn emit_children(
             format!("{prefix}/{name}")
         };
         let mut cur = child;
-        while cur.files.is_empty() && cur.dirs.len() == 1 {
+        while !collapsed_dirs.contains(&full_path) && cur.files.is_empty() && cur.dirs.len() == 1 {
             let (next_name, next_node) = cur.dirs.iter_mut().next().unwrap();
             label.push('/');
             label.push_str(next_name);
@@ -681,6 +651,7 @@ mod tests {
 
         // Changing a hunk decision invalidates the rows cache, but keeps the compiled glob matcher.
         r.files[0].hunks[0].decision = Decision::Approve;
+        r.touch();
         let (rows3, _) = rail.rows(&r);
         assert!(!Arc::ptr_eq(&rows1, &rows3));
         assert_eq!(rail.cache.borrow().row_builds, 2);
@@ -697,6 +668,7 @@ mod tests {
         // Folding a file invalidates the rows cache (updating `all_folded`).
         r.collapsed.insert(0);
         r.collapsed.insert(1);
+        r.touch_view();
         let (rows4, _) = rail.rows(&r);
         assert_eq!(rail.cache.borrow().row_builds, 3);
         assert_eq!(rail.cache.borrow().matcher_compiles, 1);
@@ -715,5 +687,127 @@ mod tests {
         assert_eq!(rows5.as_ref(), &[RailRow::File { fi: 2, depth: 0 }]);
         assert_eq!(rail.cache.borrow().row_builds, 4);
         assert_eq!(rail.cache.borrow().matcher_compiles, 2);
+    }
+
+    #[test]
+    fn path_matcher_treats_brackets_and_braces_as_literals_and_folds_unicode_case() {
+        let files = vec![
+            fake_file("app/users/[id]/page.tsx", &[Decision::Pending]),
+            fake_file("src/routes/{locale}/index.ts", &[Decision::Pending]),
+            fake_file("docs/CAFÉ.md", &[Decision::Pending]),
+        ];
+        let insights = vec![Insight::default(); files.len()];
+
+        let f_bracket = RailFilter {
+            path_query: "[id]".into(),
+            ..Default::default()
+        };
+        assert_eq!(f_bracket.filter_files(&files, &insights), vec![0]);
+
+        let f_brace = RailFilter {
+            path_query: "{locale}".into(),
+            ..Default::default()
+        };
+        assert_eq!(f_brace.filter_files(&files, &insights), vec![1]);
+
+        let f_unicode = RailFilter {
+            path_query: "café".into(),
+            ..Default::default()
+        };
+        assert_eq!(f_unicode.filter_files(&files, &insights), vec![2]);
+
+        let f_glob = RailFilter {
+            path_query: "*/*.tsx".into(),
+            ..Default::default()
+        };
+        assert_eq!(f_glob.filter_files(&files, &insights), vec![0]);
+    }
+
+    #[test]
+    fn collapsed_parent_dir_stays_collapsed_when_filter_leaves_single_child() {
+        let r = Review::new(
+            vec![
+                fake_file("src/a/foo.rs", &[Decision::Pending]),
+                fake_file("src/b/bar.rs", &[Decision::Pending]),
+            ],
+            false,
+            crate::git::Source::Worktree,
+        );
+        let mut rail = Rail {
+            tree: true,
+            ..Default::default()
+        };
+        rail.toggle_dir("src");
+        assert_eq!(rail.rows(&r).0.len(), 1);
+
+        // Filtering down to a single child under `src` must not compact past
+        // the collapsed `src` directory and unexpectedly expand it.
+        rail.filter.path_query = "foo".into();
+        let (rows, shown) = rail.rows(&r);
+        assert_eq!(shown, 1);
+        assert_eq!(rows.len(), 1);
+        assert!(matches!(
+            &rows[0],
+            RailRow::Dir {
+                path,
+                collapsed: true,
+                file_indices,
+                ..
+            } if path == "src" && file_indices == &[0]
+        ));
+
+        // Toggling `src` expands it again cleanly.
+        rail.toggle_dir("src");
+        let (rows_open, _) = rail.rows(&r);
+        assert_eq!(rows_open.len(), 2);
+        assert!(matches!(
+            &rows_open[0],
+            RailRow::Dir {
+                path,
+                collapsed: false,
+                ..
+            } if path == "src/a"
+        ));
+        assert_eq!(rows_open[1], RailRow::File { fi: 0, depth: 1 });
+    }
+
+    #[test]
+    fn rail_rows_cache_keys_on_view_rev_without_recomputing_fingerprint() {
+        let mut r = Review::new(
+            vec![
+                fake_file("src/a.rs", &[Decision::Pending]),
+                fake_file("src/b.rs", &[Decision::Pending]),
+            ],
+            false,
+            crate::git::Source::Worktree,
+        );
+        let rail = Rail {
+            tree: true,
+            ..Default::default()
+        };
+        let (rows1, _) = rail.rows(&r);
+        assert_eq!(rail.cache.borrow().row_builds, 1);
+
+        // Mutating a hunk decision without bumping `view_rev` demonstrates that
+        // `Rail::rows` hits the O(1) `view_rev` cache rather than scanning all
+        // hunks every frame.
+        r.files[0].hunks[0].decision = Decision::Approve;
+        let (rows2, _) = rail.rows(&r);
+        assert!(Arc::ptr_eq(&rows1, &rows2));
+        assert_eq!(rail.cache.borrow().row_builds, 1);
+
+        // Bumping `view_rev` invalidates the cache and reflects the updated decision.
+        r.touch();
+        let (rows3, _) = rail.rows(&r);
+        assert!(!Arc::ptr_eq(&rows1, &rows3));
+        assert_eq!(rail.cache.borrow().row_builds, 2);
+        assert!(matches!(
+            &rows3[0],
+            RailRow::Dir {
+                decided: 1,
+                total: 2,
+                ..
+            }
+        ));
     }
 }

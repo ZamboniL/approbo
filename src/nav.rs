@@ -548,7 +548,7 @@ fn classify_hits(
     repo: &Path,
     symbol: &str,
     origin_ext: Option<&str>,
-    mut raw_hits: Vec<GrepHit>,
+    raw_hits: Vec<GrepHit>,
 ) -> PeekResult {
     let mut res = PeekResult {
         symbol: symbol.to_owned(),
@@ -561,25 +561,27 @@ fn classify_hits(
     let max_refs = 120usize;
 
     // Sort hits so same-extension files come first, then by path & line.
-    raw_hits.sort_by(|a, b| {
-        let ext_rank = |p: &str| {
-            let e = Path::new(p)
-                .extension()
-                .and_then(|s| s.to_str())
-                .unwrap_or("");
-            if origin_ext.is_some_and(|oe| !oe.is_empty() && oe.eq_ignore_ascii_case(e)) {
-                0u8
-            } else {
-                1u8
-            }
-        };
-        ext_rank(&a.0)
-            .cmp(&ext_rank(&b.0))
-            .then_with(|| a.0.cmp(&b.0))
-            .then_with(|| a.1.cmp(&b.1))
+    // Precompute the same-extension flag once per hit rather than calling Path::extension on every comparison.
+    let origin_ext = origin_ext.filter(|e| !e.is_empty());
+    let mut ranked: Vec<(bool, GrepHit)> = raw_hits
+        .into_iter()
+        .map(|hit| {
+            let other_ext = !origin_ext.is_some_and(|oe| {
+                Path::new(&hit.0)
+                    .extension()
+                    .and_then(|s| s.to_str())
+                    .is_some_and(|e| oe.eq_ignore_ascii_case(e))
+            });
+            (other_ext, hit)
+        })
+        .collect();
+    ranked.sort_by(|a, b| {
+        a.0.cmp(&b.0)
+            .then_with(|| a.1.0.cmp(&b.1.0))
+            .then_with(|| a.1.1.cmp(&b.1.1))
     });
 
-    for (path, line_no, content) in raw_hits {
+    for (_, (path, line_no, content)) in ranked {
         if res.defs.len() >= max_defs && res.refs.len() >= max_refs {
             res.truncated = true;
             break;
@@ -615,40 +617,56 @@ fn classify_hits(
     res
 }
 
+/// Maximum raw hits streamed from `rg` / `git grep` before stopping early.
+const MAX_GREP_HITS: usize = 5_000;
+/// Maximum bytes kept per matched line from grep stdout (caps minified lines).
+const MAX_GREP_LINE_BYTES: usize = 16 * 1024;
+
 /// Search with ripgrep: fast, and it skips what `.gitignore` ignores. `None` when `rg`
 /// isn't installed or fails, so the caller falls back to [`grep_git`]. It searches the
 /// same files `git grep --untracked` does: hidden ones too, but not `.git` itself.
 fn grep_rg(repo: &Path, symbol: &str) -> Option<Vec<GrepHit>> {
-    let out = Command::new("rg")
-        .current_dir(repo)
-        .args([
-            // The user's ripgreprc could change the output (`--column`, `--json`).
-            "--no-config",
-            "--no-heading",
-            "--line-number",
-            "--null",
-            "--color=never",
-            "--hidden",
-            "--glob=!.git",
-            "--fixed-strings",
-            "--word-regexp",
-            "--max-filesize=1M",
-            "--",
-            symbol,
-        ])
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .ok()?;
-    // 1 is "no match".
-    (out.status.success() || out.status.code() == Some(1)).then(|| parse_grep(&out.stdout))
+    let mut cmd = Command::new("rg");
+    cmd.current_dir(repo).args([
+        // The user's ripgreprc could change the output (`--column`, `--json`).
+        "--no-config",
+        "--no-heading",
+        "--line-number",
+        "--null",
+        "--color=never",
+        "--hidden",
+        "--glob=!.git",
+        "--fixed-strings",
+        "--word-regexp",
+        "--max-filesize=1M",
+        "--",
+        symbol,
+    ]);
+    grep_rg_cmd(cmd)
+}
+
+fn grep_rg_cmd(cmd: Command) -> Option<Vec<GrepHit>> {
+    let (hits, capped, status) = run_grep_stream(cmd)?;
+    // 0 = matches found, 1 = no match, 2 = partial error (e.g. unreadable path)
+    // where valid matches may still have been emitted.
+    if capped
+        || status.success()
+        || status.code() == Some(1)
+        || (status.code() == Some(2) && !hits.is_empty())
+    {
+        Some(hits)
+    } else {
+        None
+    }
 }
 
 /// Search with `git grep`, which every repository verdict reviews has.
 fn grep_git(repo: &Path, symbol: &str) -> Vec<GrepHit> {
-    let out = crate::git::run(
-        repo,
-        &[
+    let mut cmd = Command::new("git");
+    cmd.arg("-C")
+        .arg(repo)
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .args([
             "grep",
             "-n",
             "-z",
@@ -658,27 +676,103 @@ fn grep_git(repo: &Path, symbol: &str) -> Vec<GrepHit> {
             "-F",
             "-e",
             symbol,
-        ],
-    )
-    .unwrap_or_default();
-    parse_grep(&out)
+        ]);
+    let Some((hits, capped, status)) = run_grep_stream(cmd) else {
+        return Vec::new();
+    };
+    if capped || status.success() || status.code() == Some(1) || !hits.is_empty() {
+        hits
+    } else {
+        Vec::new()
+    }
 }
 
-/// Read `rg --null` or `git grep -z` output. Both end the path with a NUL, so a path
-/// may contain `:`. After the line number, rg writes `:` and git grep a NUL.
+fn run_grep_stream(mut cmd: Command) -> Option<(Vec<GrepHit>, bool, std::process::ExitStatus)> {
+    let mut child = cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let stdout = child.stdout.take()?;
+    let (hits, capped) = stream_grep(
+        std::io::BufReader::new(stdout),
+        MAX_GREP_HITS,
+        MAX_GREP_LINE_BYTES,
+    );
+    if capped {
+        let _ = child.kill();
+    }
+    let status = child.wait().ok()?;
+    Some((hits, capped, status))
+}
+
+fn read_line_bounded(
+    reader: &mut impl std::io::BufRead,
+    buf: &mut Vec<u8>,
+    max_bytes: usize,
+) -> std::io::Result<usize> {
+    buf.clear();
+    let mut total = 0usize;
+    loop {
+        let avail = reader.fill_buf()?;
+        if avail.is_empty() {
+            return Ok(total);
+        }
+        let (done, chunk_len) = match avail.iter().position(|&b| b == b'\n') {
+            Some(pos) => (true, pos + 1),
+            None => (false, avail.len()),
+        };
+        if buf.len() < max_bytes {
+            let keep = chunk_len.min(max_bytes - buf.len());
+            buf.extend_from_slice(&avail[..keep]);
+        }
+        reader.consume(chunk_len);
+        total += chunk_len;
+        if done {
+            return Ok(total);
+        }
+    }
+}
+
+fn stream_grep(
+    mut reader: impl std::io::BufRead,
+    max_hits: usize,
+    max_line_bytes: usize,
+) -> (Vec<GrepHit>, bool) {
+    let mut hits = Vec::new();
+    let mut buf = Vec::new();
+    while hits.len() < max_hits {
+        match read_line_bounded(&mut reader, &mut buf, max_line_bytes) {
+            Ok(0) | Err(_) => break,
+            Ok(_) => {
+                if let Some(hit) = parse_grep_line(&buf) {
+                    hits.push(hit);
+                }
+            }
+        }
+    }
+    let capped = hits.len() >= max_hits;
+    (hits, capped)
+}
+
+/// Read one `rg --null` or `git grep -z` line. Both end the path with a NUL, so a
+/// path may contain `:`. After the line number, rg writes `:` and git grep a NUL.
+fn parse_grep_line(raw: &[u8]) -> Option<GrepHit> {
+    let line = String::from_utf8_lossy(raw);
+    let line = line.trim_end_matches(['\n', '\r']);
+    let (path, rest) = line.split_once('\0')?;
+    let (line_no, content) = rest.split_once(['\0', ':'])?;
+    Some((
+        path.replace('\\', "/"),
+        line_no.parse().ok()?,
+        content.to_owned(),
+    ))
+}
+
+#[cfg(test)]
 fn parse_grep(out: &[u8]) -> Vec<GrepHit> {
-    String::from_utf8_lossy(out)
-        .lines()
-        .filter_map(|line| {
-            let (path, rest) = line.split_once('\0')?;
-            let (line_no, content) = rest.split_once(['\0', ':'])?;
-            Some((
-                path.replace('\\', "/"),
-                line_no.parse().ok()?,
-                content.trim_end_matches('\r').to_owned(),
-            ))
-        })
-        .collect()
+    stream_grep(std::io::Cursor::new(out), usize::MAX, usize::MAX).0
 }
 
 /// Maximum file size read into memory to expand a peek snippet (1 MiB, matching
@@ -820,13 +914,17 @@ impl QuickOpen {
     }
 
     pub fn selected(&self) -> usize {
-        self.selected
+        self.ensure_cache();
+        let len = self.cache.borrow().entries.len();
+        self.selected.min(len.saturating_sub(1))
     }
 
     /// Select `idx` in [`QuickOpen::matches`], e.g. for a click.
     #[cfg_attr(not(feature = "gui"), allow(dead_code))]
     pub fn select(&mut self, idx: usize) {
-        self.selected = idx;
+        self.ensure_cache();
+        let len = self.cache.borrow().entries.len();
+        self.selected = idx.min(len.saturating_sub(1));
     }
 
     pub fn move_by(&mut self, delta: isize) {
@@ -919,6 +1017,7 @@ impl PeekPicker {
         })
     }
 
+    #[cfg_attr(not(feature = "tui"), allow(dead_code))]
     pub fn move_by(&mut self, delta: isize) {
         self.selected = wrap_move(self.selected, delta, self.matches().len());
     }
@@ -1223,6 +1322,9 @@ pub fn resolve_editor_spec(config_editor: Option<&str>) -> Option<String> {
 pub fn build_editor_plan(editor_spec: &str, target: &EditorTarget) -> Option<EditorPlan> {
     let tokens: Vec<String> = split_command(editor_spec);
     let program = tokens.first()?.clone();
+    if program.trim().is_empty() {
+        return None;
+    }
     let extra = &tokens[1..];
     let file_str = target.path.to_string_lossy().into_owned();
     let line_str = target.line.max(1).to_string();
@@ -1561,7 +1663,7 @@ mod tests {
         crate::testutil::git(&dir, &["add", "-A"]);
         crate::testutil::git(&dir, &["commit", "-qm", "init"]);
 
-        let res = spawn_peek(dir.clone(), "compute_total".into(), Some("rs".into()))
+        let res = spawn_peek(dir.to_path_buf(), "compute_total".into(), Some("rs".into()))
             .recv()
             .unwrap();
         assert_eq!(res.defs.len(), 1);
@@ -1573,7 +1675,7 @@ mod tests {
     }
 
     /// A repository with `compute` in the places the two searches used to disagree on.
-    fn grep_repo(name: &str) -> PathBuf {
+    fn grep_repo(name: &str) -> crate::testutil::TestDir {
         let dir = crate::testutil::repo(name);
         let write = |p: &str, t: &str| {
             let p = dir.join(p);
@@ -2231,5 +2333,84 @@ mod tests {
         qo.query = "a.txt".into();
         assert_eq!(qo.matches().len(), 1);
         assert_eq!(qo.cache.borrow().recomputes, 3);
+    }
+
+    #[test]
+    fn stream_grep_bounds_hits_and_line_length() {
+        let mut raw = Vec::new();
+        for i in 1..=20 {
+            raw.extend_from_slice(format!("a.rs\0{i}:let x = {};\n", "a".repeat(200)).as_bytes());
+        }
+        let (hits, capped) = stream_grep(std::io::Cursor::new(&raw), 5, 64);
+        assert!(capped);
+        assert_eq!(hits.len(), 5);
+        assert!(hits.iter().all(|h| h.2.len() <= 64));
+
+        // When under the hit cap, capped is false and all hits are returned.
+        let (all_hits, capped_all) = stream_grep(std::io::Cursor::new(&raw), 100, 1024);
+        assert!(!capped_all);
+        assert_eq!(all_hits.len(), 20);
+    }
+
+    #[test]
+    fn classify_hits_sorts_same_extension_first() {
+        let dir = crate::testutil::temp_dir("classify-ext-sort");
+        let hits = vec![
+            ("z.md".into(), 1, "hit();".into()),
+            ("z.RS".into(), 2, "hit();".into()),
+            ("a.ts".into(), 1, "hit();".into()),
+            ("a.rs".into(), 3, "hit();".into()),
+        ];
+        let res = classify_hits(&dir, "hit", Some("rs"), hits);
+        let paths: Vec<&str> = res.refs.iter().map(|h| h.path.as_str()).collect();
+        assert_eq!(paths, ["a.rs", "z.RS", "a.ts", "z.md"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn grep_rg_keeps_valid_matches_on_exit_code_2() {
+        let mut cmd = Command::new("sh");
+        cmd.arg("-c")
+            .arg(r#"printf 'a.rs\0001:fn hit() {}\n'; exit 2"#);
+        let hits = grep_rg_cmd(cmd).expect("exit code 2 with matches must be kept");
+        assert_eq!(hits, vec![("a.rs".into(), 1, "fn hit() {}".into())]);
+
+        // Exit code 2 with zero matches falls back (`None`).
+        let mut empty_err = Command::new("sh");
+        empty_err.arg("-c").arg("exit 2");
+        assert!(grep_rg_cmd(empty_err).is_none());
+    }
+
+    #[test]
+    fn quick_open_selected_and_select_clamp_to_active_match_count() {
+        let r = crate::review::tests::review();
+        let mut qo = QuickOpen::new(&r.files);
+        qo.select(999);
+        let count = qo.matches().len();
+        assert!(count > 0);
+        assert_eq!(qo.selected(), count - 1);
+
+        // Narrowing the query directly clamps `selected()` to the active match count.
+        qo.query = "b.txt".into();
+        assert_eq!(qo.matches().len(), 1);
+        assert_eq!(qo.selected(), 0);
+
+        // When no items match, both `select` and `selected()` clamp to 0.
+        qo.query = "zzz_no_match_zzz".into();
+        qo.select(10);
+        assert_eq!(qo.matches().len(), 0);
+        assert_eq!(qo.selected(), 0);
+    }
+
+    #[test]
+    fn build_editor_plan_rejects_empty_quoted_program() {
+        let target = EditorTarget {
+            path: PathBuf::from("/r/a.rs"),
+            line: 10,
+        };
+        assert!(build_editor_plan(r#""""#, &target).is_none());
+        assert!(build_editor_plan(r#"'' --wait"#, &target).is_none());
+        assert!(build_editor_plan(r#""   " {file}"#, &target).is_none());
     }
 }
