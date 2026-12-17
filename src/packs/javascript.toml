@@ -50,7 +50,7 @@ assert = [
   '\.should\b',
   '\.to(Be|Equal|Throw)\w*\(',
 ]
-definition = ['^\s*(export\s+)?(default\s+)?(async\s+)?function\s*\*?\s*(?<n>\w+)\s*\(']
+definition = ['^\s*(export\s+)?(default\s+)?(async\s+)?function\s*\*?\s*(?<n>[\w$]+)\s*(<[^<>\n]*(?:<[^<>\n]*>[^<>\n]*)*>\s*)?\(']
 # A catch block opened, and closed on the next line of code: `catch (e) {` then `}`.
 swallow_open = ['\bcatch\s*(\([^)]*\))?\s*\{\s*$']
 swallow_body = ['^\s*\}']

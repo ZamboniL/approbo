@@ -43,7 +43,7 @@ code_like = [
 ]
 test_def = ['#\[(tokio::)?test\b', '\bfn test_\w+']
 assert = ['\bassert\w*!?\s*[\(\s]']
-definition = ['^\s*(pub(\([^)]*\))?\s+)?(const\s+)?(async\s+)?(unsafe\s+)?(extern\s+\S+\s+)?fn\s+(?<n>\w+)']
+definition = ['^\s*(pub(\([^)]*\))?\s+)?(const\s+)?(async\s+)?(unsafe\s+)?(extern\s+(\S+\s+)?)?fn\s+(?<n>\w+)']
 method = ['''\(\s*&?\s*('\w+\s+)?(mut\s+)?self\b''']
 
 # The commands of its tools, matched by whole words; installs run none of them.

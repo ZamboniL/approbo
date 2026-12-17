@@ -40,7 +40,7 @@ code_like = [
 ]
 test_def = ['\bdef test_\w+']
 assert = ['\bassert\w*\s*[\(\s]']
-definition = ['^\s*(async\s+)?def\s+(?<n>\w+)\s*\(']
+definition = ['^\s*(async\s+)?def\s+(?<n>\w+)\s*(\[[^\[\]]*(?:\[[^\[\]]*\][^\[\]]*)*\]\s*)?\(']
 method = ['\(\s*self\b']
 # `except ...:` with nothing after it, then only `pass`.
 swallow_open = ['^\s*except(\s+[\w.,() ]+(\s+as\s+\w+)?)?\s*:\s*$']

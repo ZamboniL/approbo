@@ -66,9 +66,9 @@ struct Pointers(Vec<String>);
 impl Pointers {
     fn from(v: Option<OneOrMany>, what: &str, origin: &str) -> Result<Pointers, String> {
         let list = v.map(OneOrMany::into_vec).unwrap_or_default();
-        if let Some(bad) = list.iter().find(|p| !p.is_empty() && !p.starts_with('/')) {
+        if let Some(bad) = list.iter().find(|p| !p.starts_with('/')) {
             return Err(format!(
-                "{origin}: input.{what}: `{bad}` is not a JSON pointer (they start with /)"
+                "{origin}: {what}: `{bad}` is not a JSON pointer (they start with /)"
             ));
         }
         Ok(Pointers(list))
@@ -469,8 +469,13 @@ pub fn parse(origin: &str, text: &str) -> Result<Agent, String> {
             f.version
         ));
     }
+    if f.name.is_empty() || f.name.chars().any(char::is_whitespace) {
+        return Err(format!(
+            "{origin}: agent `name` must be non-empty and contain no whitespace"
+        ));
+    }
     let i = f.input;
-    let p = |v, what| Pointers::from(v, what, origin);
+    let p = |v, what| Pointers::from(v, &format!("input.{what}"), origin);
     let input = Input {
         event: p(i.event, "event")?,
         session: p(i.session, "session")?,
@@ -588,9 +593,13 @@ impl Agent {
     /// of the commands the pack relays: a single verdict command, with nothing
     /// chained, piped, redirected or expanded. `None` lets the agent run it.
     pub fn relayed(&self, command: &str) -> Option<Vec<String>> {
-        let mut words = split_plain(command)?.into_iter();
+        self.relayed_for(command, cfg!(windows))
+    }
+
+    fn relayed_for(&self, command: &str, windows: bool) -> Option<Vec<String>> {
+        let mut words = split_plain_for(command, windows)?.into_iter();
         let bin = words.next()?;
-        let name = Path::new(&bin).file_name()?.to_str()?;
+        let name = binary_name(&bin, windows)?;
         if name != "verdict" && name != "verdict.exe" {
             return None;
         }
@@ -688,10 +697,29 @@ fn fill(template: &str, vars: &[(&str, &str)]) -> String {
     out
 }
 
+fn binary_name(bin: &str, windows: bool) -> Option<&str> {
+    if !windows {
+        return Path::new(bin).file_name()?.to_str();
+    }
+    let tail = bin.rsplit(['/', '\\']).next()?;
+    let tail = tail
+        .strip_prefix(|c: char| c.is_ascii_alphabetic())
+        .and_then(|rest| rest.strip_prefix(':'))
+        .unwrap_or(tail);
+    (!tail.is_empty()).then_some(tail)
+}
+
 /// The words of a shell command that only runs one program: quotes and backslashes
-/// are undone, and anything else the shell would act on (`;`, `&`, `|`, `<`, `>`,
-/// `$`, backticks, parentheses, globs, a newline, a `~`) gives `None`.
+/// are undone (except unquoted `\` on Windows, which is a path separator), and
+/// anything else the shell would act on (`;`, `&`, `|`, `<`, `>`, `$`, backticks,
+/// parentheses, globs, a newline, a `~`, or cmd/PowerShell `%`, `^`, `@` on
+/// Windows) gives `None`.
+#[cfg(test)]
 fn split_plain(command: &str) -> Option<Vec<String>> {
+    split_plain_for(command, cfg!(windows))
+}
+
+fn split_plain_for(command: &str, windows: bool) -> Option<Vec<String>> {
     let mut words = Vec::new();
     let mut word = String::new();
     let mut in_word = false;
@@ -719,10 +747,12 @@ fn split_plain(command: &str) -> Option<Vec<String>> {
                     match chars.next()? {
                         '"' => break,
                         '$' | '`' => return None,
+                        '%' if windows => return None,
                         '\\' => match chars.next()? {
-                            c @ ('"' | '\\' | '$' | '`') => word.push(c),
-                            '\n' => {}
-                            '\r' if chars.peek() == Some(&'\n') => {
+                            '"' => word.push('"'),
+                            c @ ('\\' | '$' | '`') if !windows => word.push(c),
+                            '\n' if !windows => {}
+                            '\r' if !windows && chars.peek() == Some(&'\n') => {
                                 chars.next();
                             }
                             c => {
@@ -734,7 +764,7 @@ fn split_plain(command: &str) -> Option<Vec<String>> {
                     }
                 }
             }
-            '\\' => match chars.next()? {
+            '\\' if !windows => match chars.next()? {
                 '\n' => {}
                 '\r' if chars.peek() == Some(&'\n') => {
                     chars.next();
@@ -744,8 +774,14 @@ fn split_plain(command: &str) -> Option<Vec<String>> {
                     word.push(c);
                 }
             },
+            '\\' => {
+                in_word = true;
+                word.push('\\');
+            }
             ';' | '&' | '|' | '<' | '>' | '$' | '`' | '(' | ')' | '*' | '?' | '[' | '\n' | '#'
             | '{' | '}' => return None,
+            '^' | '%' | '\r' if windows => return None,
+            '@' if windows && !in_word => return None,
             '~' if !in_word => return None,
             c => {
                 in_word = true;
@@ -1387,5 +1423,70 @@ mod tests {
         assert_eq!(t.commands[0].output, "boom");
         assert_eq!(a.last_reply(&f, None).as_deref(), Some("Tests failed."));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rejects_empty_or_whitespace_agent_names() {
+        let ok = include_str!("claude.toml");
+        for bad in ["", "   ", "my agent", "my\tagent"] {
+            let text = ok.replace("name = \"claude\"", &format!("name = {bad:?}"));
+            let err = parse("t", &text).unwrap_err();
+            assert!(err.contains("name"), "{bad:?}: {err}");
+        }
+    }
+
+    #[test]
+    fn relayed_preserves_windows_backslashes_and_rejects_cmd_metachars() {
+        assert_eq!(
+            split_plain_for(
+                r#"C:\Users\me\.cargo\bin\verdict.exe note src\a.rs:1 "reason""#,
+                true
+            )
+            .unwrap(),
+            [
+                r"C:\Users\me\.cargo\bin\verdict.exe",
+                "note",
+                r"src\a.rs:1",
+                "reason"
+            ]
+        );
+        let codex = get("codex").unwrap();
+        assert_eq!(
+            codex
+                .relayed_for(
+                    r#"C:\Users\me\.cargo\bin\verdict.exe note src\a.rs:1 reason"#,
+                    true
+                )
+                .unwrap(),
+            ["note", r"src\a.rs:1", "reason"]
+        );
+        for bad in [
+            "verdict note a.rs:1 ^& calc",
+            "verdict note a.rs:1 %TEMP%",
+            "verdict note a.rs:1 \"%TEMP%\"",
+            "verdict note @args",
+            "verdict note a.rs:1 foo\rbar",
+        ] {
+            assert_eq!(codex.relayed_for(bad, true), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn pointers_from_rejects_empty_and_preserves_transcript_prefix() {
+        let ok = include_str!("claude.toml");
+        let empty_sess = ok.replace("session = \"/session_id\"", "session = \"\"");
+        let err = parse("t", &empty_sess).unwrap_err();
+        assert!(err.contains("input.session"), "{err}");
+
+        let base = ok.replace("transcript = \"claude-jsonl\"", "");
+        let bad_kind = format!("{base}\n[transcript]\nkind = \"type\"\n");
+        let err = parse("t", &bad_kind).unwrap_err();
+        assert!(err.contains("transcript.kind"), "{err}");
+        assert!(!err.contains("input.transcript.kind"), "{err}");
+
+        let empty_prompt = format!("{base}\n[transcript]\nkind = \"/type\"\nprompt = \"\"\n");
+        let err = parse("t", &empty_prompt).unwrap_err();
+        assert!(err.contains("transcript.prompt"), "{err}");
+        assert!(!err.contains("input.transcript.prompt"), "{err}");
     }
 }

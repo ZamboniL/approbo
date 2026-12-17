@@ -31,8 +31,11 @@ code_like = [
 ]
 test_def = ['\bfunc Test\w+\(']
 assert = ['\bt\.(Error|Fatal)f?\(', '\bassert\w*\s*[\(\s]']
-definition = ['^\s*func\s+(\([^)]*\)\s*)?(?<n>\w+)\s*\(']
+definition = ['^\s*func\s+(\([^)]*\)\s*)?(?<n>\w+)\s*(\[[^\[\]]*(?:\[[^\[\]]*\][^\[\]]*)*\]\s*)?\(']
 method = ['^\s*func\s*\(']
+# An error check opened, and closed on the next line of code: `if err != nil {` then `}`.
+swallow_open = ['\bif\s+([^;{}]+;\s*)?err\s*!=\s*nil\s*\{\s*$']
+swallow_body = ['^\s*\}']
 
 # The commands of its tools, matched by whole words; installs run none of them.
 [commands]

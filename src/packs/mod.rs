@@ -715,38 +715,58 @@ pub fn definition_in(pack: Option<&'static Pack>, line: &str) -> Option<(String,
     })
 }
 
+/// Normalize CRLF and drop Jest/Mocha passing-test lines (`✓ ...`) without
+/// allocating when neither is present.
+fn clean_failure_output(output: &str) -> std::borrow::Cow<'_, str> {
+    let needs_clean = output.contains('\r')
+        || output
+            .lines()
+            .any(|l| l.trim_start().starts_with(['✓', '✔', '√']));
+    if !needs_clean {
+        return std::borrow::Cow::Borrowed(output);
+    }
+    let mut cleaned = String::with_capacity(output.len());
+    let mut first = true;
+    for line in output.lines() {
+        if line.trim_start().starts_with(['✓', '✔', '√']) {
+            continue;
+        }
+        if !first {
+            cleaned.push('\n');
+        }
+        first = false;
+        cleaned.push_str(line);
+    }
+    std::borrow::Cow::Owned(cleaned)
+}
+
 /// Whether a check's output shows a failure, by the patterns of any pack's tools.
 pub fn shows_failure(output: &str) -> bool {
-    // Tools on Windows end lines with CRLF, and `$` in a pattern doesn't match
-    // before the `\r`.
-    let output = output.replace("\r\n", "\n");
-    // Jest and mocha mark a passing test with a check: its title ("✓ returns 2
-    // errors") is prose, not a summary, whatever it says.
-    let output: Vec<&str> = output
-        .lines()
-        .filter(|l| !l.trim_start().starts_with(['✓', '✔', '√']))
-        .collect();
-    let output = output.join("\n");
+    let output = clean_failure_output(output);
     all().iter().any(|p| p.commands.failure.hit(&output))
 }
 
-/// The pack for the file at `path`: by its extension, else by the grammar it was
-/// given; none when the pack excludes the path.
-pub fn for_file(path: &str, grammar: Option<&str>) -> Option<&'static Pack> {
+fn for_file_in<'a>(packs: &'a [Pack], path: &str, grammar: Option<&str>) -> Option<&'a Pack> {
     let name = path.rsplit('/').next().unwrap_or(path);
     let ext = match name.rsplit_once('.') {
         Some((stem, e)) if !stem.is_empty() => e.to_ascii_lowercase(),
         _ => String::new(),
     };
-    let packs = all();
     packs
         .iter()
-        .find(|p| !ext.is_empty() && p.extensions.contains(&ext))
+        .find(|p| !ext.is_empty() && p.extensions.contains(&ext) && !p.exclude.hit(path))
         .or_else(|| {
             let g = grammar?;
-            packs.iter().find(|p| p.grammars.iter().any(|x| x == g))
+            packs
+                .iter()
+                .find(|p| p.grammars.iter().any(|x| x == g) && !p.exclude.hit(path))
         })
-        .filter(|p| !p.exclude.hit(path))
+}
+
+/// The pack for the file at `path`: by its extension, else by the grammar it was
+/// given; none when the pack excludes the path.
+pub fn for_file(path: &str, grammar: Option<&str>) -> Option<&'static Pack> {
+    for_file_in(all(), path, grammar)
 }
 
 #[cfg(test)]
@@ -854,5 +874,114 @@ mod tests {
         .unwrap();
         assert_eq!(p.rules[0].on, On::Raw);
         assert!(p.rules[0].patterns.hit("xb"));
+    }
+
+    #[test]
+    fn for_file_applies_exclude_before_grammar_fallback() {
+        let primary = parse(
+            "primary",
+            "version = 1\nname = \"php\"\nextensions = [\"php\"]\nexclude = [\"**/*.blade.php\"]\n",
+        )
+        .unwrap();
+        let fallback = parse(
+            "fallback",
+            "version = 1\nname = \"blade\"\ngrammars = [\"blade\"]\n",
+        )
+        .unwrap();
+        let packs = [primary, fallback];
+        assert_eq!(
+            for_file_in(&packs, "views/home.blade.php", Some("blade")).map(|p| p.name.as_str()),
+            Some("blade")
+        );
+        assert_eq!(
+            for_file_in(&packs, "app/User.php", Some("blade")).map(|p| p.name.as_str()),
+            Some("php")
+        );
+    }
+
+    #[test]
+    fn shows_failure_avoids_allocating_plain_output() {
+        assert!(matches!(
+            clean_failure_output("plain output\nall good\n"),
+            std::borrow::Cow::Borrowed(_)
+        ));
+        assert_eq!(
+            clean_failure_output("✓ ok\r\nerror[E0001]: bad\r\n"),
+            "error[E0001]: bad"
+        );
+        assert_eq!(clean_failure_output("\n✓ ok\nFAIL\n"), "\nFAIL");
+    }
+
+    #[test]
+    fn generic_and_extern_definitions_match() {
+        let js = for_file("a.ts", None).unwrap();
+        assert_eq!(
+            js.definition
+                .capture_n("function id<T>(x: T): T {")
+                .as_deref(),
+            Some("id")
+        );
+        assert_eq!(
+            js.definition
+                .capture_n(
+                    "export async function $fetch<T extends Map<string, number>>(u: string) {"
+                )
+                .as_deref(),
+            Some("$fetch")
+        );
+
+        let go = for_file("a.go", None).unwrap();
+        assert_eq!(
+            go.definition
+                .capture_n("func Map[T any, U any](s []T) []U {")
+                .as_deref(),
+            Some("Map")
+        );
+        assert_eq!(
+            go.definition
+                .capture_n("func Copy[S ~[]E, E any](s S) S {")
+                .as_deref(),
+            Some("Copy")
+        );
+
+        let py = for_file("a.py", None).unwrap();
+        assert_eq!(
+            py.definition
+                .capture_n("def first[T](items: list[T]) -> T:")
+                .as_deref(),
+            Some("first")
+        );
+        assert_eq!(
+            py.definition
+                .capture_n("async def fetch[T: list[int]](url: str):")
+                .as_deref(),
+            Some("fetch")
+        );
+
+        let rs = for_file("a.rs", None).unwrap();
+        assert_eq!(
+            rs.definition.capture_n("extern fn foo() {}").as_deref(),
+            Some("foo")
+        );
+        assert_eq!(
+            rs.definition
+                .capture_n("pub unsafe extern fn bar() {}")
+                .as_deref(),
+            Some("bar")
+        );
+        assert_eq!(
+            rs.definition
+                .capture_n("extern \"C\" fn baz() {}")
+                .as_deref(),
+            Some("baz")
+        );
+    }
+
+    #[test]
+    fn go_pack_has_swallow_open_and_body_for_multiline_err_check() {
+        let go = for_file("a.go", None).unwrap();
+        assert!(go.swallow_open.hit("if err != nil {"));
+        assert!(go.swallow_open.hit("if err := doWork(); err != nil {"));
+        assert!(go.swallow_body.hit("}"));
     }
 }

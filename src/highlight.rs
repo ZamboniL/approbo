@@ -17,6 +17,7 @@ use serde::Deserialize;
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::{LazyLock, Mutex};
 
 /// VS Code's default dark theme.
 pub const DEFAULT_THEME: &str = "dark-plus";
@@ -444,26 +445,7 @@ impl Registry {
             .filter(|n| !n.name.starts_with(USER_PREFIX) && n.name != giallo::PLAIN_GRAMMAR_NAME)
             .map(|n| (n.name.to_owned(), n.aliases.to_vec()))
             .collect();
-        for (name, aliases) in builtins {
-            if let Some(override_label) = r.canonical.get(&name.to_lowercase()).cloned() {
-                r.shadowed_builtins.insert(name);
-                let user_id = format!("{USER_PREFIX}{}", override_label.to_lowercase());
-                for alias in aliases {
-                    let akey = alias.to_lowercase();
-                    if let std::collections::hash_map::Entry::Vacant(e) = r.canonical.entry(akey) {
-                        e.insert(override_label.clone());
-                        r.hl.add_alias(&user_id, &alias);
-                    }
-                }
-            } else {
-                for key in std::iter::once(name.as_str()).chain(aliases.iter().map(String::as_str))
-                {
-                    r.canonical
-                        .entry(key.to_lowercase())
-                        .or_insert_with(|| name.clone());
-                }
-            }
-        }
+        r.resolve_builtins(builtins);
         r.hl.link_grammars();
 
         let mut user_themes = Vec::new();
@@ -478,18 +460,6 @@ impl Registry {
             }
         }
 
-        if let Err(e) = r.hl.add_theme_from_bytes(PROBE_THEME.as_bytes()) {
-            warnings.push(format!("internal probe theme: {e}"));
-        }
-
-        r.theme_name = match cfg.highlight.theme {
-            Some(t) if r.hl.contains_theme(&t) => t,
-            Some(t) => {
-                warnings.push(format!("theme \"{t}\" not found, using {DEFAULT_THEME}"));
-                DEFAULT_THEME.to_owned()
-            }
-            None => DEFAULT_THEME.to_owned(),
-        };
         let mut theme_map: HashMap<String, (String, bool)> = HashMap::new();
         for t in langs::BUILTIN_THEMES {
             theme_map.insert(t.to_lowercase(), ((*t).to_owned(), false));
@@ -497,6 +467,23 @@ impl Registry {
         for t in user_themes {
             theme_map.insert(t.to_lowercase(), (t, true));
         }
+
+        r.theme_name = match cfg.highlight.theme {
+            Some(t) if !t.eq_ignore_ascii_case(PROBE_NAME) && r.hl.contains_theme(&t) => theme_map
+                .get(&t.to_lowercase())
+                .map(|(canon, _)| canon.clone())
+                .unwrap_or(t),
+            Some(t) => {
+                warnings.push(format!("theme \"{t}\" not found, using {DEFAULT_THEME}"));
+                DEFAULT_THEME.to_owned()
+            }
+            None => DEFAULT_THEME.to_owned(),
+        };
+
+        if let Err(e) = r.hl.add_theme_from_bytes(PROBE_THEME.as_bytes()) {
+            warnings.push(format!("internal probe theme: {e}"));
+        }
+
         r.themes = theme_map.into_values().collect();
         r.themes.sort_by_key(|t| t.0.to_lowercase());
 
@@ -515,6 +502,35 @@ impl Registry {
         }
         r.warnings = warnings;
         r
+    }
+
+    /// Register built-in grammars in `canonical`, transferring aliases only for
+    /// built-ins shadowed by a previously loaded user grammar.
+    fn resolve_builtins(&mut self, builtins: Vec<(String, Vec<String>)>) {
+        // Snapshot user overrides before inserting built-in aliases so an
+        // earlier built-in's alias never shadows a later built-in of that name.
+        let user_overrides = self.canonical.clone();
+        for (name, aliases) in builtins {
+            if let Some(override_label) = user_overrides.get(&name.to_lowercase()) {
+                self.shadowed_builtins.insert(name);
+                let user_id = format!("{USER_PREFIX}{}", override_label.to_lowercase());
+                for alias in aliases {
+                    let akey = alias.to_lowercase();
+                    if let std::collections::hash_map::Entry::Vacant(e) = self.canonical.entry(akey)
+                    {
+                        e.insert(override_label.clone());
+                        self.hl.add_alias(&user_id, &alias);
+                    }
+                }
+            } else {
+                self.canonical.insert(name.to_lowercase(), name.clone());
+                for alias in aliases {
+                    self.canonical
+                        .entry(alias.to_lowercase())
+                        .or_insert_with(|| name.clone());
+                }
+            }
+        }
     }
 
     /// Add a user grammar. A builtin can't be replaced once linked, so each gets its
@@ -539,6 +555,13 @@ impl Registry {
         else {
             return warnings.push(format!("{path}: grammar has no name"));
         };
+        if self
+            .user_names
+            .iter()
+            .any(|existing| existing.eq_ignore_ascii_case(&label))
+        {
+            return warnings.push(format!("{path}: duplicate grammar \"{label}\""));
+        }
         let id = format!("{USER_PREFIX}{}", label.to_lowercase());
         obj.insert("name".into(), Value::String(id.clone()));
         let bytes = serde_json::to_vec(&doc).unwrap_or_default();
@@ -618,6 +641,7 @@ impl Registry {
             })
             .collect();
         v.sort_by_key(|g| g.0.to_lowercase());
+        v.dedup_by(|a, b| a.0.eq_ignore_ascii_case(&b.0));
         v
     }
 
@@ -848,9 +872,29 @@ pub fn compile_glob(pattern: &str) -> Result<globset::Glob, globset::Error> {
         .build()
 }
 
+fn glob_match_cached(
+    cache: &mut HashMap<String, Option<globset::GlobMatcher>>,
+    pattern: &str,
+    subject: &str,
+) -> (bool, bool) {
+    if let Some(matcher) = cache.get(pattern) {
+        return (matcher.as_ref().is_some_and(|m| m.is_match(subject)), true);
+    }
+    if cache.len() >= 1024 {
+        cache.clear();
+    }
+    let matcher = compile_glob(pattern).ok().map(|g| g.compile_matcher());
+    let matched = matcher.as_ref().is_some_and(|m| m.is_match(subject));
+    cache.insert(pattern.to_owned(), matcher);
+    (matched, false)
+}
+
 /// Match a path glob against `subject`. Returns `false` if `pattern` is invalid.
 pub fn glob_match(pattern: &str, subject: &str) -> bool {
-    compile_glob(pattern).is_ok_and(|g| g.compile_matcher().is_match(subject))
+    static CACHE: LazyLock<Mutex<HashMap<String, Option<globset::GlobMatcher>>>> =
+        LazyLock::new(|| Mutex::new(HashMap::new()));
+    let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    glob_match_cached(&mut cache, pattern, subject).0
 }
 
 #[cfg(test)]
@@ -1293,5 +1337,111 @@ mod tests {
             Some("shellscript")
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn builtin_alias_does_not_shadow_later_builtin() {
+        let mut r = builtin();
+        r.canonical.clear();
+        r.shadowed_builtins.clear();
+        r.resolve_builtins(vec![
+            ("alpha".to_owned(), vec!["beta".to_owned()]),
+            ("beta".to_owned(), vec!["b".to_owned()]),
+        ]);
+        assert!(
+            r.shadowed_builtins.is_empty(),
+            "built-in alias must not shadow later built-in: {:?}",
+            r.shadowed_builtins
+        );
+        assert_eq!(r.canonical.get("beta").map(String::as_str), Some("beta"));
+        assert_eq!(r.canonical.get("b").map(String::as_str), Some("beta"));
+
+        let dir = crate::testutil::temp_dir("hl-no-shadow");
+        let full = Registry::load_from(&dir);
+        assert!(
+            full.shadowed_builtins.is_empty(),
+            "no user grammars -> no shadowed builtins: {:?}",
+            full.shadowed_builtins
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn duplicate_user_grammar_labels_do_not_duplicate_grammars_list() {
+        let dir = crate::testutil::temp_dir("hl-dup-grammar");
+        std::fs::create_dir_all(dir.join("grammars/sub")).unwrap();
+        let g = r#"{ "name": "DupLang", "scopeName": "source.duplang", "patterns": [] }"#;
+        std::fs::write(dir.join("grammars/a.tmLanguage.json"), g).unwrap();
+        std::fs::write(dir.join("grammars/sub/b.tmLanguage.json"), g).unwrap();
+        let r = Registry::load_from(&dir);
+        let entries: Vec<_> = r
+            .grammars()
+            .into_iter()
+            .filter(|(n, _)| n.eq_ignore_ascii_case("DupLang"))
+            .collect();
+        assert_eq!(entries.len(), 1, "{entries:?}");
+        assert_eq!(r.user_names, vec!["DupLang"]);
+        assert!(
+            r.warnings.iter().any(|w| w.contains("duplicate grammar")),
+            "{:?}",
+            r.warnings
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn probe_theme_not_selectable_and_theme_name_is_canonical() {
+        let dir = crate::testutil::temp_dir("hl-theme-canon");
+        std::fs::write(
+            dir.join("config.toml"),
+            "[highlight]\ntheme = \"verdict-probe\"\n",
+        )
+        .unwrap();
+        let r = Registry::load_from(&dir);
+        assert_eq!(r.theme_name, DEFAULT_THEME);
+        assert!(
+            r.warnings.iter().any(|w| w.contains("verdict-probe")),
+            "{:?}",
+            r.warnings
+        );
+
+        std::fs::write(
+            dir.join("config.toml"),
+            "[highlight]\ntheme = \"DARK-PLUS\"\n",
+        )
+        .unwrap();
+        let r = Registry::load_from(&dir);
+        assert_eq!(r.theme_name, "dark-plus");
+
+        std::fs::create_dir_all(dir.join("themes")).unwrap();
+        std::fs::write(
+            dir.join("themes/Mine.JSON"),
+            r##"{ "colors": {"editor.foreground": "#aaaaaa"}, "tokenColors": [] }"##,
+        )
+        .unwrap();
+        std::fs::write(dir.join("config.toml"), "[highlight]\ntheme = \"mine\"\n").unwrap();
+        let r = Registry::load_from(&dir);
+        assert_eq!(r.theme_name, "Mine");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn glob_match_caches_compiled_patterns() {
+        let mut cache = HashMap::new();
+        assert_eq!(
+            glob_match_cached(&mut cache, "*.rs", "main.rs"),
+            (true, false)
+        );
+        assert_eq!(
+            glob_match_cached(&mut cache, "*.rs", "lib.rs"),
+            (true, true)
+        );
+        assert_eq!(
+            glob_match_cached(&mut cache, "*.rs", "src/lib.rs"),
+            (false, true)
+        );
+        assert_eq!(glob_match_cached(&mut cache, "[bad", "a"), (false, false));
+        assert_eq!(glob_match_cached(&mut cache, "[bad", "a"), (false, true));
+        assert!(glob_match("*.rs", "main.rs"));
     }
 }

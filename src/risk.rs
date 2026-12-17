@@ -342,6 +342,8 @@ struct Lexed<'p> {
     old: Vec<(String, String)>,
     new: Vec<(String, String)>,
     pack: Option<&'p Pack>,
+    #[cfg(test)]
+    parts_calls: std::cell::Cell<usize>,
 }
 
 /// The grammar a file is highlighted with, if any.
@@ -389,12 +391,16 @@ impl<'p> Lexed<'p> {
             old: split(&f.old, last(Kind::Del)),
             new: split(&f.new, last(Kind::Add)),
             pack,
+            #[cfg(test)]
+            parts_calls: Default::default(),
         }
     }
 
     /// The code and comment of hunk line `l`: from the grammar when the file has
     /// one, else from a simple lexer that knows quotes and line comments.
     fn parts(&self, l: &crate::diff::DLine) -> (String, String) {
+        #[cfg(test)]
+        self.parts_calls.set(self.parts_calls.get() + 1);
         let (side, no) = match l.kind {
             Kind::Del => (&self.old, l.old_no),
             _ => (&self.new, l.new_no),
@@ -402,10 +408,7 @@ impl<'p> Lexed<'p> {
         if let Some(p) = no.and_then(|n| side.get(n.checked_sub(1)?)) {
             return p.clone();
         }
-        let code = code_of(&l.text, self.pack, false);
-        let with_comment = code_of(&l.text, self.pack, true);
-        let comment = with_comment.get(code.len()..).unwrap_or("").to_owned();
-        (code, comment)
+        lex_line(&l.text, self.pack)
     }
 }
 
@@ -426,11 +429,10 @@ fn join_pieces(pieces: Vec<(crate::highlight::TokKind, String)>) -> (String, Str
     (code, comment)
 }
 
-/// The fallback for files no grammar covers: what a line says, without what's
-/// inside its string literals (left as `""`) and, unless `keep_comments`, without
-/// its line comment. The pack says how the language writes those; with none, `//`
-/// starts a comment and both quotes start a string.
-fn code_of(line: &str, pack: Option<&Pack>, keep_comments: bool) -> String {
+/// Split `line` into `(code, comment)` using the pack's quote and comment
+/// rules: string literals are emptied to `""`, inline `/* ... */` spans and
+/// trailing line comments go to `comment`.
+fn lex_line(line: &str, pack: Option<&Pack>) -> (String, String) {
     let markers: Vec<Vec<char>> = match pack {
         Some(p) => p
             .line_comments
@@ -441,12 +443,9 @@ fn code_of(line: &str, pack: Option<&Pack>, keep_comments: bool) -> String {
     };
     let single = pack.is_none_or(|p| p.single_quote_strings);
     let raw = pack.is_some_and(|p| p.raw_strings);
-    let t = line.trim_start();
-    if !keep_comments && (t.starts_with("/*") || t.starts_with("* ") || t == "*") {
-        return String::new();
-    }
     let cs: Vec<char> = line.chars().collect();
-    let mut out = String::with_capacity(line.len());
+    let mut code = String::with_capacity(line.len());
+    let mut comment = String::new();
     let mut i = 0;
     while i < cs.len() {
         let c = cs[i];
@@ -469,7 +468,7 @@ fn code_of(line: &str, pack: Option<&Pack>, keep_comments: bool) -> String {
                     }
                     k += 1;
                 }
-                out.push_str("\"\"");
+                code.push_str("\"\"");
                 i = k;
                 continue;
             }
@@ -482,25 +481,57 @@ fn code_of(line: &str, pack: Option<&Pack>, keep_comments: bool) -> String {
                 }
                 k += 1;
             }
-            out.push_str("\"\"");
+            code.push_str("\"\"");
             i = k + 1;
             continue;
         }
-        let comment = markers.iter().any(|m| {
+        let is_line_comment = markers.iter().any(|m| {
             !m.is_empty()
                 && cs.get(i..i + m.len()) == Some(m.as_slice())
                 && (m[0] != '#' || i == 0 || cs[i - 1].is_whitespace())
+                && !(m.as_slice() == ['#'] && cs.get(i + 1) == Some(&'['))
         });
-        if comment {
-            if keep_comments {
-                out.extend(&cs[i..]);
+        if is_line_comment {
+            if !comment.is_empty() {
+                comment.push(' ');
             }
+            comment.extend(&cs[i..]);
             break;
         }
-        out.push(c);
+        if cs.get(i..i + 2) == Some(&['/', '*']) {
+            let mut k = i + 2;
+            while k + 1 < cs.len() && !(cs[k] == '*' && cs[k + 1] == '/') {
+                k += 1;
+            }
+            let end = if k + 1 < cs.len() { k + 2 } else { cs.len() };
+            if !comment.is_empty() {
+                comment.push(' ');
+            }
+            comment.extend(&cs[i..end]);
+            i = end;
+            continue;
+        }
+        code.push(c);
         i += 1;
     }
-    out
+    (code, comment)
+}
+
+/// The fallback for files no grammar covers: what a line says, without what's
+/// inside its string literals (left as `""`) and, unless `keep_comments`, without
+/// its comments. The pack says how the language writes those; with none, `//`
+/// starts a comment and both quotes start a string.
+#[cfg_attr(not(test), allow(dead_code))]
+fn code_of(line: &str, pack: Option<&Pack>, keep_comments: bool) -> String {
+    let (code, comment) = lex_line(line, pack);
+    if !keep_comments || comment.is_empty() {
+        return code;
+    }
+    if code.is_empty() {
+        comment
+    } else {
+        format!("{code} {comment}")
+    }
 }
 
 /// What a test file or module may do without a flag: unwrap, print, hold
@@ -545,6 +576,8 @@ fn hunk_flags(
     }
     let mut found: BTreeMap<FlagKind, Found> = BTreeMap::new();
     let (mut asserts_del, mut asserts_add) = (0usize, 0usize);
+    let mut first_assert_del: Option<usize> = None;
+    let mut added_defs = 0usize;
     let (mut del, mut add) = (0usize, 0usize);
     // The previous added line opened an error handler (`except:`).
     let mut open_handler = false;
@@ -552,17 +585,22 @@ fn hunk_flags(
         if !l.is_code() {
             continue;
         }
+        if l.kind == Kind::Ctx {
+            open_handler = false;
+            continue;
+        }
         let t = l.text.as_str();
         // Strings and comments out, for patterns about code; the comment apart.
         let (code, comment) = lexed.parts(l);
         let in_test = tests.contains(l);
         match l.kind {
-            Kind::Ctx => open_handler = false,
+            Kind::Ctx => unreachable!(),
             Kind::Del => {
                 del += 1;
                 let Some(p) = pack else { continue };
                 if p.assert.hit(&code) {
                     asserts_del += 1;
+                    first_assert_del.get_or_insert(li);
                 }
                 if p.test_def.hit(&code) {
                     // Added back elsewhere in the file: moved, not removed.
@@ -588,6 +626,9 @@ fn hunk_flags(
                 let Some(p) = pack else { continue };
                 if p.assert.hit(&code) {
                     asserts_add += 1;
+                }
+                if p.test_def.hit(&code) {
+                    added_defs += 1;
                 }
                 for rule in &p.rules {
                     let part = match rule.on {
@@ -617,26 +658,16 @@ fn hunk_flags(
         }
     }
     // A test definition that was only moved or reworded isn't removed.
-    if let (Some(fd), Some(p)) = (found.get(&FlagKind::TestRemoved), pack) {
-        let added_defs = h
-            .lines
-            .iter()
-            .filter(|l| l.kind == Kind::Add && p.test_def.hit(&l.text))
-            .count();
-        if added_defs >= fd.n {
-            found.remove(&FlagKind::TestRemoved);
-        }
-    }
-    if let Some(p) = pack
-        && asserts_del > asserts_add
+    if let Some(fd) = found.get(&FlagKind::TestRemoved)
+        && added_defs >= fd.n
     {
+        found.remove(&FlagKind::TestRemoved);
+    }
+    if asserts_del > asserts_add {
         let removed = asserts_del - asserts_add;
         let e = found.entry(FlagKind::AssertWeakened).or_default();
         // Anchored on the first removed assertion, and told as a count.
-        let li = h
-            .lines
-            .iter()
-            .position(|l| l.kind == Kind::Del && p.assert.hit(&l.text))
+        let li = first_assert_del
             .or(e.first.as_ref().map(|f| f.0))
             .unwrap_or(0);
         let what = if removed == 1 {
@@ -793,6 +824,44 @@ fn json_first_key_value(line: &str) -> Option<(&str, &str)> {
     None
 }
 
+fn yaml_key_val(l: &str) -> Option<(&str, &str)> {
+    l.trim().trim_start_matches("- ").split_once(':')
+}
+
+/// Strip a trailing `# ...` comment from a YAML value, ignoring `#` inside quotes
+/// or without preceding whitespace.
+fn yaml_strip_comment(s: &str) -> &str {
+    let mut quote = None;
+    let mut escaped = false;
+    let mut prev_space = true;
+    for (idx, c) in s.char_indices() {
+        match (quote, c) {
+            (Some('"'), _) if escaped => escaped = false,
+            (Some('"'), '\\') => escaped = true,
+            (Some(q), _) if c == q => quote = None,
+            (Some(_), _) => {}
+            (None, '"' | '\'') => quote = Some(c),
+            (None, '#') if prev_space => return &s[..idx],
+            _ => {}
+        }
+        prev_space = c.is_whitespace();
+    }
+    s
+}
+
+/// Whether `s` holds only closing delimiters (and optional commas/whitespace).
+fn is_closing_delimiters(s: &str) -> bool {
+    !s.is_empty()
+        && s.chars()
+            .all(|c| matches!(c, ']' | '}' | ')' | ',' | ' ' | '\t'))
+}
+
+/// Whether a manifest value is empty or an unpopulated container (`[]`, `{}`).
+fn is_empty_container(val: &str) -> bool {
+    val.chars()
+        .all(|c| matches!(c, '{' | '}' | '[' | ']' | ' ' | '\t'))
+}
+
 /// Whether line `i` (0-based) of a manifest is about dependencies, not the
 /// package's own version, name or settings, read the way its format says.
 fn declares_dependency(m: &Manifest, lines: &[String], i: usize) -> bool {
@@ -807,13 +876,18 @@ fn declares_dependency(m: &Manifest, lines: &[String], i: usize) -> bool {
     match m.format {
         ManifestFormat::Any => true,
         ManifestFormat::Toml => {
-            // `[a.b.dependencies]`: a dependency table if any part names one.
-            let table = |h: &str| h.trim_matches(['[', ']', ' ']).split('.').any(&is_dep);
-            if t.starts_with('#') {
+            let stripped = toml_strip_comment(t).trim();
+            if stripped.is_empty() || is_closing_delimiters(stripped) {
                 return false;
             }
-            if t.starts_with('[') {
-                return table(t);
+            // `[a.b.dependencies]`: a dependency table if any part names one.
+            let is_table = |h: &str| h.starts_with('[') && h.ends_with(']');
+            let table = |h: &str| {
+                let h = toml_strip_comment(h).trim();
+                is_table(h) && h.trim_matches(['[', ']', ' ']).split('.').any(&is_dep)
+            };
+            if is_table(stripped) {
+                return table(stripped);
             }
             // Single-line (or inline-populated) dependency assignment such as
             // `dependencies = ["requests>=2.0"]` or `requires = ["hatchling"]`.
@@ -821,7 +895,7 @@ fn declares_dependency(m: &Manifest, lines: &[String], i: usize) -> bool {
                 && key.split('.').any(&is_dep)
             {
                 let val = toml_strip_comment(rhs).trim();
-                if !val.is_empty() && !matches!(val, "[]" | "{}" | "[" | "{") {
+                if !is_empty_container(val) {
                     return true;
                 }
             }
@@ -829,8 +903,9 @@ fn declares_dependency(m: &Manifest, lines: &[String], i: usize) -> bool {
             // array that closed before this line doesn't hold it.
             let mut depth = 0i32;
             for l in lines[..i].iter().rev().map(|l| l.trim()) {
-                if l.starts_with('[') {
-                    return table(l);
+                let hdr = toml_strip_comment(l).trim();
+                if depth == 0 && is_table(hdr) {
+                    return table(hdr);
                 }
                 depth += toml_bracket_balance(l);
                 if depth >= 0 {
@@ -848,13 +923,16 @@ fn declares_dependency(m: &Manifest, lines: &[String], i: usize) -> bool {
             false
         }
         ManifestFormat::Json => {
+            if t.is_empty() || is_closing_delimiters(t) {
+                return false;
+            }
             // Single-line dependency object/array on line `i` itself, e.g.
             // `"dependencies": { "pkg": "^1.0" }`.
             if let Some((key, rhs)) = json_first_key_value(t)
                 && is_dep(key)
             {
                 let val = rhs.trim_end_matches(',').trim();
-                if !val.is_empty() && !matches!(val, "{" | "{}" | "[" | "[]") {
+                if !is_empty_container(val) {
                     return true;
                 }
             }
@@ -888,16 +966,18 @@ fn declares_dependency(m: &Manifest, lines: &[String], i: usize) -> bool {
             false
         }
         ManifestFormat::Yaml => {
-            if t.is_empty() || t.starts_with('#') {
+            let stripped = yaml_strip_comment(t).trim();
+            if stripped.is_empty() || is_closing_delimiters(stripped) {
                 return false;
             }
             let indent = |l: &str| l.len() - l.trim_start().len();
-            let key = |l: &str| {
-                let l = l.trim().trim_start_matches("- ");
-                l.split_once(':').map(|(k, _)| k.to_owned())
-            };
-            if key(line).is_some_and(|k| is_dep(&k)) {
-                return true;
+            if let Some((k, rhs)) = yaml_key_val(line)
+                && is_dep(k)
+            {
+                let val = yaml_strip_comment(rhs).trim();
+                if !is_empty_container(val) {
+                    return true;
+                }
             }
             // Each parent: the nearest line above with less indentation, or for
             // a YAML sequence item (`- foo`), a mapping key at the same column.
@@ -913,7 +993,7 @@ fn declares_dependency(m: &Manifest, lines: &[String], i: usize) -> bool {
                 if !(li < depth || (is_seq_item && li == depth && !l_is_seq)) {
                     continue;
                 }
-                if key(l).is_some_and(|k| is_dep(&k)) {
+                if yaml_key_val(l).is_some_and(|(k, _)| is_dep(k)) {
                     return true;
                 }
                 depth = li;
@@ -925,7 +1005,8 @@ fn declares_dependency(m: &Manifest, lines: &[String], i: usize) -> bool {
             false
         }
         ManifestFormat::Lines => {
-            if t.is_empty() || t.starts_with('#') || t.starts_with("//") {
+            if t.is_empty() || t.starts_with('#') || t.starts_with("//") || is_closing_delimiters(t)
+            {
                 return false;
             }
             if m.dependencies.is_empty() {
@@ -1239,6 +1320,23 @@ fn caller_flags(
     }
 }
 
+/// Test definitions added anywhere in the file, to tell a test moved
+/// to another hunk from one removed (ignoring definitions in comments/strings).
+fn moved_test_defs(f: &FileDiff, lexed: &Lexed) -> HashMap<String, usize> {
+    let mut moved: HashMap<String, usize> = HashMap::new();
+    if let Some(p) = lexed.pack {
+        for l in f.hunks.iter().flat_map(|h| &h.lines) {
+            if l.kind == Kind::Add && l.is_code() {
+                let (code, _) = lexed.parts(l);
+                if p.test_def.hit(&code) {
+                    *moved.entry(squash(&l.text)).or_default() += 1;
+                }
+            }
+        }
+    }
+    moved
+}
+
 /// Fast synchronous pass for startup: computes noise, file flags, and hunk flags
 /// using the lightweight line lexer (no `giallo` grammar loading and no `git grep`
 /// caller searches). Used so the UI opens immediately while full [`analyze`] runs
@@ -1262,14 +1360,7 @@ pub fn analyze_fast(files: &[FileDiff], cfg: &ReviewConfig) -> Vec<Insight> {
                 pack,
                 ..Lexed::default()
             };
-            let mut moved: HashMap<String, usize> = HashMap::new();
-            if let Some(p) = pack {
-                for l in f.hunks.iter().flat_map(|h| &h.lines) {
-                    if l.kind == Kind::Add && p.test_def.hit(&l.text) {
-                        *moved.entry(squash(&l.text)).or_default() += 1;
-                    }
-                }
-            }
+            let mut moved = moved_test_defs(f, &lexed);
             for (hi, h) in f.hunks.iter().enumerate() {
                 hunk_flags(f, hi, h, &tests, &lexed, &mut moved, &mut flags[fi]);
             }
@@ -1321,14 +1412,7 @@ pub fn analyze(repo: Option<&Path>, files: &[FileDiff], cfg: &ReviewConfig) -> V
             let lexed = Lexed::of(f, lang.as_deref(), *pack);
             // The test definitions added anywhere in the file, to tell a test moved
             // to another hunk from one removed.
-            let mut moved: HashMap<String, usize> = HashMap::new();
-            if let Some(p) = pack {
-                for l in f.hunks.iter().flat_map(|h| &h.lines) {
-                    if l.kind == Kind::Add && p.test_def.hit(&l.text) {
-                        *moved.entry(squash(&l.text)).or_default() += 1;
-                    }
-                }
-            }
+            let mut moved = moved_test_defs(f, &lexed);
             for (hi, h) in f.hunks.iter().enumerate() {
                 hunk_flags(f, hi, h, &tests, &lexed, &mut moved, &mut flags[fi]);
             }
@@ -2302,5 +2386,272 @@ mod tests {
         assert!(declares_dependency(yaml_manifest, &y_lines, 1));
         assert!(declares_dependency(yaml_manifest, &y_lines, 2));
         assert!(!declares_dependency(yaml_manifest, &y_lines, 4));
+    }
+
+    #[test]
+    fn commented_out_test_does_not_suppress_test_removed() {
+        // Same-hunk commented-out test must still flag TestRemoved.
+        let same_hunk = file(
+            "src/lib.rs",
+            "fn f() {}\n#[test]\nfn test_alpha() {\n    assert_eq!(1, 1);\n}\n",
+            "fn f() {}\n// #[test]\n// fn test_alpha() {\n//     assert_eq!(1, 1);\n// }\n",
+        );
+        for ins in [
+            analyze_fast(std::slice::from_ref(&same_hunk), &ReviewConfig::default()),
+            analyze(
+                None,
+                std::slice::from_ref(&same_hunk),
+                &ReviewConfig::default(),
+            ),
+        ] {
+            assert!(
+                ins[0].flags.iter().any(|f| f.kind == FlagKind::TestRemoved),
+                "expected TestRemoved for same-hunk commented-out test: {:?}",
+                ins[0].flags
+            );
+        }
+
+        // Cross-hunk: removed in hunk 0, commented-out or in a string in hunk 1.
+        let old = [
+            "fn test_one() {}",
+            "fn k1() {}",
+            "fn k2() {}",
+            "fn k3() {}",
+            "fn k4() {}",
+            "fn k5() {}",
+            "fn k6() {}",
+            "fn k7() {}",
+            "fn k8() {}",
+            "fn end() {}",
+        ]
+        .join("\n")
+            + "\n";
+        let new = [
+            "fn k1() {}",
+            "fn k2() {}",
+            "fn k3() {}",
+            "fn k4() {}",
+            "fn k5() {}",
+            "fn k6() {}",
+            "fn k7() {}",
+            "fn k8() {}",
+            "// fn test_one() {}",
+            "fn end() {}",
+        ]
+        .join("\n")
+            + "\n";
+        let cross_hunk = file("tests/a.rs", &old, &new);
+        for ins in [
+            analyze_fast(std::slice::from_ref(&cross_hunk), &ReviewConfig::default()),
+            analyze(
+                None,
+                std::slice::from_ref(&cross_hunk),
+                &ReviewConfig::default(),
+            ),
+        ] {
+            assert!(
+                ins[0].flags.iter().any(|f| f.kind == FlagKind::TestRemoved),
+                "expected TestRemoved for cross-hunk commented-out test: {:?}",
+                ins[0].flags
+            );
+        }
+
+        // Moving a test across hunks (uncommented) still does not flag TestRemoved.
+        let moved_new = new.replace("// fn test_one() {}", "fn test_one() {}");
+        let moved_file = file("tests/a.rs", &old, &moved_new);
+        assert!(
+            !analyze(None, &[moved_file], &ReviewConfig::default())[0]
+                .flags
+                .iter()
+                .any(|f| f.kind == FlagKind::TestRemoved)
+        );
+    }
+
+    #[test]
+    fn code_of_preserves_php8_attributes() {
+        let php = crate::packs::for_file("tests/Unit/UserTest.php", None);
+        assert_eq!(code_of("#[Test]", php, false), "#[Test]");
+        assert_eq!(
+            code_of(
+                "    #[Route('/users')] public function index() {}",
+                php,
+                false
+            ),
+            "    #[Route(\"\")] public function index() {}"
+        );
+        assert_eq!(code_of("    # a real comment", php, false), "    ");
+
+        // analyze_fast recognizes removed PHP #[Test] attribute.
+        let f = file(
+            "tests/Unit/UserTest.php",
+            "<?php\n#[Test]\nfunction check() {}\n",
+            "<?php\nfunction check() {}\n",
+        );
+        let fast = analyze_fast(&[f], &ReviewConfig::default());
+        assert!(
+            fast[0]
+                .flags
+                .iter()
+                .any(|fl| fl.kind == FlagKind::TestRemoved),
+            "{:?}",
+            fast[0].flags
+        );
+    }
+
+    #[test]
+    fn code_of_scans_inline_block_comments_without_blanking_line() {
+        let rust = crate::packs::for_file("src/lib.rs", None);
+        assert_eq!(
+            code_of("/* note */ assert!(true);", rust, false),
+            " assert!(true);"
+        );
+        assert_eq!(
+            code_of("  * ptr = x.unwrap();", rust, false),
+            "  * ptr = x.unwrap();"
+        );
+        assert_eq!(
+            lex_line("/* note */ assert!(true); // TODO", rust),
+            (
+                " assert!(true); ".to_owned(),
+                "/* note */ // TODO".to_owned()
+            )
+        );
+
+        let f = file(
+            "src/lib.rs",
+            "fn f() {}\n",
+            "fn f() {\n/* note */ assert!(true);\n}\n",
+        );
+        let fast = analyze_fast(&[f], &ReviewConfig::default());
+        assert!(
+            fast[0]
+                .flags
+                .iter()
+                .any(|fl| fl.kind == FlagKind::AssertWeakened),
+            "{:?}",
+            fast[0].flags
+        );
+    }
+
+    #[test]
+    fn declares_dependency_handles_toml_yaml_json_and_lines_edge_cases() {
+        let has_dep = |path: &str, old: &str, new: &str| {
+            analyze_fast(&[file(path, old, new)], &ReviewConfig::default())[0]
+                .flags
+                .iter()
+                .any(|f| f.kind == FlagKind::Dependency)
+        };
+
+        // TOML table header with trailing comment.
+        assert!(has_dep(
+            "Cargo.toml",
+            "[dependencies] # core\n",
+            "[dependencies] # core\nserde = \"1\"\n",
+        ));
+        assert!(!has_dep(
+            "Cargo.toml",
+            "[package] # see .dependencies\n",
+            "[package] # see .dependencies\nversion = \"0.2.0\"\n",
+        ));
+
+        // TOML nested array inside `dependencies = [` (lines starting with `[` or after nested `]`).
+        let toml_manifest = crate::packs::manifest_for("pyproject.toml").unwrap();
+        let t_lines: Vec<String> = concat!(
+            "[project]\n",
+            "dependencies = [\n",
+            "  [\n",
+            "    \"foo\",\n",
+            "  ],\n",
+            "  \"bar\",\n",
+            "]\n",
+        )
+        .lines()
+        .map(str::to_owned)
+        .collect();
+        assert!(declares_dependency(toml_manifest, &t_lines, 3));
+        assert!(declares_dependency(toml_manifest, &t_lines, 5));
+        // Closing delimiter `]` is skipped.
+        assert!(!declares_dependency(toml_manifest, &t_lines, 6));
+
+        // Closing delimiters in JSON, YAML, and go.mod are skipped.
+        assert!(!has_dep(
+            "package.json",
+            "{\n  \"dependencies\": {\n  \n}\n",
+            "{\n  \"dependencies\": {\n  }\n}\n",
+        ));
+        assert!(!has_dep(
+            "go.mod",
+            "module x\nrequire (\n\n",
+            "module x\nrequire (\n)\n",
+        ));
+
+        // YAML requires non-empty values on the dependency header line itself.
+        let yaml_manifest = crate::packs::manifest_for("pubspec.yaml").unwrap();
+        let y_empty: Vec<String> = concat!(
+            "name: app\n",
+            "dependencies:\n",
+            "dev_dependencies: # todo\n",
+            "dependency_overrides: {}\n",
+            "dependencies: [http]\n",
+        )
+        .lines()
+        .map(str::to_owned)
+        .collect();
+        assert!(!declares_dependency(yaml_manifest, &y_empty, 1));
+        assert!(!declares_dependency(yaml_manifest, &y_empty, 2));
+        assert!(!declares_dependency(yaml_manifest, &y_empty, 3));
+        assert!(declares_dependency(yaml_manifest, &y_empty, 4));
+    }
+
+    #[test]
+    fn assert_weakened_anchors_on_first_code_assertion_not_comment() {
+        let f = file(
+            "src/lib.rs",
+            "#[test]\nfn t() {\n    // assert!(commented_out);\n    assert!(real_check);\n}\n",
+            "#[test]\nfn t() {\n}\n",
+        );
+        let real_idx = f.hunks[0]
+            .lines
+            .iter()
+            .position(|l| l.kind == Kind::Del && l.text.contains("real_check"))
+            .unwrap();
+        let ins = analyze_fast(&[f], &ReviewConfig::default());
+        let flag = ins[0]
+            .flags
+            .iter()
+            .find(|fl| fl.kind == FlagKind::AssertWeakened)
+            .expect("AssertWeakened flag");
+        assert_eq!(
+            flag.line,
+            Some(real_idx),
+            "expected line {real_idx}, got {:?}",
+            flag
+        );
+    }
+
+    #[test]
+    fn hunk_flags_skips_lexing_context_lines() {
+        let py = crate::packs::for_file("a.py", None);
+        let f = file(
+            "a.py",
+            "a = 1\nb = 2\nc = 3\nd = 4\ne = 5\n",
+            "a = 1\nb = 2\nc = 3\nd = 4\ne = 5\nx = 6\n",
+        );
+        let lexed = Lexed {
+            pack: py,
+            ..Lexed::default()
+        };
+        let tests = TestRegion::of(&f, py);
+        let mut moved = HashMap::new();
+        let mut out = Vec::new();
+        assert_eq!(f.hunks.len(), 1);
+        let ctx_count = f.hunks[0]
+            .lines
+            .iter()
+            .filter(|l| l.kind == Kind::Ctx && l.is_code())
+            .count();
+        assert!(ctx_count >= 3, "expected context lines in hunk");
+        hunk_flags(&f, 0, &f.hunks[0], &tests, &lexed, &mut moved, &mut out);
+        assert_eq!(lexed.parts_calls.get(), 1);
     }
 }
