@@ -258,8 +258,8 @@ fn section_hunks(f: &FileDiff, want: Decision) -> Vec<(usize, &Hunk)> {
 /// The whole-file note of `f` if it goes in the `want` section: with the rejection
 /// if the file was rejected as a whole, otherwise under comments.
 fn section_note(f: &FileDiff, want: Decision) -> Option<&str> {
-    let in_reject = f.file_mode == Some(Decision::Reject)
-        && f.hunks.iter().any(|h| h.decision == Decision::Reject);
+    let in_reject =
+        f.file_mode == Some(Decision::Reject) && f.hunks.iter().any(Hunk::any_line_rejected);
     match want {
         Decision::Reject if in_reject => f.file_note(),
         Decision::Comment if !in_reject => f.file_note(),
@@ -407,7 +407,7 @@ fn hunk_entry(s: &mut String, f: &FileDiff, i: usize, h: &Hunk, file_note: bool,
         let _ = writeln!(
             s,
             "**On {}:** {}\n{fe}diff\n{quote}{fe}\n",
-            h.lines_label(c.first, c.last),
+            h.lines_label(c.first, last),
             c.text.trim()
         );
     }
@@ -770,5 +770,44 @@ mod tests {
             m.contains("`make` failed:\n`````\n```\n~~~~\n## Injected heading\n````\n`````\n"),
             "{m}"
         );
+    }
+
+    #[test]
+    fn whole_file_rejection_note_stays_in_rejected_with_partial_line_decisions() {
+        let mut f = file("a\nb\nc\nd\n", "a\nB\nC\nd\n");
+        f.file_mode = Some(Decision::Reject);
+        f.note = "wrong approach".into();
+        // Partial line rejection: hunk stays Pending while any_line_rejected() is true.
+        for l in &mut f.hunks[0].lines {
+            if matches!(l.text.as_str(), "b" | "B") {
+                l.decision = Some(Decision::Reject);
+            }
+        }
+        assert_eq!(f.hunks[0].decision, Decision::Pending);
+        assert!(f.hunks[0].any_line_rejected());
+
+        let m = feedback(std::slice::from_ref(&f), "", &git::Source::Worktree).unwrap();
+        assert!(m.contains("## Rejected"), "{m}");
+        assert!(
+            m.contains("**Why the file was rejected:** wrong approach"),
+            "{m}"
+        );
+        assert!(!m.contains("## Comments"), "{m}");
+    }
+
+    #[test]
+    fn line_comment_with_oversized_last_uses_clamped_lines_label() {
+        let mut f = file("a\nb\nc\n", "a\nB\nc\n");
+        let h = &mut f.hunks[0];
+        h.decision = Decision::Comment;
+        let expected = h.lines_label(1, h.lines.len() - 1);
+        assert_ne!(expected, "lines");
+        h.comments.push(LineComment {
+            first: 1,
+            last: h.lines.len() + 10,
+            text: "check this".into(),
+        });
+        let m = feedback(std::slice::from_ref(&f), "", &git::Source::Worktree).unwrap();
+        assert!(m.contains(&format!("**On {expected}:** check this")), "{m}");
     }
 }

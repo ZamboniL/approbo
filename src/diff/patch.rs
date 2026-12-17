@@ -295,7 +295,9 @@ fn parse(text: &str) -> Vec<PFile> {
         }
         if line.starts_with("commit ") || line.starts_with("From ") {
             // The next commit of `git log -p`, or the next mail of a patch series.
+            flush(&mut cur, &mut files);
             section += 1;
+            continue;
         }
         if let Some(rest) = line.strip_prefix("diff --git ") {
             flush(&mut cur, &mut files);
@@ -1363,5 +1365,52 @@ new mode 100755
         }
         assert!(is_null_device(Path::new("/dev/null")));
         assert_eq!(is_null_device(Path::new("NUL")), cfg!(windows));
+    }
+
+    #[test]
+    fn commit_or_from_flushes_cur_before_next_commit_message() {
+        let p = "\
+commit 1111111111111111111111111111111111111111
+Author: A <a@example.com>
+
+    first commit
+
+diff --git a/a.txt b/a.txt
+index 1111111..2222222 100644
+--- a/a.txt
++++ b/a.txt
+@@ -1 +1 @@
+-old
++new
+commit 2222222222222222222222222222222222222222
+Author: B <b@example.com>
+
+    unindented commit body lines mimicking diff headers:
++++ b/hijacked.txt
+index 0000000..9999999 100755
+Binary files a/a.txt and b/a.txt differ
+rename from bogus.txt
+
+diff --git a/b.txt b/b.txt
+new file mode 100644
+index 0000000..3333333
+--- /dev/null
++++ b/b.txt
+@@ -0,0 +1 @@
++hello
+From 3333333333333333333333333333333333333333 Mon Sep 17 00:00:00 2001
+From: C <c@example.com>
+Subject: [PATCH] third
+
++++ b/hijacked2.txt
+Binary files a/b.txt and b/b.txt differ
+";
+        let files = files_from_patch(p, None).unwrap();
+        assert_eq!(files.len(), 2);
+        assert_eq!(files[0].path, "a.txt");
+        assert!(!files[0].binary);
+        assert_eq!(files[0].old_path, None);
+        assert_eq!(files[1].path, "b.txt");
+        assert!(!files[1].binary);
     }
 }

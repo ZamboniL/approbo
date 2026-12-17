@@ -186,9 +186,9 @@ impl Hunk {
             if l.kind == Kind::Ctx || !l.is_code() {
                 continue;
             }
-            match l.decision.unwrap_or(self.decision) {
-                Decision::Approve => app += 1,
-                Decision::Reject => rej += 1,
+            match l.decision {
+                Some(Decision::Approve) => app += 1,
+                Some(Decision::Reject) => rej += 1,
                 _ => pen += 1,
             }
         }
@@ -428,7 +428,8 @@ impl FileDiff {
             self.hunks[gap_idx].ctx_new.start.max(n0)
         } else {
             self.new.len().max(n0)
-        };
+        }
+        .min(self.new.len());
         (o0, n0, n1.saturating_sub(n0))
     }
 
@@ -646,5 +647,49 @@ mod tests {
         assert_eq!(Mode::parse("160000"), Some(Mode::Gitlink));
         assert_eq!(Mode::parse("040000"), None);
         assert!(Mode::Symlink.is_blob() && !Mode::Gitlink.is_blob());
+    }
+
+    #[test]
+    fn sync_decision_from_lines_does_not_flip_undecided_lines_to_reject() {
+        let mut f = file("a\nb\nc\nd\ne\nf\ng\n", "a\nB\nc\nd\ne\nF\ng\n");
+        let h = &mut f.hunks[0];
+        h.decision = Decision::Approve;
+        // Reject only the first changed line pair without first materializing `h.decision`.
+        for l in &mut h.lines {
+            if matches!(l.text.as_str(), "b" | "B") {
+                l.decision = Some(Decision::Reject);
+            }
+        }
+        h.sync_decision_from_lines();
+        assert_eq!(h.decision, Decision::Pending);
+        assert!(
+            h.lines
+                .iter()
+                .filter(|l| matches!(l.text.as_str(), "f" | "F"))
+                .all(|l| l.decision.is_none())
+        );
+
+        // Also check clearing one line when `h.decision` is `Reject`.
+        for l in &mut h.lines {
+            if matches!(l.text.as_str(), "b" | "B") {
+                l.decision = Some(Decision::Approve);
+            } else if matches!(l.text.as_str(), "f" | "F") {
+                l.decision = None;
+            }
+        }
+        h.decision = Decision::Reject;
+        h.sync_decision_from_lines();
+        assert_eq!(h.decision, Decision::Pending);
+    }
+
+    #[test]
+    fn gap_span_and_gap_lines_clamp_to_new_len() {
+        let mut f = file("a\nb\n", "a\nB\n");
+        assert_eq!(f.new.len(), 2);
+        f.hunks[0].ctx_new = 10..12;
+        assert_eq!(f.gap_span(0), (0, 0, 2));
+        assert_eq!(f.gap_span(1), (f.hunks[0].ctx_old.end, 12, 0));
+        assert_eq!(f.gap_lines(0, 0, 10).len(), 2);
+        assert!(f.gap_lines(1, 0, 10).is_empty());
     }
 }

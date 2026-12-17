@@ -128,32 +128,52 @@ fn load_inner(
         };
         if mode.is_blob() && old.is_none_or(|i| i.mode.is_blob()) {
             let old_mode = old.map(|i| i.mode);
-            wanted.push((e, mode, old_mode, old.map(|i| i.oid.as_str()), new));
+            wanted.push(Wanted {
+                entry: e,
+                mode,
+                old_mode,
+                old_oid: old.map(|i| i.oid.as_str()),
+                new,
+            });
         }
     }
+    load_wanted(repo, wanted)
+}
+
+struct Wanted<'a> {
+    entry: git::Entry,
+    mode: Mode,
+    old_mode: Option<Mode>,
+    old_oid: Option<&'a str>,
+    new: Option<New<'a>>,
+}
+
+fn load_wanted(repo: &Path, wanted: Vec<Wanted<'_>>) -> git::Result<Vec<FileDiff>> {
     let oids: Vec<&str> = wanted
         .iter()
-        .flat_map(|(_, _, _, old, new)| {
-            let new = match new {
-                Some(New::Blob(oid)) => Some(*oid),
+        .flat_map(|w| {
+            let new = match w.new {
+                Some(New::Blob(oid)) => Some(oid),
                 _ => None,
             };
-            [*old, new]
+            [w.old_oid, new]
         })
         .flatten()
         .collect();
     let mut blobs = git::blobs(repo, &oids)?.into_iter();
     let on_disk: Vec<&str> = wanted
         .iter()
-        .filter(|w| matches!(w.4, Some(New::Disk)))
-        .map(|w| w.0.path.as_str())
+        .filter(|w| matches!(w.new, Some(New::Disk)))
+        .map(|w| w.entry.path.as_str())
         .collect();
     let mut stored = stored_forms(repo, &on_disk)?;
 
     let mut files = Vec::new();
-    for (mut e, mode, old_mode, old, new) in wanted {
-        let old = old.map(|_| blobs.next().unwrap_or_default());
-        let new = match new {
+    for w in wanted {
+        let mut e = w.entry;
+        let mut mode = w.mode;
+        let old = w.old_oid.map(|_| blobs.next().unwrap_or_default());
+        let new = match w.new {
             Some(New::Blob(_)) => Some(blobs.next().unwrap_or_default()),
             Some(New::Disk) => match stored.remove(&e.path) {
                 Some(b) => Some(b),
@@ -163,12 +183,13 @@ fn load_inner(
                         Some(target) => Some(target),
                         None => match std::fs::read(&p) {
                             Ok(b) => Some(b),
-                            // Deleted since it was looked at: as above.
-                            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                            // Deleted or replaced by a directory since it was looked at.
+                            Err(err) if is_vanished_read_error(&p, &err) => {
                                 if old.is_none() {
                                     continue;
                                 }
                                 e.status = Status::Deleted;
+                                mode = w.old_mode.unwrap_or(mode);
                                 None
                             }
                             Err(err) => return Err(git::Error::io(&e.path)(err)),
@@ -183,7 +204,7 @@ fn load_inner(
             old_path: None,
             status: e.status,
             mode,
-            old_mode,
+            old_mode: w.old_mode,
             old: old.unwrap_or_default(),
             new,
         }));
@@ -191,6 +212,25 @@ fn load_inner(
     let mut files = pair_renames(files);
     files.sort_by(|a, b| a.path.cmp(&b.path));
     Ok(files)
+}
+
+fn is_missing_or_dir(path: &Path) -> bool {
+    match std::fs::symlink_metadata(path) {
+        Ok(m) => m.is_dir(),
+        Err(e) => matches!(
+            e.kind(),
+            std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+        ),
+    }
+}
+
+fn is_vanished_read_error(path: &Path, err: &std::io::Error) -> bool {
+    matches!(
+        err.kind(),
+        std::io::ErrorKind::NotFound
+            | std::io::ErrorKind::IsADirectory
+            | std::io::ErrorKind::NotADirectory
+    ) || is_missing_or_dir(path)
 }
 
 /// The working-tree files among `paths` that git stores differently from how they
@@ -202,19 +242,45 @@ fn stored_forms(repo: &Path, paths: &[&str]) -> git::Result<HashMap<String, Vec<
     if paths.is_empty() {
         return Ok(HashMap::new());
     }
-    let (raw, stored) = git::hash_files_both(repo, paths)?;
-    // `hash_files_both` has written the stored form of each file it converts.
-    let (converted, oids): (Vec<&str>, Vec<&str>) = paths
-        .iter()
-        .zip(raw.iter().zip(&stored))
-        .filter(|(_, (r, s))| r != s)
-        .map(|(p, (_, s))| (*p, s.as_str()))
-        .unzip();
+    let (converted, oids): (Vec<String>, Vec<String>) = match git::hash_files_both(repo, paths) {
+        Ok((raw, stored)) => paths
+            .iter()
+            .zip(raw.into_iter().zip(stored))
+            .filter(|(_, (r, s))| r != s)
+            .map(|(p, (_, s))| ((*p).to_owned(), s))
+            .unzip(),
+        Err(git::Error::Spawn(e)) => return Err(git::Error::Spawn(e)),
+        Err(_) => {
+            let mut converted = Vec::new();
+            let mut oids = Vec::new();
+            for &p in paths {
+                if is_missing_or_dir(&repo.join(p)) {
+                    continue;
+                }
+                match git::hash_files_both(repo, &[p]) {
+                    Ok((raw, stored)) => {
+                        if raw[0] != stored[0] {
+                            converted.push(p.to_owned());
+                            oids.extend(stored.into_iter().next());
+                        }
+                    }
+                    Err(git::Error::Spawn(e)) => return Err(git::Error::Spawn(e)),
+                    Err(e) => {
+                        if !is_missing_or_dir(&repo.join(p)) {
+                            return Err(e);
+                        }
+                    }
+                }
+            }
+            (converted, oids)
+        }
+    };
     if converted.is_empty() {
         return Ok(HashMap::new());
     }
-    let blobs = git::blobs(repo, &oids)?;
-    Ok(converted.into_iter().map(String::from).zip(blobs).collect())
+    let oid_refs: Vec<&str> = oids.iter().map(String::as_str).collect();
+    let blobs = git::blobs(repo, &oid_refs)?;
+    Ok(converted.into_iter().zip(blobs).collect())
 }
 
 /// Where a file's new side is read from.
@@ -616,5 +682,114 @@ mod tests {
             new: None,
         });
         assert!(none.is_none());
+    }
+
+    #[test]
+    fn vanished_or_dir_replaced_files_mid_scan_do_not_abort_load() {
+        let dir = testutil::repo("load-mid-scan");
+        std::fs::write(dir.join(".gitattributes"), "crlf.txt text eol=lf\n").unwrap();
+        std::fs::write(dir.join("crlf.txt"), "one\n").unwrap();
+        std::fs::write(dir.join("vanished.txt"), "old-v\n").unwrap();
+        std::fs::write(dir.join("replaced_dir.txt"), "old-d\n").unwrap();
+        git(&dir, &["add", "."]);
+        git(&dir, &["commit", "-qm", "base"]);
+
+        std::fs::write(dir.join("crlf.txt"), "one\r\ntwo\r\n").unwrap();
+        let old_items = git::items(
+            &dir,
+            Rev::Tree("HEAD"),
+            &["crlf.txt", "vanished.txt", "replaced_dir.txt"],
+        )
+        .unwrap();
+
+        // Simulate files vanishing or turning into directories after `wanted`
+        // was built (i.e., right before `stored_forms` and `fs::read`).
+        std::fs::remove_file(dir.join("vanished.txt")).unwrap();
+        std::fs::remove_file(dir.join("replaced_dir.txt")).unwrap();
+        std::fs::create_dir(dir.join("replaced_dir.txt")).unwrap();
+        std::fs::create_dir(dir.join("untracked_dir")).unwrap();
+
+        // `stored_forms` falls back per-path and preserves converted bytes for surviving files.
+        let forms = stored_forms(
+            &dir,
+            &[
+                "crlf.txt",
+                "vanished.txt",
+                "replaced_dir.txt",
+                "missing_untracked.txt",
+            ],
+        )
+        .unwrap();
+        assert_eq!(
+            forms.get("crlf.txt").map(Vec::as_slice),
+            Some(&b"one\ntwo\n"[..])
+        );
+
+        let wanted = vec![
+            Wanted {
+                entry: git::Entry {
+                    path: "crlf.txt".into(),
+                    status: Status::Modified,
+                },
+                mode: Mode::Regular,
+                old_mode: Some(Mode::Regular),
+                old_oid: Some(old_items["crlf.txt"].oid.as_str()),
+                new: Some(New::Disk),
+            },
+            Wanted {
+                entry: git::Entry {
+                    path: "vanished.txt".into(),
+                    status: Status::Modified,
+                },
+                mode: Mode::Regular,
+                old_mode: Some(Mode::Regular),
+                old_oid: Some(old_items["vanished.txt"].oid.as_str()),
+                new: Some(New::Disk),
+            },
+            Wanted {
+                entry: git::Entry {
+                    path: "replaced_dir.txt".into(),
+                    status: Status::Modified,
+                },
+                mode: Mode::Regular,
+                old_mode: Some(Mode::Regular),
+                old_oid: Some(old_items["replaced_dir.txt"].oid.as_str()),
+                new: Some(New::Disk),
+            },
+            Wanted {
+                entry: git::Entry {
+                    path: "missing_untracked.txt".into(),
+                    status: Status::Untracked,
+                },
+                mode: Mode::Regular,
+                old_mode: None,
+                old_oid: None,
+                new: Some(New::Disk),
+            },
+            Wanted {
+                entry: git::Entry {
+                    path: "untracked_dir".into(),
+                    status: Status::Untracked,
+                },
+                mode: Mode::Regular,
+                old_mode: None,
+                old_oid: None,
+                new: Some(New::Disk),
+            },
+        ];
+        let files = load_wanted(&dir, wanted).unwrap();
+        let got: Vec<(&str, Status, bool)> = files
+            .iter()
+            .map(|f| (f.path.as_str(), f.status, f.new_exists))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("crlf.txt", Status::Modified, true),
+                ("replaced_dir.txt", Status::Deleted, false),
+                ("vanished.txt", Status::Deleted, false),
+            ]
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -119,24 +119,39 @@ pub fn annotate(files: &mut [FileDiff]) {
     detect_moves(files);
 }
 
+fn push_tokens<'a>(s: &'a str, out: &mut Vec<&'a str>) {
+    let mut ident_start = None;
+    for (i, c) in s.char_indices() {
+        if c.is_alphanumeric() || c == '_' {
+            ident_start.get_or_insert(i);
+        } else {
+            if let Some(start) = ident_start.take() {
+                out.push(&s[start..i]);
+            }
+            if !c.is_whitespace() {
+                out.push(&s[i..i + c.len_utf8()]);
+            }
+        }
+    }
+    if let Some(start) = ident_start {
+        out.push(&s[start..]);
+    }
+}
+
 fn is_formatting_only(h: &Hunk) -> bool {
-    let mut del_tokens = String::new();
-    let mut add_tokens = String::new();
+    let mut del_tokens = Vec::new();
+    let mut add_tokens = Vec::new();
     let mut has_del = false;
     let mut has_add = false;
     for l in &h.lines {
         match l.kind {
             Kind::Del => {
                 has_del = true;
-                for tok in l.text.split_whitespace() {
-                    del_tokens.push_str(tok);
-                }
+                push_tokens(&l.text, &mut del_tokens);
             }
             Kind::Add => {
                 has_add = true;
-                for tok in l.text.split_whitespace() {
-                    add_tokens.push_str(tok);
-                }
+                push_tokens(&l.text, &mut add_tokens);
             }
             Kind::Ctx => {}
         }
@@ -232,30 +247,19 @@ fn extract_block(fi: usize, hi: usize, h: &Hunk, want: Kind) -> Option<Block> {
     })
 }
 
-fn detect_moves(files: &mut [FileDiff]) {
-    let mut dels = Vec::new();
-    let mut adds = Vec::new();
+struct Candidate {
+    di: usize,
+    ai: usize,
+    matched: usize,
+    changed: usize,
+    ratio_bp: u32,
+}
 
-    for (fi, f) in files.iter().enumerate() {
-        if f.binary {
-            continue;
-        }
-        for (hi, h) in f.hunks.iter().enumerate() {
-            if h.mechanical.is_some() {
-                continue;
-            }
-            if let Some(b) = extract_block(fi, hi, h, Kind::Del) {
-                dels.push(b);
-            } else if let Some(b) = extract_block(fi, hi, h, Kind::Add) {
-                adds.push(b);
-            }
-        }
-    }
-
-    if dels.is_empty() || adds.is_empty() {
-        return;
-    }
-
+fn collect_move_candidates(
+    dels: &[Block],
+    adds: &[Block],
+    max_comparisons: usize,
+) -> (Vec<Candidate>, usize) {
     // Index normalized lines of `adds`, with how often each occurs, so we only run
     // a diff on pairs that could match well enough.
     let mut line_to_adds: HashMap<&str, Vec<(usize, usize)>> = HashMap::new();
@@ -265,17 +269,11 @@ fn detect_moves(files: &mut [FileDiff]) {
         }
     }
 
-    struct Candidate {
-        di: usize,
-        ai: usize,
-        matched: usize,
-        changed: usize,
-        ratio_bp: u32,
-    }
-
     let mut candidates = Vec::new();
     let mut comparisons = 0usize;
-    for (di, d) in dels.iter().enumerate() {
+    let mut dels_visited = 0usize;
+    'outer: for (di, d) in dels.iter().enumerate() {
+        dels_visited += 1;
         // Lines both blocks have, each counted as often as the block with fewer
         // of it has it: a removed block full of `}` doesn't match one `}` many
         // times over. That's an upper bound on the lines a diff can match.
@@ -303,8 +301,8 @@ fn detect_moves(files: &mut [FileDiff]) {
             if 2.0 * shared as f32 / total < MIN_MOVE_RATIO {
                 continue;
             }
-            if comparisons == MAX_MOVE_COMPARISONS {
-                break;
+            if comparisons == max_comparisons {
+                break 'outer;
             }
             comparisons += 1;
             let deadline = Instant::now() + MOVE_DIFF_DEADLINE;
@@ -343,6 +341,34 @@ fn detect_moves(files: &mut [FileDiff]) {
             });
         }
     }
+    (candidates, dels_visited)
+}
+
+fn detect_moves(files: &mut [FileDiff]) {
+    let mut dels = Vec::new();
+    let mut adds = Vec::new();
+
+    for (fi, f) in files.iter().enumerate() {
+        if f.binary {
+            continue;
+        }
+        for (hi, h) in f.hunks.iter().enumerate() {
+            if h.mechanical.is_some() {
+                continue;
+            }
+            if let Some(b) = extract_block(fi, hi, h, Kind::Del) {
+                dels.push(b);
+            } else if let Some(b) = extract_block(fi, hi, h, Kind::Add) {
+                adds.push(b);
+            }
+        }
+    }
+
+    if dels.is_empty() || adds.is_empty() {
+        return;
+    }
+
+    let (mut candidates, _) = collect_move_candidates(&dels, &adds, MAX_MOVE_COMPARISONS);
 
     // Best matches first: most matched lines, then highest similarity ratio.
     candidates.sort_by(|a, b| {
@@ -592,5 +618,66 @@ mod tests {
         annotate(&mut files);
         assert_eq!(files[0].hunks[0].mechanical, None);
         assert_eq!(files[1].hunks[0].mechanical, None);
+    }
+
+    #[test]
+    fn formatting_only_rejects_identifier_splits_and_merges() {
+        let mut split_ident = vec![make_file("a.rs", "let mut x = 1;\n", "let mutx = 1;\n")];
+        annotate(&mut split_ident);
+        assert_eq!(split_ident[0].hunks[0].mechanical, None);
+
+        let mut split_word = vec![make_file(
+            "a.rs",
+            "fn f() {\n    let ab = 1;\n}\n",
+            "fn f() {\n    let a b = 1;\n}\n",
+        )];
+        annotate(&mut split_word);
+        assert_eq!(split_word[0].hunks[0].mechanical, None);
+
+        let mut string_space = vec![make_file(
+            "a.rs",
+            "let s = \"hello world\";\n",
+            "let s = \"helloworld\";\n",
+        )];
+        annotate(&mut string_space);
+        assert_eq!(string_space[0].hunks[0].mechanical, None);
+
+        // Punctuation and whitespace reformatting still matches.
+        let mut rewrap = vec![make_file(
+            "a.rs",
+            "fn f(a: i32, b: i32) {\n    a.foo(b);\n}\n",
+            "fn f(\n    a: i32,\n    b: i32\n) {\n    a\n        .foo(b);\n}\n",
+        )];
+        annotate(&mut rewrap);
+        assert_eq!(rewrap[0].hunks[0].mechanical, Some(Mechanical::Formatting));
+    }
+
+    #[test]
+    fn max_move_comparisons_exits_outer_loop() {
+        let lines: Vec<String> = ["a();", "b();", "c();", "d();"]
+            .into_iter()
+            .map(String::from)
+            .collect();
+        let dels: Vec<Block> = (0..5)
+            .map(|fi| Block {
+                fi,
+                hi: 0,
+                start_line: 1,
+                lines: lines.clone(),
+                other: 0,
+            })
+            .collect();
+        let adds: Vec<Block> = (5..10)
+            .map(|fi| Block {
+                fi,
+                hi: 0,
+                start_line: 1,
+                lines: lines.clone(),
+                other: 0,
+            })
+            .collect();
+        let (candidates, dels_visited) = collect_move_candidates(&dels, &adds, 2);
+        assert_eq!(candidates.len(), 2);
+        assert_eq!(dels_visited, 1);
     }
 }
