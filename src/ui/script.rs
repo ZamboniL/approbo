@@ -578,7 +578,7 @@ pub fn run_inbox(
     cfg: &crate::ui::UiConfig,
     dir: PathBuf,
 ) -> Result<(), String> {
-    let (mut repo, mut review, _mode) = match inbox.first_id() {
+    let (mut repo, mut review, mut mode) = match inbox.first_id() {
         Some(id) => inbox
             .load_session(&id, cfg)
             .unwrap_or_else(|_| crate::inbox::Inbox::empty_review(cfg)),
@@ -600,10 +600,11 @@ pub fn run_inbox(
         if inbox.poll() {
             if inbox.active_id.is_none()
                 && let Some(next_id) = inbox.first_id()
-                && let Ok((r_repo, r_rev, _)) = inbox.load_session(&next_id, cfg)
+                && let Ok((r_repo, r_rev, r_mode)) = inbox.load_session(&next_id, cfg)
             {
                 repo = r_repo;
                 review = r_rev;
+                mode = r_mode;
                 drafts = Drafts::open(&repo, &mut review).0;
             }
             if let Some((_, want, require_live)) = waiting_inbox {
@@ -668,9 +669,10 @@ pub fn run_inbox(
                 let id = c["id"].as_str().unwrap_or_default();
                 drafts.save(&review);
                 match inbox.load_session(id, cfg) {
-                    Ok((r_repo, r_rev, _)) => {
+                    Ok((r_repo, r_rev, r_mode)) => {
                         repo = r_repo;
                         review = r_rev;
+                        mode = r_mode;
                         drafts = Drafts::open(&repo, &mut review).0;
                         run.emit("switched", &review, json!({ "inbox": inbox_json(&inbox) }));
                     }
@@ -690,10 +692,11 @@ pub fn run_inbox(
                 if count >= want {
                     if inbox.active_id.is_none()
                         && let Some(next_id) = inbox.first_id()
-                        && let Ok((r_repo, r_rev, _)) = inbox.load_session(&next_id, cfg)
+                        && let Ok((r_repo, r_rev, r_mode)) = inbox.load_session(&next_id, cfg)
                     {
                         repo = r_repo;
                         review = r_rev;
+                        mode = r_mode;
                         drafts = Drafts::open(&repo, &mut review).0;
                     }
                     run.emit(
@@ -713,17 +716,19 @@ pub fn run_inbox(
             "submit" => {
                 let s = review.submit(&repo)?;
                 drafts.discard();
-                let (notice, next) = inbox.complete_submit(&s, cfg);
+                let (notice, next) = inbox.complete_submit(&s, mode, cfg);
                 if let Some(next_id) = &next
-                    && let Ok((r_repo, r_rev, _)) = inbox.load_session(next_id, cfg)
+                    && let Ok((r_repo, r_rev, r_mode)) = inbox.load_session(next_id, cfg)
                 {
                     repo = r_repo;
                     review = r_rev;
+                    mode = r_mode;
                     drafts = Drafts::open(&repo, &mut review).0;
                 } else {
-                    let (r_repo, r_rev, _) = crate::inbox::Inbox::empty_review(cfg);
+                    let (r_repo, r_rev, r_mode) = crate::inbox::Inbox::empty_review(cfg);
                     repo = r_repo;
                     review = r_rev;
+                    mode = r_mode;
                     drafts = Drafts::off();
                 }
                 run.emit(

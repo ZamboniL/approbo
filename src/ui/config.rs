@@ -83,24 +83,36 @@ fn parse_ui_config(text: &str) -> UiConfig {
     let Some(ui) = v.get("ui").and_then(|u| u.as_table()) else {
         return UiConfig::default();
     };
-    let terminal = match ui.get("terminal") {
-        Some(toml::Value::String(s)) => s.split_whitespace().map(String::from).collect(),
-        Some(toml::Value::Array(a)) => {
-            let mut v: Vec<String> = a
-                .iter()
-                .filter_map(|x| x.as_str().map(String::from))
-                .collect();
-            if let Some(cmd) = v.first_mut() {
-                let trimmed = cmd.trim().to_owned();
-                if trimmed.is_empty() {
-                    v.clear();
-                } else {
-                    *cmd = trimmed;
-                }
-            }
-            v
-        }
+    let mut terminal = match ui.get("terminal") {
+        Some(toml::Value::String(s)) => split_terminal_command(s),
+        Some(toml::Value::Array(a)) => a
+            .iter()
+            .map(|x| x.as_str().map(String::from))
+            .collect::<Option<Vec<String>>>()
+            .unwrap_or_default(),
         _ => Vec::new(),
+    };
+    if let Some(cmd) = terminal.first_mut() {
+        let trimmed = cmd.trim().to_owned();
+        if trimmed.is_empty() {
+            terminal.clear();
+        } else {
+            *cmd = trimmed;
+        }
+    }
+    let layout = ui
+        .get("layout")
+        .and_then(|m| m.as_str())
+        .map(|s| s.trim().to_ascii_lowercase());
+    let tmux = match ui
+        .get("tmux")
+        .and_then(|m| m.as_str())
+        .map(|s| s.trim().to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("split") => TmuxPlace::Split,
+        Some("window") => TmuxPlace::Window,
+        _ => TmuxPlace::Popup,
     };
     UiConfig {
         mode: ui
@@ -108,13 +120,9 @@ fn parse_ui_config(text: &str) -> UiConfig {
             .and_then(|m| m.as_str())
             .and_then(Choice::parse),
         terminal,
-        split: ui.get("layout").and_then(|m| m.as_str()) == Some("split"),
-        auto_split: ui.get("layout").and_then(|m| m.as_str()) == Some("auto"),
-        tmux: match ui.get("tmux").and_then(|m| m.as_str()) {
-            Some("split") => TmuxPlace::Split,
-            Some("window") => TmuxPlace::Window,
-            _ => TmuxPlace::Popup,
-        },
+        split: layout.as_deref() == Some("split"),
+        auto_split: layout.as_deref() == Some("auto"),
+        tmux,
         editor: ui
             .get("editor")
             .and_then(|e| e.as_str())
@@ -126,6 +134,53 @@ fn parse_ui_config(text: &str) -> UiConfig {
             .and_then(toml::Value::as_bool)
             .unwrap_or(true),
     }
+}
+
+fn split_terminal_command(s: &str) -> Vec<String> {
+    let backslash_escapes = !cfg!(windows);
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    // Track whether a word has started so `""` stays an explicit argument.
+    let mut word = false;
+    let mut quote: Option<char> = None;
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        match quote {
+            Some(q) if c == q => quote = None,
+            Some('"')
+                if c == '\\'
+                    && backslash_escapes
+                    && chars
+                        .peek()
+                        .is_some_and(|n| matches!(n, '"' | '\\' | '$' | '`')) =>
+            {
+                cur.extend(chars.next());
+            }
+            Some(_) => cur.push(c),
+            None if c == '"' || c == '\'' => {
+                quote = Some(c);
+                word = true;
+            }
+            None if c == '\\' && backslash_escapes => {
+                cur.push(chars.next().unwrap_or('\\'));
+                word = true;
+            }
+            None if c.is_whitespace() => {
+                if word {
+                    out.push(std::mem::take(&mut cur));
+                    word = false;
+                }
+            }
+            None => {
+                cur.push(c);
+                word = true;
+            }
+        }
+    }
+    if word {
+        out.push(cur);
+    }
+    out
 }
 
 /// Whether `verdict hook` should route into the single-instance `verdict inbox`.
@@ -201,5 +256,54 @@ mod tests {
             parse_ui_config("[ui]\nterminal = [\"kitty\", \"--title\", \"\"]\n").terminal,
             vec!["kitty", "--title", ""]
         );
+    }
+
+    #[test]
+    fn terminal_string_respects_quotes_and_rejects_empty_command() {
+        assert_eq!(
+            parse_ui_config("[ui]\nterminal = '\"/Applications/My Term/wezterm\" start --'\n")
+                .terminal,
+            vec!["/Applications/My Term/wezterm", "start", "--"]
+        );
+        assert_eq!(
+            parse_ui_config("[ui]\nterminal = \"'/opt/my term/term' -e\"\n").terminal,
+            vec!["/opt/my term/term", "-e"]
+        );
+        assert_eq!(
+            parse_ui_config("[ui]\nterminal = 'kitty --title \"\"'\n").terminal,
+            vec!["kitty", "--title", ""]
+        );
+        assert!(
+            parse_ui_config("[ui]\nterminal = '\"\" --flag'\n")
+                .terminal
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn terminal_array_rejects_non_string_elements() {
+        assert!(
+            parse_ui_config("[ui]\nterminal = [\"wezterm\", 123, \"start\"]\n")
+                .terminal
+                .is_empty()
+        );
+        assert!(
+            parse_ui_config("[ui]\nterminal = [true]\n")
+                .terminal
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn layout_and_tmux_matching_is_case_insensitive_and_trimmed() {
+        let split_cfg = parse_ui_config("[ui]\nlayout = \"  SPLIT \"\ntmux = \"  WiNdOw \"\n");
+        assert!(split_cfg.split);
+        assert!(!split_cfg.auto_split);
+        assert_eq!(split_cfg.tmux, TmuxPlace::Window);
+
+        let auto_cfg = parse_ui_config("[ui]\nlayout = \" Auto \"\ntmux = \" Split \"\n");
+        assert!(!auto_cfg.split);
+        assert!(auto_cfg.auto_split);
+        assert_eq!(auto_cfg.tmux, TmuxPlace::Split);
     }
 }

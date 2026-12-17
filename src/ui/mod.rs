@@ -133,8 +133,8 @@ pub fn can_spawn_gui_inbox(c: Choice) -> bool {
 
 fn want_tui(c: Choice) -> bool {
     match c {
-        Choice::Tui => cfg!(feature = "tui"),
-        Choice::Gui => !cfg!(feature = "gui"),
+        Choice::Tui => true,
+        Choice::Gui => false,
         Choice::Auto => !has_display() && cfg!(feature = "tui"),
     }
 }
@@ -156,6 +156,7 @@ pub fn run(
     match mode {
         Mode::Manual | Mode::Session => run_tui(repo, review, mode),
         // The agent's own interface owns our terminal, so the review needs another one.
+        Mode::Hook if !cfg!(feature = "tui") => run_tui(repo, review, mode),
         Mode::Hook => match elsewhere(&repo, &review, cfg) {
             Some(r) => r,
             None if has_display() => run_gui(repo, review, mode),
@@ -230,7 +231,7 @@ mod tests {
 
     /// A repo with `files` committed as OLD and changed in the worktree to `new`,
     /// and a watched review of it with its draft.
-    fn watched(files: &[(&str, &str)]) -> (PathBuf, Review, Drafts) {
+    fn watched(files: &[(&str, &str)]) -> (testutil::TestDir, Review, Drafts) {
         let dir = testutil::repo("reload-draft");
         for (p, _) in files {
             std::fs::write(dir.join(p), OLD).unwrap();
@@ -389,5 +390,57 @@ mod tests {
             .count();
         assert_eq!(general, 1);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn want_tui_respects_explicit_choice_regardless_of_enabled_features() {
+        assert!(want_tui(Choice::Tui));
+        assert!(!want_tui(Choice::Gui));
+    }
+
+    #[cfg(not(feature = "gui"))]
+    #[test]
+    fn explicit_gui_choice_reports_missing_gui_feature() {
+        let dir = tempfile::tempdir().unwrap();
+        let review = Review::new(Vec::new(), false, Source::Worktree);
+        let err = run(
+            dir.path().to_path_buf(),
+            review,
+            Mode::Manual,
+            Choice::Gui,
+            &UiConfig::default(),
+        )
+        .err()
+        .expect("explicit Gui without gui feature should error");
+        assert!(err.contains("gui"), "unexpected error: {err}");
+
+        let inbox = crate::inbox::Inbox::open(false);
+        let err = run_inbox(inbox, Choice::Gui, &UiConfig::default())
+            .expect_err("explicit Gui inbox without gui feature should error");
+        assert!(err.contains("gui"), "unexpected error: {err}");
+    }
+
+    #[cfg(not(feature = "tui"))]
+    #[test]
+    fn explicit_tui_choice_reports_missing_tui_feature() {
+        let dir = tempfile::tempdir().unwrap();
+        for mode in [Mode::Manual, Mode::Session, Mode::Hook] {
+            let review = Review::new(Vec::new(), false, Source::Worktree);
+            let err = run(
+                dir.path().to_path_buf(),
+                review,
+                mode,
+                Choice::Tui,
+                &UiConfig::default(),
+            )
+            .err()
+            .expect("explicit Tui without tui feature should error");
+            assert!(err.contains("tui"), "unexpected error: {err}");
+        }
+
+        let inbox = crate::inbox::Inbox::open(false);
+        let err = run_inbox(inbox, Choice::Tui, &UiConfig::default())
+            .expect_err("explicit Tui inbox without tui feature should error");
+        assert!(err.contains("tui"), "unexpected error: {err}");
     }
 }

@@ -40,13 +40,7 @@ fn child_review(
     let list = dir.join("files");
     let out = dir.join("result.json");
     let pid = dir.join("pid");
-    // Both sides of a rename, so the child pairs them again.
-    let paths: Vec<&str> = review
-        .files
-        .iter()
-        .flat_map(|f| std::iter::once(f.path.as_str()).chain(f.old_path.as_deref()))
-        .collect();
-    std::fs::write(&list, paths.join("\n")).map_err(io_err(&list))?;
+    write_file_list(&list, review)?;
     let session_id = match &review.source {
         Source::Session { id } => Some(id.clone()),
         _ => None,
@@ -68,27 +62,8 @@ fn child_review(
         dir.as_os_str(),
     ];
 
-    let mut cmd = if in_tmux {
-        let mut c = std::process::Command::new("tmux");
-        match cfg.tmux {
-            TmuxPlace::Popup => c.args(["display-popup", "-E", "-w", "95%", "-h", "95%", "-d"]),
-            TmuxPlace::Split => c.args(["split-window", "-h", "-l", "60%", "-c"]),
-            TmuxPlace::Window => c.args(["new-window", "-n", "verdict", "-c"]),
-        };
-        c.arg(repo);
-        // Next to the agent's own pane, not whichever pane is active.
-        if let (TmuxPlace::Split, Ok(pane)) = (cfg.tmux, std::env::var("TMUX_PANE")) {
-            c.args(["-t", &pane]);
-        }
-        c.arg("--").args(child_args);
-        c
-    } else {
-        let mut c = std::process::Command::new(&cfg.terminal[0]);
-        c.args(&cfg.terminal[1..])
-            .args(child_args)
-            .current_dir(repo);
-        c
-    };
+    let tmux_pane = std::env::var("TMUX_PANE").ok();
+    let mut cmd = build_launch_command(repo, cfg, in_tmux, tmux_pane.as_deref(), child_args);
     cmd.stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
@@ -202,13 +177,11 @@ struct Context {
 /// Entry point of the child process: `verdict __tui REPO DIR`. Reviews the files
 /// listed in DIR/files and writes DIR/result.json.
 pub fn tui_child(repo: &Path, dir: &Path) -> std::process::ExitCode {
-    let _ = std::fs::write(dir.join("pid"), std::process::id().to_string());
+    let _ = write_child_pid(dir);
     // The hook's own terminal: the first place it can ask.
     crate::commands::setup::offer_in_terminal();
     let result = (|| -> Result<Option<Outcome>, String> {
-        let path = dir.join("files");
-        let list = std::fs::read_to_string(&path).map_err(io_err(&path))?;
-        let only = list.lines().map(String::from).collect();
+        let only = read_file_list(&dir.join("files"))?;
         let mut ctx: Context = std::fs::read_to_string(dir.join("context.json"))
             .ok()
             .and_then(|t| serde_json::from_str(&t).ok())
@@ -247,6 +220,58 @@ pub fn tui_child(repo: &Path, dir: &Path) -> std::process::ExitCode {
 /// A failed file operation on `path`, as a message that names it.
 fn io_err(path: &Path) -> impl FnOnce(std::io::Error) -> String + '_ {
     move |e| format!("{}: {e}", path.display())
+}
+
+fn write_child_pid(dir: &Path) -> std::io::Result<()> {
+    store::write_atomic(&dir.join("pid"), std::process::id().to_string())
+}
+
+fn write_file_list(path: &Path, review: &Review) -> Result<(), String> {
+    // Both sides of a rename, so the child pairs them again; JSON preserves paths containing `\n`.
+    let paths: Vec<&str> = review
+        .files
+        .iter()
+        .flat_map(|f| std::iter::once(f.path.as_str()).chain(f.old_path.as_deref()))
+        .collect();
+    let text = serde_json::to_string(&paths).map_err(|e| e.to_string())?;
+    std::fs::write(path, text).map_err(io_err(path))
+}
+
+fn read_file_list(path: &Path) -> Result<std::collections::HashSet<String>, String> {
+    let text = std::fs::read_to_string(path).map_err(io_err(path))?;
+    serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+fn build_launch_command(
+    repo: &Path,
+    cfg: &UiConfig,
+    in_tmux: bool,
+    tmux_pane: Option<&str>,
+    child_args: [&std::ffi::OsStr; 4],
+) -> std::process::Command {
+    if in_tmux {
+        let mut c = std::process::Command::new("tmux");
+        match cfg.tmux {
+            TmuxPlace::Popup => c.args(["display-popup", "-E", "-w", "95%", "-h", "95%", "-d"]),
+            TmuxPlace::Split => c.args(["split-window", "-h", "-l", "60%", "-c"]),
+            TmuxPlace::Window => c.args(["new-window", "-n", "verdict", "-c"]),
+        };
+        c.arg(repo);
+        // Next to the agent's own pane, not whichever pane is active.
+        if let (TmuxPlace::Split, Some(pane)) = (cfg.tmux, tmux_pane)
+            && !pane.trim().is_empty()
+        {
+            c.args(["-t", pane]);
+        }
+        c.arg("--").args(child_args);
+        c
+    } else {
+        let mut c = std::process::Command::new(&cfg.terminal[0]);
+        c.args(&cfg.terminal[1..])
+            .args(child_args)
+            .current_dir(repo);
+        c
+    }
 }
 
 fn build_child_review(
@@ -321,5 +346,77 @@ mod tests {
             err.contains("7") || err.contains("exit"),
             "error should report launcher exit status: {err}"
         );
+    }
+
+    #[test]
+    fn write_child_pid_replaces_pid_file_atomically() {
+        let dir = tempfile::tempdir().unwrap();
+        let pid_path = dir.path().join("pid");
+        let link_path = dir.path().join("pid.link");
+        std::fs::write(&pid_path, "stale").unwrap();
+        std::fs::hard_link(&pid_path, &link_path).unwrap();
+
+        write_child_pid(dir.path()).unwrap();
+
+        assert_eq!(
+            std::fs::read_to_string(&pid_path).unwrap(),
+            std::process::id().to_string()
+        );
+        // Atomic rename leaves the prior hard-linked inode untouched instead of truncating in place.
+        assert_eq!(std::fs::read_to_string(&link_path).unwrap(), "stale");
+    }
+
+    #[test]
+    fn file_list_round_trips_paths_containing_newlines() {
+        let dir = tempfile::tempdir().unwrap();
+        let list_path = dir.path().join("files");
+        let f = crate::diff::build_file(crate::diff::Versions {
+            path: "dir/new\nname.txt".into(),
+            old_path: Some("dir/old\nname.txt".into()),
+            status: crate::git::Status::Renamed,
+            mode: crate::git::Mode::Regular,
+            old_mode: Some(crate::git::Mode::Regular),
+            old: b"a\n".to_vec(),
+            new: Some(b"b\n".to_vec()),
+        })
+        .unwrap();
+        let review = Review::new(vec![f], false, Source::Worktree);
+
+        write_file_list(&list_path, &review).unwrap();
+        let parsed = read_file_list(&list_path).unwrap();
+
+        assert_eq!(parsed.len(), 2);
+        assert!(parsed.contains("dir/new\nname.txt"));
+        assert!(parsed.contains("dir/old\nname.txt"));
+    }
+
+    #[test]
+    fn build_launch_command_treats_empty_tmux_pane_as_unset() {
+        let repo = Path::new("/tmp/repo");
+        let dir = Path::new("/tmp/dir");
+        let child_args = [
+            std::ffi::OsStr::new("verdict"),
+            std::ffi::OsStr::new("__tui"),
+            repo.as_os_str(),
+            dir.as_os_str(),
+        ];
+        let cfg = UiConfig {
+            tmux: TmuxPlace::Split,
+            ..UiConfig::default()
+        };
+
+        for empty in [None, Some(""), Some("   ")] {
+            let cmd = build_launch_command(repo, &cfg, true, empty, child_args);
+            let args: Vec<&str> = cmd.get_args().map(|a| a.to_str().unwrap()).collect();
+            assert!(
+                !args.contains(&"-t"),
+                "empty TMUX_PANE ({empty:?}) must not pass -t: {args:?}"
+            );
+        }
+
+        let cmd = build_launch_command(repo, &cfg, true, Some("%42"), child_args);
+        let args: Vec<&str> = cmd.get_args().map(|a| a.to_str().unwrap()).collect();
+        let pos = args.iter().position(|&a| a == "-t").expect("expected -t");
+        assert_eq!(args[pos + 1], "%42");
     }
 }
