@@ -5,7 +5,7 @@
 //! hunks that are still exactly the same, so you only review what's new.
 
 use crate::git::{self, Source};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -13,24 +13,14 @@ use std::time::{Duration, Instant};
 #[derive(Clone, PartialEq, Eq, Debug)]
 enum Print {
     /// The changed files' content, of the files the review follows, and verdict's
-    /// base (a review approving part of a file changes its diff). Git's own index
-    /// doesn't matter: staging changes nothing under review.
-    Worktree(crate::session::Snapshot, String),
+    /// filtered base (a review approving part of a file changes its diff). Git's
+    /// own index doesn't matter: staging changes nothing under review.
+    Worktree(
+        crate::session::Snapshot,
+        (String, BTreeMap<String, crate::base::Approval>),
+    ),
     /// `git diff --cached --raw`.
     Staged(Vec<u8>),
-}
-
-fn print(repo: &Path, source: &Source) -> Option<Print> {
-    match source {
-        Source::Worktree => {
-            let (snap, base) = crate::session::snapshot_and_base(repo).ok()?;
-            Some(Print::Worktree(snap, format!("{base:?}")))
-        }
-        Source::Staged => git::run(repo, &["diff", "--cached", "--raw", "-z", "--no-renames"])
-            .ok()
-            .map(Print::Staged),
-        Source::Range { .. } | Source::Patch { .. } | Source::Session { .. } => None,
-    }
 }
 
 /// Whether `source` can change under an open review.
@@ -58,6 +48,8 @@ pub struct Watch {
     pub only: Option<HashSet<String>>,
     /// Only files under these repo paths (`-- PATH`), when not empty.
     pub pathspec: Vec<String>,
+    /// Rename targets currently under review (matched via `old_path`).
+    tracked: HashSet<String>,
 }
 
 impl Watch {
@@ -76,6 +68,7 @@ impl Watch {
             next: Instant::now() + interval,
             only,
             pathspec,
+            tracked: HashSet::new(),
         };
         w.last = w.print(source);
         w
@@ -92,43 +85,104 @@ impl Watch {
             next: Instant::now() + interval,
             only,
             pathspec,
+            tracked: HashSet::new(),
         }
+    }
+
+    fn has_filter(&self) -> bool {
+        self.only.is_some() || !self.pathspec.is_empty()
     }
 
     /// What the diff under review is now, limited to the files this review shows.
-    fn print(&self, source: &Source) -> Option<Print> {
-        match print(&self.repo, source)? {
-            Print::Worktree(mut snap, base) => {
-                snap.retain(|p, _| self.wants(p, None));
-                Some(Print::Worktree(snap, base))
+    fn print(&mut self, source: &Source) -> Option<Print> {
+        match source {
+            Source::Worktree => {
+                let (mut snap, mut base) = crate::session::snapshot_and_base(&self.repo).ok()?;
+                if self.has_filter() {
+                    let has_wanted_del = snap
+                        .iter()
+                        .any(|(p, sha)| sha == "-" && self.wants(p, None));
+                    let has_unwanted_present = snap
+                        .iter()
+                        .any(|(p, sha)| sha != "-" && !self.wants(p, None));
+                    if has_wanted_del
+                        && has_unwanted_present
+                        && let Ok(files) = crate::diff::load(&self.repo, source, None)
+                    {
+                        for f in files {
+                            if f.old_path.is_some()
+                                && !self.wants(&f.path, None)
+                                && self.wants(&f.path, f.old_path.as_deref())
+                            {
+                                self.tracked.insert(f.path);
+                            }
+                        }
+                    }
+                    self.tracked
+                        .retain(|p| snap.contains_key(p) || base.approved.contains_key(p));
+                    snap.retain(|p, _| self.wants(p, None));
+                    base.approved.retain(|p, _| self.wants(p, None));
+                }
+                Some(Print::Worktree(snap, (base.commit, base.approved)))
             }
-            Print::Staged(raw) => Some(Print::Staged(self.filter_staged_raw(&raw))),
+            Source::Staged => {
+                let args: &[&str] = if self.has_filter() {
+                    &["diff", "--cached", "--raw", "-z", "-M"]
+                } else {
+                    &["diff", "--cached", "--raw", "-z", "--no-renames"]
+                };
+                let raw = git::run(&self.repo, args).ok()?;
+                Some(Print::Staged(self.filter_staged_raw(&raw)))
+            }
+            Source::Range { .. } | Source::Patch { .. } | Source::Session { .. } => None,
         }
     }
 
-    /// Filter NUL-delimited `git diff --cached --raw -z --no-renames` records so
-    /// staged changes outside `only` / `pathspec` don't alter the fingerprint.
-    fn filter_staged_raw(&self, raw: &[u8]) -> Vec<u8> {
-        if self.only.is_none() && self.pathspec.is_empty() {
+    /// Filter NUL-delimited `git diff --cached --raw -z` records so staged
+    /// changes outside `only` / `pathspec` don't alter the fingerprint, while
+    /// tracking rename targets matched via `old_path`.
+    fn filter_staged_raw(&mut self, raw: &[u8]) -> Vec<u8> {
+        if !self.has_filter() {
             return raw.to_vec();
         }
         let mut out = Vec::with_capacity(raw.len());
+        let mut seen = HashSet::new();
         let mut parts = raw.split(|&b| b == 0);
         while let Some(meta) = parts.next() {
             if meta.is_empty() {
                 continue;
             }
-            let Some(path) = parts.next() else {
+            let status = meta.rsplit(|&b| b == b' ').next().unwrap_or(&[]);
+            let has_old = matches!(status.first(), Some(b'R' | b'C'));
+            let Some(first_path) = parts.next() else {
                 break;
             };
+            let (old_path, path) = if has_old {
+                let Some(new_path) = parts.next() else {
+                    break;
+                };
+                (Some(first_path), new_path)
+            } else {
+                (None, first_path)
+            };
             let path_str = String::from_utf8_lossy(path);
-            if self.wants(&path_str, None) {
+            let old_str = old_path.map(|p| String::from_utf8_lossy(p));
+            if self.wants(&path_str, old_str.as_deref()) {
+                if old_str.is_some() && !self.wants(&path_str, None) {
+                    self.tracked.insert(path_str.as_ref().to_owned());
+                }
+                seen.insert(path_str.into_owned());
                 out.extend_from_slice(meta);
                 out.push(0);
+                if let Some(old) = old_path {
+                    out.extend_from_slice(old);
+                    out.push(0);
+                }
                 out.extend_from_slice(path);
                 out.push(0);
             }
         }
+        self.tracked.retain(|p| seen.contains(p));
         out
     }
 
@@ -153,17 +207,29 @@ impl Watch {
         self.last = self.print(source);
     }
 
+    fn matches_pathspec(&self, path: &str) -> bool {
+        self.pathspec.is_empty()
+            || self.pathspec.iter().any(|w| {
+                let w = w.trim_end_matches('/');
+                w.is_empty()
+                    || path
+                        .strip_prefix(w)
+                        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+            })
+    }
+
     /// Whether `path` is one this review shows.
     pub fn wants(&self, path: &str, old_path: Option<&str>) -> bool {
-        let paths = || std::iter::once(path).chain(old_path);
-        self.only
+        if self.tracked.contains(path) {
+            return true;
+        }
+        let mut paths = std::iter::once(path).chain(old_path);
+        let in_only = self
+            .only
             .as_ref()
-            .is_none_or(|o| paths().any(|p| o.contains(p)))
-            && (self.pathspec.is_empty()
-                || self.pathspec.iter().any(|w| {
-                    let w = w.trim_end_matches('/');
-                    w.is_empty() || paths().any(|p| p == w || p.starts_with(&format!("{w}/")))
-                }))
+            .is_none_or(|o| paths.clone().any(|p| o.contains(p)));
+        let in_pathspec = paths.any(|p| self.matches_pathspec(p));
+        in_only && in_pathspec
     }
 }
 
@@ -210,9 +276,11 @@ mod tests {
             next: Instant::now(),
             only: Some(["src/a.rs".to_owned()].into()),
             pathspec: vec!["src/".into()],
+            tracked: HashSet::new(),
         };
         assert!(w.wants("src/a.rs", None));
         assert!(!w.wants("src/b.rs", None));
+        assert!(!w.wants("src2/a.rs", None));
         assert!(w.wants("src/new.rs", Some("src/a.rs")));
     }
 
@@ -256,6 +324,103 @@ mod tests {
         git(&dir, &["add", "src/a.rs"]);
         w_only.next = Instant::now();
         assert!(w_only.changed(&Source::Staged));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn watch_detects_edits_to_files_renamed_out_of_pathspec_and_only() {
+        let dir = testutil::repo("watch-rename-out");
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::create_dir_all(dir.join("other")).unwrap();
+        let body = "line 1\nline 2\nline 3\nline 4\nline 5\n";
+        std::fs::write(dir.join("src/a.rs"), body).unwrap();
+        git(&dir, &["add", "."]);
+        git(&dir, &["commit", "-qm", "init"]);
+
+        // Worktree + pathspec: rename src/a.rs -> other/b.rs, then edit other/b.rs.
+        let mut w = Watch::new(&dir, &Source::Worktree, None, vec!["src/".into()]);
+        std::fs::remove_file(dir.join("src/a.rs")).unwrap();
+        std::fs::write(dir.join("other/b.rs"), body).unwrap();
+        w.next = Instant::now();
+        assert!(w.changed(&Source::Worktree), "rename itself should reload");
+        assert!(w.wants("other/b.rs", None), "rename target must be tracked");
+
+        std::fs::write(dir.join("other/b.rs"), format!("{body}line 6\n")).unwrap();
+        w.next = Instant::now();
+        assert!(
+            w.changed(&Source::Worktree),
+            "subsequent edit to renamed target outside pathspec must trigger reload"
+        );
+
+        // Worktree + only: rename src/a.rs -> other/b.rs already in place, then edit other/b.rs.
+        let mut w_only = Watch::new(
+            &dir,
+            &Source::Worktree,
+            Some(["src/a.rs".to_owned()].into()),
+            Vec::new(),
+        );
+        std::fs::write(dir.join("other/b.rs"), format!("{body}line 6\nline 7\n")).unwrap();
+        w_only.next = Instant::now();
+        assert!(
+            w_only.changed(&Source::Worktree),
+            "edit to renamed target outside `only` must trigger reload"
+        );
+
+        // Staged + pathspec: stage rename src/a.rs -> other/b.rs, then stage edit to other/b.rs.
+        let mut w_staged = Watch::new(&dir, &Source::Staged, None, vec!["src/".into()]);
+        git(&dir, &["add", "-A"]);
+        w_staged.next = Instant::now();
+        assert!(
+            w_staged.changed(&Source::Staged),
+            "staged rename out of pathspec must trigger reload"
+        );
+        std::fs::write(dir.join("other/b.rs"), "completely rewritten\n").unwrap();
+        git(&dir, &["add", "other/b.rs"]);
+        w_staged.next = Instant::now();
+        assert!(
+            w_staged.changed(&Source::Staged),
+            "staged edit to rename target outside pathspec must trigger reload"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn worktree_watch_ignores_base_approvals_outside_filter() {
+        let dir = testutil::repo("watch-base-filter");
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::create_dir_all(dir.join("other")).unwrap();
+        std::fs::write(dir.join("src/a.rs"), "a1\n").unwrap();
+        std::fs::write(dir.join("other/b.rs"), "b1\n").unwrap();
+        git(&dir, &["add", "."]);
+        git(&dir, &["commit", "-qm", "init"]);
+
+        std::fs::write(dir.join("src/a.rs"), "a2\n").unwrap();
+        std::fs::write(dir.join("other/b.rs"), "b2\n").unwrap();
+
+        let mut w = Watch::new(
+            &dir,
+            &Source::Worktree,
+            Some(["src/a.rs".to_owned()].into()),
+            vec!["src/".into()],
+        );
+
+        // Approving an unrelated file outside `only`/`pathspec` must not trigger reload.
+        crate::base::tests::approve(&dir, "other/b.rs");
+        w.next = Instant::now();
+        assert!(
+            !w.changed(&Source::Worktree),
+            "approval outside filter must not change fingerprint"
+        );
+
+        // Approving the watched file itself must still trigger reload.
+        crate::base::tests::approve(&dir, "src/a.rs");
+        w.next = Instant::now();
+        assert!(
+            w.changed(&Source::Worktree),
+            "approval inside filter must change fingerprint"
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }

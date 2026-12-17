@@ -13,6 +13,7 @@ pub struct Target {
     pub slug: String,
     pub number: u64,
     pub commit: String,
+    pub host: Option<String>,
 }
 
 /// The line a comment on lines `first..=last` of `h` anchors to: (line, side,
@@ -40,6 +41,43 @@ fn changed_span(h: &Hunk) -> Option<(usize, usize)> {
         .iter()
         .rposition(|l| l.kind != Kind::Ctx && l.is_code())?;
     Some((first, last))
+}
+
+/// Contiguous runs of rejected changed code lines, grouped by diff side (`LEFT`/`RIGHT`).
+fn rejected_runs(h: &Hunk) -> Vec<(usize, usize)> {
+    let mut runs: Vec<(usize, usize, Kind)> = Vec::new();
+    for (i, l) in h.lines.iter().enumerate() {
+        if l.kind == Kind::Ctx || !l.is_code() || l.decision != Some(Decision::Reject) {
+            continue;
+        }
+        match runs.last_mut() {
+            Some((_, end, kind)) if *end + 1 == i && *kind == l.kind => *end = i,
+            _ => runs.push((i, i, l.kind)),
+        }
+    }
+    runs.into_iter().map(|(a, b, _)| (a, b)).collect()
+}
+
+fn fence(body: &str) -> String {
+    let mut longest = 0;
+    let mut run = 0;
+    for c in body.chars() {
+        if c == '`' {
+            run += 1;
+            longest = longest.max(run);
+        } else {
+            run = 0;
+        }
+    }
+    "`".repeat((longest + 1).max(3))
+}
+
+fn push_body_note(body: &mut String, path: &str, header: &str, text: &str) {
+    if header.is_empty() {
+        body.push_str(&format!("**`{path}`**: {text}\n\n"));
+    } else {
+        body.push_str(&format!("**`{path}`** ({header}): {text}\n\n"));
+    }
 }
 
 fn comment(path: &str, h: &Hunk, first: usize, last: usize, body: String) -> Option<Value> {
@@ -112,28 +150,22 @@ pub fn review(files: &[FileDiff], general: &str, target: &Target) -> Option<Valu
                 _ => None,
             };
             if let Some(t) = text {
-                let posted = if line_reject {
-                    h.lines
-                        .iter()
-                        .position(|l| l.decision == Some(Decision::Reject))
-                        .zip(
-                            h.lines
-                                .iter()
-                                .rposition(|l| l.decision == Some(Decision::Reject)),
-                        )
-                        .and_then(|(a, b)| comment(&f.path, h, a, b, t.clone()))
-                } else {
-                    changed_span(h).and_then(|(a, b)| comment(&f.path, h, a, b, t.clone()))
-                };
-                match posted {
-                    Some(c) => comments.push(c),
-                    None => {
-                        if h.header.is_empty() {
-                            body.push_str(&format!("**`{}`**: {t}\n\n", f.path));
-                        } else {
-                            body.push_str(&format!("**`{}`** ({}): {t}\n\n", f.path, h.header));
+                let mut posted_any = false;
+                if line_reject {
+                    for (a, b) in rejected_runs(h) {
+                        if let Some(c) = comment(&f.path, h, a, b, t.clone()) {
+                            comments.push(c);
+                            posted_any = true;
                         }
                     }
+                } else if let Some(c) =
+                    changed_span(h).and_then(|(a, b)| comment(&f.path, h, a, b, t.clone()))
+                {
+                    comments.push(c);
+                    posted_any = true;
+                }
+                if !posted_any {
+                    push_body_note(&mut body, &f.path, &h.header, &t);
                 }
             }
             for s in &h.suggestions {
@@ -141,28 +173,25 @@ pub fn review(files: &[FileDiff], general: &str, target: &Target) -> Option<Valu
                 if sug.is_empty() {
                     continue;
                 }
-                let span = s.range.or_else(|| changed_span(h));
-                if let Some((a, b)) = span {
+                let fe = fence(&sug);
+                let sug_body = format!("**Suggested edit:**\n{fe}diff\n{sug}{fe}");
+                let posted = s.range.or_else(|| changed_span(h)).and_then(|(a, b)| {
                     let b = b.min(h.lines.len().saturating_sub(1));
-                    if a <= b {
-                        comments.extend(comment(
-                            &f.path,
-                            h,
-                            a,
-                            b,
-                            format!("**Suggested edit:**\n```diff\n{sug}```"),
-                        ));
-                    }
+                    (a <= b)
+                        .then(|| comment(&f.path, h, a, b, sug_body.clone()))
+                        .flatten()
+                });
+                match posted {
+                    Some(c) => comments.push(c),
+                    None => push_body_note(&mut body, &f.path, &h.header, &sug_body),
                 }
             }
             for c in h.written_comments() {
-                comments.extend(comment(
-                    &f.path,
-                    h,
-                    c.first,
-                    c.last,
-                    c.text.trim().to_owned(),
-                ));
+                let text = c.text.trim();
+                match comment(&f.path, h, c.first, c.last, text.to_owned()) {
+                    Some(posted) => comments.push(posted),
+                    None => push_body_note(&mut body, &f.path, &h.header, text),
+                }
             }
         }
     }
@@ -226,10 +255,22 @@ pub fn post(target: &Target, review: &Value) -> Result<String, String> {
     }
 }
 
+fn gh_api_args(target: &Target, path: &str) -> Vec<String> {
+    let mut args = vec!["api".into(), "--method".into(), "POST".into()];
+    if let Some(host) = target.host.as_deref().filter(|h| !h.is_empty()) {
+        args.push("--hostname".into());
+        args.push(host.into());
+    }
+    args.push(path.into());
+    args.push("--input".into());
+    args.push("-".into());
+    args
+}
+
 fn send(target: &Target, review: &Value) -> Result<String, String> {
     let path = reviews_path(target);
     let mut cmd = std::process::Command::new("gh");
-    cmd.args(["api", "--method", "POST", &path, "--input", "-"]);
+    cmd.args(gh_api_args(target, &path));
     run_gh(cmd, &path, review.to_string().as_bytes())
 }
 
@@ -265,6 +306,10 @@ fn run_gh(mut cmd: std::process::Command, path: &str, input: &[u8]) -> Result<St
     Ok(v["html_url"].as_str().unwrap_or("").to_owned())
 }
 
+fn shell_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
+}
+
 /// Keep a review that couldn't be posted in `dir`, so it isn't lost: returns the
 /// file and the command that posts it.
 pub fn save_unposted(
@@ -275,10 +320,14 @@ pub fn save_unposted(
     let file = dir.join(format!("verdict-review-{}.json", target.number));
     let text = serde_json::to_string_pretty(review).map_err(|e| e.to_string())?;
     crate::store::write_atomic(&file, text).map_err(|e| format!("{}: {e}", file.display()))?;
+    let host_flag = match target.host.as_deref().filter(|h| !h.is_empty()) {
+        Some(h) => format!("--hostname {} ", shell_quote(h)),
+        None => String::new(),
+    };
     let cmd = format!(
-        "gh api --method POST {} --input '{}'",
+        "gh api --method POST {host_flag}{} --input {}",
         reviews_path(target),
-        file.display()
+        shell_quote(&file.display().to_string()),
     );
     Ok((file, cmd))
 }
@@ -320,6 +369,7 @@ mod tests {
             slug: "o/r".into(),
             number: 3,
             commit: "abc".into(),
+            host: None,
         }
     }
 
@@ -533,5 +583,132 @@ mod tests {
             err.contains("Can not request changes on your own pull request"),
             "expected stderr from child, got: {err}"
         );
+    }
+
+    #[test]
+    fn non_adjacent_line_rejections_do_not_span_context_onto_right_side() {
+        let old = "a\nb\nc\nd\ne\nf\ng\nh\n";
+        let new = "a\nc\nd\ne\nf\nh\n";
+        let mut f = file("a.txt", old, new);
+        let h = &mut f.hunks[0];
+        let del_indices: Vec<usize> = h
+            .lines
+            .iter()
+            .enumerate()
+            .filter(|(_, l)| l.kind == Kind::Del)
+            .map(|(i, _)| i)
+            .collect();
+        assert_eq!(del_indices.len(), 2);
+        h.lines[del_indices[0]].decision = Some(Decision::Reject);
+        h.lines[del_indices[1]].decision = Some(Decision::Reject);
+        h.note = "keep both".into();
+
+        let r = review(&[f], "", &target()).unwrap();
+        assert_eq!(r["event"], "REQUEST_CHANGES");
+        let cs = r["comments"].as_array().unwrap();
+        assert_eq!(cs.len(), 2, "expected two separate comments: {cs:?}");
+        assert_eq!(
+            (
+                cs[0]["line"].as_u64(),
+                cs[0]["side"].as_str(),
+                cs[0]["start_line"].as_u64()
+            ),
+            (Some(2), Some("LEFT"), None)
+        );
+        assert_eq!(
+            (
+                cs[1]["line"].as_u64(),
+                cs[1]["side"].as_str(),
+                cs[1]["start_line"].as_u64()
+            ),
+            (Some(7), Some("LEFT"), None)
+        );
+    }
+
+    #[test]
+    fn enterprise_host_is_passed_to_gh_api_and_retry_command() {
+        let mut ghe = target();
+        ghe.host = Some("ghe.example.com".into());
+        let path = reviews_path(&ghe);
+        let args = gh_api_args(&ghe, &path);
+        assert_eq!(
+            args,
+            vec![
+                "api",
+                "--method",
+                "POST",
+                "--hostname",
+                "ghe.example.com",
+                "repos/o/r/pulls/3/reviews",
+                "--input",
+                "-",
+            ]
+        );
+        let dotcom_args = gh_api_args(&target(), &path);
+        assert!(!dotcom_args.contains(&"--hostname".to_owned()));
+
+        let dir = crate::testutil::temp_dir("ghe-unposted");
+        let r = json!({ "event": "COMMENT", "body": "b", "comments": [] });
+        let (_file, cmd) = save_unposted(&dir, &ghe, &r).unwrap();
+        assert!(cmd.contains("--hostname 'ghe.example.com'"), "{cmd}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn unanchorable_line_comments_fall_back_to_body_and_suggestions_use_dynamic_fence() {
+        let mut ph = Hunk::placeholder("binary file", "binary changed".into());
+        ph.comments.push(LineComment {
+            first: 0,
+            last: 0,
+            text: "please verify checksum".into(),
+        });
+        let f_ph = FileDiff {
+            path: "blob.bin".into(),
+            old_path: None,
+            status: Status::Modified,
+            mode: Mode::Regular,
+            binary: true,
+            new_exists: true,
+            old_bytes: Vec::new(),
+            new_bytes: Vec::new(),
+            hunks: vec![ph],
+            hl: None,
+            file_mode: None,
+            old_mode: None,
+            note: String::new(),
+            split_ops: Vec::new(),
+            old: Vec::new(),
+            new: Vec::new(),
+        };
+        let r = review(&[f_ph], "", &target()).unwrap();
+        assert_eq!(r["event"], "COMMENT");
+        let body = r["body"].as_str().unwrap();
+        assert!(body.contains("blob.bin"), "{body}");
+        assert!(body.contains("please verify checksum"), "{body}");
+
+        let mut f = file("doc.md", "a\nb\nc\n", "a\nB\nc\n");
+        let b_idx = f.hunks[0].lines.iter().position(|l| l.text == "B").unwrap();
+        f.hunks[0].suggestions.push(crate::diff::SuggestedEdit {
+            range: Some((b_idx, b_idx)),
+            original: "B".into(),
+            edited: "```rust\nfn x() {}\n```".into(),
+        });
+        let r = review(&[f], "", &target()).unwrap();
+        let sug_body = r["comments"][0]["body"].as_str().unwrap();
+        assert!(
+            sug_body.starts_with("**Suggested edit:**\n````diff\n"),
+            "expected 4-backtick fence: {sug_body}"
+        );
+        assert!(sug_body.ends_with("\n````"), "{sug_body}");
+    }
+
+    #[test]
+    fn save_unposted_escapes_single_quotes_in_retry_command() {
+        let dir = crate::testutil::temp_dir("unposted-it's-quoted");
+        let r = json!({ "event": "COMMENT", "body": "b", "comments": [] });
+        let (file, cmd) = save_unposted(&dir, &target(), &r).unwrap();
+        let expected = format!("'{}'", file.display().to_string().replace('\'', "'\\''"));
+        assert!(cmd.contains(&expected), "expected {expected} in {cmd}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
