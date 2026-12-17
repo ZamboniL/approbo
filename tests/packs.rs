@@ -147,6 +147,10 @@ fn main() {
         };
         trials.push(compare(name, want.to_string(), got));
     }
+    trials.push(Trial::test(
+        "harness/batch_uses_isolated_config_and_git_env",
+        test_isolation,
+    ));
     libtest_mimic::run(&args, trials).exit();
 }
 
@@ -357,6 +361,20 @@ fn batch(args: &[&str], stdin: &str, sep: char, n: usize) -> Vec<Result<String, 
     }
 }
 
+const GIT_OVERRIDE_ENV_VARS: &[&str] = &[
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_COMMON_DIR",
+    "GIT_PREFIX",
+    "GIT_QUARANTINE_PATH",
+    "GIT_CONFIG",
+    "GIT_CONFIG_PARAMETERS",
+    "GIT_CONFIG_COUNT",
+];
+
 /// Keep `cmd` away from the user's own config: git's and verdict's live in `root`.
 fn isolate(cmd: &mut Command, root: &Path) {
     cmd.env("HOME", root)
@@ -364,6 +382,9 @@ fn isolate(cmd: &mut Command, root: &Path) {
         .env("APPDATA", root.join("config"))
         .env("GIT_CONFIG_GLOBAL", root.join("gitconfig"))
         .env("GIT_CONFIG_NOSYSTEM", "1");
+    for var in GIT_OVERRIDE_ENV_VARS {
+        cmd.env_remove(var);
+    }
 }
 
 /// Run git in `dir`, isolated by the config in the packs' scratch directory.
@@ -383,15 +404,24 @@ fn git(dir: &Path, args: &[&str], stdin: Option<&[u8]>) -> Result<(), String> {
     }
 }
 
-/// Run the built verdict, in `root` when given, with `stdin` piped in. Returns
-/// what it printed.
-fn verdict(args: &[&str], root: Option<&Path>, stdin: &str) -> Result<String, String> {
+fn verdict_command(args: &[&str], root: Option<&Path>) -> Result<Command, String> {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_verdict"));
     cmd.args(args);
     if let Some(root) = root {
         cmd.current_dir(root);
         isolate(&mut cmd, root);
+    } else {
+        let isolated = Path::new(env!("CARGO_TARGET_TMPDIR")).join("packs-batch");
+        std::fs::create_dir_all(&isolated).map_err(|e| e.to_string())?;
+        isolate(&mut cmd, &isolated);
     }
+    Ok(cmd)
+}
+
+/// Run the built verdict, in `root` when given, with `stdin` piped in. Returns
+/// what it printed.
+fn verdict(args: &[&str], root: Option<&Path>, stdin: &str) -> Result<String, String> {
+    let cmd = verdict_command(args, root)?;
     let out = run(cmd, stdin.as_bytes())?;
     if !out.status.success() {
         return Err(format!(
@@ -400,6 +430,21 @@ fn verdict(args: &[&str], root: Option<&Path>, stdin: &str) -> Result<String, St
         ));
     }
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+fn test_isolation() -> Result<(), libtest_mimic::Failed> {
+    let cmd = verdict_command(&["pack", "command"], None)?;
+    for key in ["HOME", "XDG_CONFIG_HOME", "APPDATA", "GIT_CONFIG_GLOBAL"] {
+        if !cmd.get_envs().any(|(k, v)| k == key && v.is_some()) {
+            return Err(format!("{key} was not isolated for batch command").into());
+        }
+    }
+    for &var in GIT_OVERRIDE_ENV_VARS {
+        if !cmd.get_envs().any(|(k, v)| k == var && v.is_none()) {
+            return Err(format!("{var} was not stripped by isolate()").into());
+        }
+    }
+    Ok(())
 }
 
 /// Run `cmd` with `stdin` written to it, from a thread of its own so a full

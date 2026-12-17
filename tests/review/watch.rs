@@ -3,6 +3,20 @@
 
 use crate::harness::*;
 
+/// Drain watch-mode reloads until `wait_reload` times out, returning the settled state.
+fn settle_reload(r: &mut Review) -> Shown {
+    let mut last = r.expect("reload");
+    loop {
+        r.send(json!({ "do": "wait_reload", "timeout_ms": 300 }));
+        let v = r.next().unwrap();
+        if v["event"] == "timeout" {
+            return last;
+        }
+        assert_eq!(v["event"], "reload", "{v}");
+        last = Shown(v);
+    }
+}
+
 #[test]
 fn watch_picks_up_new_changes_and_keeps_decisions() {
     let w = World::with("watch-basic", &[("a.txt", &ten())]);
@@ -14,14 +28,14 @@ fn watch_picks_up_new_changes_and_keeps_decisions() {
     // The agent keeps working while the review is open.
     w.write("a.txt", &ten_with(&[(1, "first"), (10, "last")]));
     w.write("b.txt", "b\n");
-    let s = r.expect("reload");
+    let s = settle_reload(&mut r);
     assert_eq!(s.files(), ["a.txt", "b.txt"]);
     assert_eq!(s.hunks("a.txt"), 2);
     assert_eq!(s.decision("a.txt", 0), "approve");
     assert_eq!(s.decision("a.txt", 1), "pending");
     // Editing a decided hunk clears its decision.
     w.write("a.txt", &ten_with(&[(1, "FIRST"), (10, "last")]));
-    let s = r.expect("reload");
+    let s = settle_reload(&mut r);
     assert_eq!(s.decision("a.txt", 0), "pending");
     assert_eq!(s.changes("a.txt")[..2], ["-line 1", "+FIRST"]);
     r.approve_all();
@@ -163,15 +177,7 @@ fn watch_settles_on_the_last_of_quick_edits() {
         w.write("a.txt", &format!("a{i}\n"));
     }
     // However many reloads the burst caused, the last one shows the last edit.
-    let mut last = r.expect("reload");
-    loop {
-        r.send(json!({ "do": "wait_reload", "timeout_ms": 300 }));
-        let v = r.next().unwrap();
-        if v["event"] == "timeout" {
-            break;
-        }
-        last = Shown(v);
-    }
+    let last = settle_reload(&mut r);
     assert_eq!(last.changes("a.txt"), ["-a", "+a19"]);
     r.quit();
     r.finish();

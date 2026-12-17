@@ -13,6 +13,23 @@ use std::time::{Duration, Instant};
 
 // ---------------------------------------------------------------- the world
 
+/// Git repository and config override variables stripped by [`World::env`] so
+/// host hooks, rebases, or global git config cannot leak into isolated tests.
+const GIT_OVERRIDE_ENV_VARS: &[&str] = &[
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_COMMON_DIR",
+    "GIT_PREFIX",
+    "GIT_QUARANTINE_PATH",
+    "GIT_CONFIG",
+    "GIT_CONFIG_PARAMETERS",
+    "GIT_CONFIG_COUNT",
+    "GIT_CONFIG_GLOBAL",
+];
+
 /// A repository, plus a home directory of its own so the user's config and git
 /// settings don't leak in.
 pub struct World {
@@ -55,15 +72,16 @@ impl World {
             .env("GIT_COMMITTER_EMAIL", "t@t")
             .env("VERDICT_WATCH_MS", "50")
             .env_remove("VERDICT_DISABLE")
+            .env_remove("VERDICT_INBOX")
             .env_remove("VERDICT_UI")
             .env_remove("CLAUDECODE")
             .env_remove("CLAUDE_CODE_SESSION_ID")
             .env_remove("CODEX_THREAD_ID")
             .env_remove("VERDICT_SESSION")
-            .env_remove("TMUX")
-            .env_remove("GIT_DIR")
-            .env_remove("GIT_INDEX_FILE")
-            .env_remove("GIT_WORK_TREE");
+            .env_remove("TMUX");
+        for var in GIT_OVERRIDE_ENV_VARS {
+            c.env_remove(var);
+        }
     }
 
     pub fn git(&self, args: &[&str]) -> String {
@@ -288,10 +306,17 @@ impl Review {
             .stderr(Stdio::piped());
         let mut child = c.spawn().unwrap();
         let mut input = child.stdin.take().unwrap();
-        if let Some(s) = stdin {
-            input.write_all(s.as_bytes()).unwrap();
-        }
+        let write_res = stdin.map(|s| input.write_all(s.as_bytes()));
         drop(input);
+        if let Some(Err(e)) = write_res {
+            let out = child.wait_with_output().unwrap();
+            panic!(
+                "writing review stdin failed ({e}); status={}; stdout={}; stderr={}",
+                out.status,
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr),
+            );
+        }
         Review {
             child: Some(child),
             dir,
@@ -301,11 +326,9 @@ impl Review {
     }
 
     pub fn shown(&self) -> Vec<Value> {
-        std::fs::read_to_string(self.dir.join("shown.jsonl"))
-            .unwrap_or_default()
-            .lines()
-            .map(|l| serde_json::from_str(l).unwrap())
-            .collect()
+        parse_shown_lines(
+            &std::fs::read_to_string(self.dir.join("shown.jsonl")).unwrap_or_default(),
+        )
     }
 
     /// The next state the review shows, or `None` if verdict exits first.
@@ -319,7 +342,20 @@ impl Review {
 
     /// The next thing the review writes, errors included.
     pub fn next_raw(&mut self) -> Value {
-        self.next_any().expect("verdict exited")
+        self.next_any()
+            .unwrap_or_else(|| panic!("{}", self.exit_summary()))
+    }
+
+    fn exit_summary(&self) -> String {
+        match &self.out {
+            Some(out) => format!(
+                "verdict exited ({}): stdout={} stderr={}",
+                out.status,
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr),
+            ),
+            None => "verdict exited".to_string(),
+        }
     }
 
     fn next_any(&mut self) -> Option<Value> {
@@ -335,11 +371,16 @@ impl Review {
                 && child.try_wait().unwrap().is_some()
             {
                 let out = self.child.take().unwrap().wait_with_output().unwrap();
+                let failed = !out.status.success();
                 self.out = Some(out);
                 // It may have written its last state just before exiting.
-                return self.shown().get(self.seen).cloned().inspect(|_| {
+                let next = self.shown().get(self.seen).cloned().inspect(|_| {
                     self.seen += 1;
                 });
+                if next.is_none() && failed {
+                    eprintln!("{}", self.exit_summary());
+                }
+                return next;
             }
             self.child.as_ref()?;
             assert!(
@@ -362,7 +403,7 @@ impl Review {
     pub fn expect(&mut self, event: &str) -> Shown {
         let v = self
             .next()
-            .unwrap_or_else(|| panic!("no {event}: verdict exited"));
+            .unwrap_or_else(|| panic!("no {event}: {}", self.exit_summary()));
         assert_eq!(v["event"], event, "{v}");
         Shown(v)
     }
@@ -578,18 +619,7 @@ impl<'a> Agent<'a> {
 
     /// Fire a hook event that expects no UI (UserPromptSubmit, PreToolUse, PostToolUse, SessionEnd).
     pub fn fire_hook(&self, event: &str, extra: Value) -> String {
-        let mut c = self.hook_command();
-        c.stdin(Stdio::piped()).stdout(Stdio::piped());
-        let mut child = c.spawn().unwrap();
-        child
-            .stdin
-            .take()
-            .unwrap()
-            .write_all(self.hook_input(event, extra).as_bytes())
-            .unwrap();
-        let out = child.wait_with_output().unwrap();
-        assert!(out.status.success());
-        String::from_utf8_lossy(&out.stdout).into_owned()
+        run_hook_cmd(self.hook_command(), &self.hook_input(event, extra), event)
     }
 
     /// The user sends a prompt. Returns what the hook printed (feedback queued for
@@ -669,5 +699,135 @@ impl<'a> Agent<'a> {
         let v: Value = serde_json::from_str(text).unwrap();
         assert_eq!(v["decision"], "block");
         Some(v["reason"].as_str().unwrap().to_owned())
+    }
+}
+
+/// Run a hook command with `input` on stdin, surfacing captured stderr if the
+/// child exits early (including `BrokenPipe` while writing stdin).
+fn run_hook_cmd(mut c: Command, input: &str, label: &str) -> String {
+    c.stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = c.spawn().unwrap();
+    let write_res = {
+        let mut stdin = child.stdin.take().unwrap();
+        stdin.write_all(input.as_bytes())
+    };
+    let out = child.wait_with_output().unwrap();
+    assert!(
+        out.status.success(),
+        "hook {label} failed ({}): stdout={} stderr={}",
+        out.status,
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr),
+    );
+    if let Err(e) = write_res {
+        panic!(
+            "writing hook {label} stdin failed ({e}); status={}; stderr={}",
+            out.status,
+            String::from_utf8_lossy(&out.stderr),
+        );
+    }
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+/// Parse complete newline-terminated lines from `shown.jsonl`, ignoring any
+/// incomplete trailing line currently being written by the child process.
+fn parse_shown_lines(text: &str) -> Vec<Value> {
+    let Some(end) = text.rfind('\n') else {
+        return Vec::new();
+    };
+    text[..end]
+        .lines()
+        .filter(|l| !l.is_empty())
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shown_ignores_incomplete_trailing_line_without_newline() {
+        let w = World::new("shown-partial");
+        let dir = w.root.join("script-partial");
+        std::fs::create_dir_all(&dir).unwrap();
+        let r = Review {
+            child: None,
+            dir: dir.clone(),
+            seen: 0,
+            out: None,
+        };
+        std::fs::write(dir.join("shown.jsonl"), "{\"event\":\"open").unwrap();
+        assert!(r.shown().is_empty());
+
+        std::fs::write(
+            dir.join("shown.jsonl"),
+            "{\"event\":\"open\"}\n{\"event\":\"reloa",
+        )
+        .unwrap();
+        let got = r.shown();
+        assert_eq!(got, vec![json!({ "event": "open" })]);
+    }
+
+    #[test]
+    fn world_env_strips_verdict_inbox_and_git_overrides() {
+        let w = World::new("world-env-strip");
+        let mut cmd = Command::new("git");
+        w.env(&mut cmd);
+        assert!(
+            cmd.get_envs()
+                .any(|(k, v)| k == "VERDICT_INBOX" && v.is_none()),
+            "VERDICT_INBOX should be stripped by World::env"
+        );
+        for &var in GIT_OVERRIDE_ENV_VARS {
+            assert!(
+                cmd.get_envs().any(|(k, v)| k == var && v.is_none()),
+                "{var} should be stripped by World::env"
+            );
+        }
+    }
+
+    #[test]
+    fn review_early_exit_includes_stderr_diagnostics() {
+        let w = World::with("review-early-exit", &[("a.txt", "a\n")]);
+        let mut r = w.review(&["--bogus-flag-for-test"]);
+        let err = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            r.expect("open");
+        }))
+        .unwrap_err();
+        let msg = err
+            .downcast_ref::<String>()
+            .map(String::as_str)
+            .or_else(|| err.downcast_ref::<&str>().copied())
+            .unwrap_or("");
+        assert!(
+            msg.contains("stderr=") && msg.contains("--bogus-flag-for-test"),
+            "expected stderr diagnostics in panic message, got: {msg}"
+        );
+    }
+
+    #[test]
+    fn agent_fire_hook_broken_pipe_includes_stderr_diagnostics() {
+        let w = World::with("fire-hook-stderr", &[("a.txt", "a\n")]);
+        let big_payload = "x".repeat(256 * 1024);
+        let err = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            run_hook_cmd(
+                w.verdict(&["hook", "--bogus-flag-for-test"]),
+                &big_payload,
+                "Stop",
+            );
+        }))
+        .unwrap_err();
+        let msg = err
+            .downcast_ref::<String>()
+            .map(String::as_str)
+            .or_else(|| err.downcast_ref::<&str>().copied())
+            .unwrap_or("");
+        assert!(
+            msg.contains("stderr=") && msg.contains("--bogus-flag-for-test"),
+            "expected stderr diagnostics in panic message, got: {msg}"
+        );
     }
 }

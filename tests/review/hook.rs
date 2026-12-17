@@ -621,9 +621,18 @@ fn hook_session_id_cannot_escape_verdicts_directory() {
         w.repo.join(".git/escaped.json"),
         w.repo.join(".git/verdict/escaped.json"),
         w.root.join("escaped.json"),
+        w.home.join("escaped"),
+        w.home.join(".config/escaped"),
     ] {
         assert!(!p.exists(), "{} was written", p.display());
     }
+    let sessions = w.home.join(".config/verdict/sessions");
+    let state = sessions.join("escaped/state.json");
+    assert!(
+        state.is_file(),
+        "expected sanitized session state.json at {}",
+        state.display()
+    );
 }
 
 #[test]
@@ -1213,6 +1222,87 @@ fn inbox_lists_switches_and_advances_across_parallel_sessions() {
     inbox.finish();
 }
 
+/// RAII guard for an asynchronous `verdict hook` subprocess so a panicking test
+/// kills and reaps the child instead of leaving it orphaned.
+struct SpawnedHook {
+    child: Option<std::process::Child>,
+    stdout: Option<std::thread::JoinHandle<Vec<u8>>>,
+    stderr: Option<std::thread::JoinHandle<Vec<u8>>>,
+}
+
+impl SpawnedHook {
+    fn spawn(mut cmd: std::process::Command, payload: &str) -> Self {
+        use std::io::{Read, Write};
+        cmd.stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        let mut child = cmd.spawn().unwrap();
+        let write_res = {
+            let mut stdin = child.stdin.take().unwrap();
+            stdin.write_all(payload.as_bytes())
+        };
+        let mut stdout_pipe = child.stdout.take().unwrap();
+        let mut stderr_pipe = child.stderr.take().unwrap();
+        let stdout = std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = stdout_pipe.read_to_end(&mut buf);
+            buf
+        });
+        let stderr = std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = stderr_pipe.read_to_end(&mut buf);
+            buf
+        });
+        let guard = Self {
+            child: Some(child),
+            stdout: Some(stdout),
+            stderr: Some(stderr),
+        };
+        if let Err(e) = write_res {
+            let out = guard.wait();
+            panic!(
+                "writing hook stdin failed ({e}); status={}; stderr={}",
+                out.status,
+                String::from_utf8_lossy(&out.stderr),
+            );
+        }
+        guard
+    }
+
+    fn wait(mut self) -> std::process::Output {
+        let status = self.child.take().unwrap().wait().unwrap();
+        let stdout = self.stdout.take().unwrap().join().unwrap();
+        let stderr = self.stderr.take().unwrap().join().unwrap();
+        std::process::Output {
+            status,
+            stdout,
+            stderr,
+        }
+    }
+}
+
+impl Drop for SpawnedHook {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.child.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        if let Some(h) = self.stdout.take() {
+            let _ = h.join();
+        }
+        if let Some(h) = self.stderr.take() {
+            let _ = h.join();
+        }
+    }
+}
+
+fn spawn_inbox_stop(w: &World, a: &Agent) -> SpawnedHook {
+    let mut stop_cmd = w.verdict(&["hook"]);
+    stop_cmd.env("VERDICT_INBOX", "1");
+    let payload = a.hook_input("Stop", json!({}));
+    SpawnedHook::spawn(stop_cmd, &payload)
+}
+
 #[test]
 fn hook_routes_into_running_inbox_when_enabled() {
     let w = World::with("inbox-route", &[("a.txt", "one\n")]);
@@ -1229,37 +1319,11 @@ fn hook_routes_into_running_inbox_when_enabled() {
     let open = inbox.open().unwrap();
     assert!(open.0["inbox"]["items"].as_array().unwrap().is_empty());
 
-    // Agent makes an edit and fires Stop in a background thread: it routes into the inbox.
+    // Agent makes an edit and fires Stop in a background subprocess: it routes into the inbox.
     let a = Agent::new(&w, "live-sess");
     a.prompt("Rename one");
     a.edit("a.txt", "two\n");
-    let mut stop_cmd = {
-        let mut c = w.verdict(&["hook"]);
-        c.env("VERDICT_INBOX", "1");
-        c.stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped());
-        c
-    };
-    let payload = json!({
-        "hook_event_name": "Stop",
-        "session_id": "live-sess",
-        "cwd": w.repo,
-        "transcript_path": a.transcript,
-    })
-    .to_string();
-
-    let hook_handle = std::thread::spawn(move || {
-        use std::io::Write;
-        let mut child = stop_cmd.spawn().unwrap();
-        child
-            .stdin
-            .take()
-            .unwrap()
-            .write_all(payload.as_bytes())
-            .unwrap();
-        child.wait_with_output().unwrap()
-    });
+    let hook = spawn_inbox_stop(&w, &a);
 
     inbox.send(
         json!({ "do": "wait_inbox", "min_items": 1, "waiting_hook": true, "timeout_ms": 10_000 }),
@@ -1274,7 +1338,7 @@ fn hook_routes_into_running_inbox_when_enabled() {
     inbox.quit();
     inbox.finish();
 
-    let hook_out = hook_handle.join().unwrap();
+    let hook_out = hook.wait();
     assert!(hook_out.status.success(), "{hook_out:?}");
     let reply: Value = serde_json::from_slice(&hook_out.stdout).unwrap();
     assert_eq!(reply["decision"], "block");
@@ -1298,30 +1362,7 @@ fn inbox_closed_before_submit_ends_the_turn() {
     let a = Agent::new(&w, "closed-sess");
     a.prompt("Rename one");
     a.edit("a.txt", "two\n");
-    let mut stop_cmd = w.verdict(&["hook"]);
-    stop_cmd
-        .env("VERDICT_INBOX", "1")
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped());
-    let payload = json!({
-        "hook_event_name": "Stop",
-        "session_id": "closed-sess",
-        "cwd": w.repo,
-        "transcript_path": a.transcript,
-    })
-    .to_string();
-    let hook_handle = std::thread::spawn(move || {
-        use std::io::Write;
-        let mut child = stop_cmd.spawn().unwrap();
-        child
-            .stdin
-            .take()
-            .unwrap()
-            .write_all(payload.as_bytes())
-            .unwrap();
-        child.wait_with_output().unwrap()
-    });
+    let hook = spawn_inbox_stop(&w, &a);
 
     inbox.send(
         json!({ "do": "wait_inbox", "min_items": 1, "waiting_hook": true, "timeout_ms": 10_000 }),
@@ -1330,7 +1371,7 @@ fn inbox_closed_before_submit_ends_the_turn() {
     // Close the inbox without submitting: the agent may stop.
     inbox.quit();
     inbox.finish();
-    let hook_out = hook_handle.join().unwrap();
+    let hook_out = hook.wait();
     assert!(hook_out.status.success(), "{hook_out:?}");
     assert_eq!(Agent::blocked(&hook_out), None);
 
@@ -1578,31 +1619,7 @@ fn hook_routed_submit_finalizes_state_before_reload() {
     a.edit("a.txt", "two\n");
     a.says("Renamed to two.");
 
-    let mut stop_cmd = w.verdict(&["hook"]);
-    stop_cmd
-        .env("VERDICT_INBOX", "1")
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped());
-    let payload = json!({
-        "hook_event_name": "Stop",
-        "session_id": "sync-sess",
-        "cwd": w.repo,
-        "transcript_path": a.transcript,
-    })
-    .to_string();
-
-    let hook_handle = std::thread::spawn(move || {
-        use std::io::Write;
-        let mut child = stop_cmd.spawn().unwrap();
-        child
-            .stdin
-            .take()
-            .unwrap()
-            .write_all(payload.as_bytes())
-            .unwrap();
-        child.wait_with_output().unwrap()
-    });
+    let hook = spawn_inbox_stop(&w, &a);
 
     inbox.send(
         json!({ "do": "wait_inbox", "min_items": 1, "waiting_hook": true, "timeout_ms": 10_000 }),
@@ -1632,9 +1649,46 @@ fn hook_routed_submit_finalizes_state_before_reload() {
     inbox.quit();
     inbox.finish();
 
-    let hook_out = hook_handle.join().unwrap();
+    let hook_out = hook.wait();
     assert!(hook_out.status.success(), "{hook_out:?}");
     let reply: Value = serde_json::from_slice(&hook_out.stdout).unwrap();
     assert_eq!(reply["decision"], "block");
     assert!(reply["reason"].as_str().unwrap().contains("keep one"));
+}
+
+#[test]
+fn spawned_hook_kills_subprocess_on_drop_without_wait() {
+    let w = World::with("hook-raii-drop", &[("a.txt", "one\n")]);
+    let cfg_dir = w.home.join(".config").join("verdict");
+    std::fs::create_dir_all(&cfg_dir).unwrap();
+    std::fs::write(
+        cfg_dir.join("config.toml"),
+        "version = 1\n\n[ui]\ninbox = true\n",
+    )
+    .unwrap();
+
+    let mut inbox = w.review(&["inbox"]);
+    inbox.open().unwrap();
+
+    let a = Agent::new(&w, "drop-sess");
+    a.prompt("Rename one");
+    a.edit("a.txt", "two\n");
+    let hook = spawn_inbox_stop(&w, &a);
+
+    inbox.send(
+        json!({ "do": "wait_inbox", "min_items": 1, "waiting_hook": true, "timeout_ms": 10_000 }),
+    );
+    inbox.expect("inbox_update");
+
+    // Dropping the guard while the hook is still blocked on the inbox must kill
+    // and reap the child immediately rather than blocking or orphaning it.
+    let start = std::time::Instant::now();
+    drop(hook);
+    assert!(
+        start.elapsed() < std::time::Duration::from_secs(5),
+        "dropping SpawnedHook took too long"
+    );
+
+    inbox.quit();
+    inbox.finish();
 }

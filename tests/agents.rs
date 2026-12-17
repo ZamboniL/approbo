@@ -115,7 +115,7 @@ fn main() {
                 format!("{agent}/reply {} {}", c.kind, i + 1)
             };
             trials.push(Trial::test(name, move || {
-                let mut args = vec!["reply", c.kind.as_str()];
+                let mut args = vec!["reply", c.kind.as_str(), "--"];
                 args.push(if c.kind == "allow" {
                     &c.event
                 } else {
@@ -128,7 +128,7 @@ fn main() {
         for c in set.relay {
             let a = agent.clone();
             trials.push(Trial::test(format!("{agent}/relay {}", c.run), move || {
-                let got = verdict(&a, &["relay", &c.run], "")?;
+                let got = verdict(&a, &["relay", "--", &c.run], "")?;
                 let got: Option<Vec<String>> = serde_json::from_str(&got)?;
                 check(
                     &format!("{:?}", c.want),
@@ -141,7 +141,7 @@ fn main() {
             trials.push(Trial::test(
                 format!("{agent}/resume {}", c.session),
                 move || {
-                    let got = verdict(&a, &["resume", &c.session, &c.message], "")?;
+                    let got = verdict(&a, &["resume", "--", &c.session, &c.message], "")?;
                     let got: Option<Vec<String>> = serde_json::from_str(&got)?;
                     check(
                         &format!("{:?}", c.want),
@@ -152,7 +152,27 @@ fn main() {
         }
     }
     trials.push(Trial::test("plugin/installs an agent pack", plugin));
+    trials.push(Trial::test(
+        "cli/positional_args_starting_with_dash",
+        positional_dash_args,
+    ));
     libtest_mimic::run(&args, trials).exit();
+}
+
+/// Positional TOML strings starting with `-` must be passed after `--` so clap
+/// treats them as positional arguments rather than flags.
+fn positional_dash_args() -> Result<(), Failed> {
+    let reply = verdict("claude", &["reply", "block", "--", "--flag-like-msg"], "")?;
+    let v: serde_json::Value = serde_json::from_str(&reply)?;
+    check("--flag-like-msg", v["reason"].as_str().unwrap_or(""))?;
+
+    let resume = verdict("claude", &["resume", "--", "--sess-id", "--msg-body"], "")?;
+    let argv: Option<Vec<String>> = serde_json::from_str(&resume)?;
+    let argv = argv.ok_or("expected claude resume command")?;
+    if !argv.iter().any(|s| s == "--sess-id") || !argv.iter().any(|s| s == "--msg-body") {
+        return Err(format!("missing dash args in resume argv: {argv:?}").into());
+    }
+    Ok(())
 }
 
 /// An agent pack in a plugin of the config dir is one verdict can use, by name.

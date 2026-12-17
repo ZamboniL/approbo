@@ -49,6 +49,16 @@ if err != nil {}
 flags = ["error_swallowed"]
 
 [[case]]
+name = "multiline empty nil check"
+path = "a.go"
+new = '''
+if err != nil {
+	// ignore
+}
+'''
+flags = ["error_swallowed"]
+
+[[case]]
 name = "err discarded"
 path = "a.go"
 new = '''
