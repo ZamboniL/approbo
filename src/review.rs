@@ -479,16 +479,24 @@ impl Review {
     /// Approve every undecided pure mechanical hunk and collapse it.
     pub fn approve_mechanical(&mut self) -> usize {
         let mut n = 0;
+        let mut folded = false;
         for (fi, f) in self.files.iter_mut().enumerate() {
             for (hi, h) in f.hunks.iter_mut().enumerate() {
                 if h.mechanical.as_ref().is_some_and(diff::Mechanical::is_pure) {
-                    if h.decision == Decision::Pending {
-                        h.decision = Decision::Approve;
+                    if approve_pending_hunk(h) {
                         n += 1;
                     }
-                    self.collapsed_hunks.insert((fi, hi));
+                    if self.collapsed_hunks.insert((fi, hi)) {
+                        folded = true;
+                    }
                 }
             }
+        }
+        if self
+            .lines
+            .is_some_and(|l| self.collapsed_hunks.contains(&(l.fi, l.hi)))
+        {
+            self.lines = None;
         }
         if n > 0 {
             self.dirty = true;
@@ -499,6 +507,8 @@ impl Review {
             {
                 self.next_pending();
             }
+        } else if folded {
+            self.touch_view();
         }
         n
     }
@@ -540,17 +550,22 @@ impl Review {
     /// Approve every undecided hunk of the noise files and fold them.
     pub fn approve_noise(&mut self) -> usize {
         let mut n = 0;
+        let mut folded = false;
         for (fi, f) in self.files.iter_mut().enumerate() {
             if !self.insight.get(fi).is_some_and(|i| i.noise) {
                 continue;
             }
             for h in &mut f.hunks {
-                if h.decision == Decision::Pending {
-                    h.decision = Decision::Approve;
+                if approve_pending_hunk(h) {
                     n += 1;
                 }
             }
-            self.collapsed.insert(fi);
+            if self.collapsed.insert(fi) {
+                folded = true;
+            }
+        }
+        if self.lines.is_some_and(|l| self.collapsed.contains(&l.fi)) {
+            self.lines = None;
         }
         if n > 0 {
             self.dirty = true;
@@ -561,6 +576,8 @@ impl Review {
             {
                 self.next_pending();
             }
+        } else if folded {
+            self.touch_view();
         }
         n
     }
@@ -643,6 +660,10 @@ impl Review {
         new.agent_message = self.agent_message.take();
         new.checks = std::mem::take(&mut self.checks);
         new.live = self.live.take();
+        if new.live.is_none() {
+            new.extra_notes = std::mem::take(&mut self.extra_notes);
+        }
+        new.github = self.github.take();
         new.prepare_inner(repo, fast, false);
         new.general = std::mem::take(&mut self.general);
         new.rules = std::mem::take(&mut self.rules);
@@ -1007,7 +1028,10 @@ impl Review {
         let f = &mut self.files[fi];
         match d {
             Decision::Approve | Decision::Reject => {
-                let undo = f.all(d);
+                let undo = f
+                    .hunks
+                    .iter()
+                    .all(|h| h.decision == d && !h.has_line_decisions());
                 let new = if undo { Decision::Pending } else { d };
                 for h in &mut f.hunks {
                     h.decision = new;
@@ -1057,20 +1081,7 @@ impl Review {
     pub fn approve_all_pending(&mut self) {
         let mut any = false;
         for h in self.files.iter_mut().flat_map(|f| &mut f.hunks) {
-            if h.has_line_decisions() {
-                let mut changed = false;
-                for l in &mut h.lines {
-                    if l.kind != diff::Kind::Ctx && l.is_code() && l.decision.is_none() {
-                        l.decision = Some(Decision::Approve);
-                        changed = true;
-                    }
-                }
-                if changed {
-                    h.sync_decision_from_lines();
-                    any = true;
-                }
-            } else if h.decision == Decision::Pending {
-                h.decision = Decision::Approve;
+            if approve_pending_hunk(h) {
                 any = true;
             }
         }
@@ -1155,15 +1166,7 @@ impl Review {
                 }
             }
         }
-        if let Some(links) = self.linked.by_file.get_mut(fi) {
-            for (lh, _) in links.iter_mut() {
-                if let Some(h) = lh
-                    && *h > hi
-                {
-                    *h += added;
-                }
-            }
-        }
+        self.linked = followup::link(&self.prior, &self.files);
         if let Some(notes) = self.notes.by_file.get_mut(fi) {
             let hunks = &self.files[fi].hunks;
             for (nh, note) in notes.iter_mut() {
@@ -1184,12 +1187,16 @@ impl Review {
                 }
             }
         }
-        for step in &mut self.notes.tour {
-            if step.file == fi
-                && let Some(h) = &mut step.hunk
-                && *h > hi
-            {
-                *h += added;
+        if let Some(live) = &self.live {
+            self.notes.tour = notes::place(&live.read(), &self.files).tour;
+        } else {
+            for step in &mut self.notes.tour {
+                if step.file == fi
+                    && let Some(h) = &mut step.hunk
+                    && *h > hi
+                {
+                    *h += added;
+                }
             }
         }
         if let Some(l) = self.lines
@@ -1367,6 +1374,9 @@ impl Review {
             cursor: li,
             right: h.lines[li].kind != diff::Kind::Del,
         });
+        if self.collapsed_hunks.remove(&(fi, hi)) {
+            self.touch_view();
+        }
         self.moved = true;
         Effect::None
     }
@@ -1379,6 +1389,9 @@ impl Review {
         self.select_hunk(fi, hi);
         if self.sel_pair() != Some((fi, hi)) {
             return;
+        }
+        if self.collapsed_hunks.remove(&(fi, hi)) {
+            self.touch_view();
         }
         if ident.is_some() {
             self.set_highlight(fi, ident);
@@ -1681,13 +1694,15 @@ impl Review {
                 continue;
             };
             for h in &mut f.hunks {
-                if h.decision == Decision::Pending {
-                    h.decision = Decision::Approve;
+                if approve_pending_hunk(h) {
                     n += 1;
                 }
             }
         }
         if n > 0 {
+            if self.lines.is_some_and(|l| indices.contains(&l.fi)) {
+                self.lines = None;
+            }
             self.dirty = true;
             self.touch();
             if self
@@ -2102,21 +2117,56 @@ fn line_targets(h: &Hunk, range: (usize, usize), split: bool) -> Vec<usize> {
     out
 }
 
+/// Approve an undecided hunk, or only its undecided changed code lines if it
+/// already has line-level decisions. Returns `true` if anything changed.
+fn approve_pending_hunk(h: &mut Hunk) -> bool {
+    if h.has_line_decisions() {
+        let mut changed = false;
+        for l in &mut h.lines {
+            if l.kind != diff::Kind::Ctx && l.is_code() && l.decision.is_none() {
+                l.decision = Some(Decision::Approve);
+                changed = true;
+            }
+        }
+        if changed {
+            h.sync_decision_from_lines();
+        }
+        changed
+    } else if h.decision == Decision::Pending {
+        h.decision = Decision::Approve;
+        true
+    } else {
+        false
+    }
+}
+
 /// Expand a split-view selection range to cover paired old/new lines on the same rows.
 fn expand_split_range(h: &Hunk, range: (usize, usize)) -> (usize, usize) {
-    let (mut first, mut last) = range;
-    for (left, right) in diff::split_pairs(&h.lines) {
+    let has_new = h.lines.get(range.0..=range.1).is_some_and(|span| {
+        span.iter()
+            .any(|l| l.kind != diff::Kind::Del && l.is_code())
+    });
+    let pairs = diff::split_pairs(&h.lines);
+    if !has_new {
+        let mut add_span: Option<(usize, usize)> = None;
+        for (left, right) in pairs {
+            if left.is_some_and(|i| (range.0..=range.1).contains(&i))
+                && let Some(r) = right
+            {
+                add_span = Some(match add_span {
+                    Some((a, b)) => (a.min(r), b.max(r)),
+                    None => (r, r),
+                });
+            }
+        }
+        return add_span.unwrap_or(range);
+    }
+    let (first, mut last) = range;
+    for (left, right) in pairs {
         let hits = left.is_some_and(|i| (range.0..=range.1).contains(&i))
             || right.is_some_and(|i| (range.0..=range.1).contains(&i));
-        if hits {
-            if let Some(i) = left {
-                first = first.min(i);
-                last = last.max(i);
-            }
-            if let Some(i) = right {
-                first = first.min(i);
-                last = last.max(i);
-            }
+        if hits && let Some(r) = right {
+            last = last.max(r);
         }
     }
     (first, last)
@@ -2900,6 +2950,7 @@ pub(crate) mod tests {
                     summary: "added todo".into(),
                     ..Default::default()
                 }],
+                ..Default::default()
             }],
             ..notes::NoteFile::default()
         };
@@ -3074,6 +3125,7 @@ pub(crate) mod tests {
                     summary: "later note".into(),
                     ..Default::default()
                 }],
+                ..Default::default()
             }],
             tour: vec![notes::TourStep {
                 title: "Step 1".into(),
@@ -3218,5 +3270,380 @@ pub(crate) mod tests {
         assert!(r.lines.is_some());
         r.file_action(0, Reject);
         assert_eq!(r.lines, None);
+    }
+
+    #[test]
+    fn bulk_approve_respects_partial_line_decisions_clears_lines_and_bumps_view_rev_on_fold() {
+        // 1. approve_mechanical: partial line rejection is preserved, undecided line approved,
+        // active line selection cleared, and view_rev bumped when folding with n == 0.
+        let body =
+            "fn helper(x: i32) -> i32 {\n    let y = x * 2;\n    let z = y + 1;\n    z * 3\n}\n";
+        let repo = crate::testutil::temp_dir("mech-partial");
+        let mut r = Review::new(
+            vec![
+                file(
+                    "a.rs",
+                    &format!("fn keep() {{}}\n\n{body}"),
+                    "fn keep() {}\n",
+                ),
+                file(
+                    "b.rs",
+                    "fn other() {}\n",
+                    &format!("fn other() {{}}\n\n{body}"),
+                ),
+            ],
+            false,
+            Source::Worktree,
+        );
+        r.prepare_fast(&repo);
+        r.toggle_hunk_fold(0, 0);
+        let first_del = r.files[0].hunks[0]
+            .lines
+            .iter()
+            .position(|l| l.kind == diff::Kind::Del && l.is_code())
+            .unwrap();
+        r.lines = Some(LineSel {
+            fi: 0,
+            hi: 0,
+            anchor: first_del,
+            cursor: first_del,
+            right: false,
+        });
+        assert!(matches!(r.set_decision(Reject), Effect::LineNote(0, 0, 0)));
+        r.lines = Some(LineSel {
+            fi: 0,
+            hi: 0,
+            anchor: first_del,
+            cursor: first_del,
+            right: false,
+        });
+        assert_eq!(r.approve_mechanical(), 2);
+        assert_eq!(r.lines, None);
+        assert_eq!(r.files[0].hunks[0].decision, Reject);
+        assert_eq!(r.files[0].hunks[0].lines[first_del].decision, Some(Reject));
+        assert!(r.files[0].hunks[0].any_line_approved());
+        assert_eq!(r.files[1].hunks[0].decision, Approve);
+
+        // Unfolding and re-running approve_mechanical with n == 0 still bumps view_rev.
+        r.toggle_hunk_fold(0, 0);
+        let view_rev = r.view_rev;
+        assert_eq!(r.approve_mechanical(), 0);
+        assert!(r.collapsed_hunks.contains(&(0, 0)));
+        assert!(r.view_rev > view_rev);
+        let _ = std::fs::remove_dir_all(&repo);
+
+        // 2. approve_noise: partial line rejection preserved, lines cleared, and view_rev bumped on fold.
+        let mut rn = Review::new(
+            vec![
+                file("plain.txt", "x\n", "y\n"),
+                file("Cargo.lock", "a1\na2\n", "b1\nb2\n"),
+            ],
+            false,
+            Source::Staged,
+        );
+        rn.prepare(Path::new("/nonexistent"));
+        let noise_fi = rn
+            .files
+            .iter()
+            .position(|f| f.path == "Cargo.lock")
+            .unwrap();
+        rn.toggle_fold(noise_fi);
+        rn.select_hunk(noise_fi, 0);
+        let rej_li = rn.files[noise_fi].hunks[0]
+            .lines
+            .iter()
+            .position(|l| l.kind == diff::Kind::Del && l.is_code())
+            .unwrap();
+        rn.lines = Some(LineSel {
+            fi: noise_fi,
+            hi: 0,
+            anchor: rej_li,
+            cursor: rej_li,
+            right: false,
+        });
+        assert!(matches!(rn.set_decision(Reject), Effect::LineNote(_, _, _)));
+        rn.lines = Some(LineSel {
+            fi: noise_fi,
+            hi: 0,
+            anchor: rej_li,
+            cursor: rej_li,
+            right: false,
+        });
+        assert_eq!(rn.approve_noise(), 1);
+        assert_eq!(rn.lines, None);
+        assert_eq!(rn.files[noise_fi].hunks[0].decision, Reject);
+        assert_eq!(
+            rn.files[noise_fi].hunks[0].lines[rej_li].decision,
+            Some(Reject)
+        );
+        assert!(rn.files[noise_fi].hunks[0].any_line_approved());
+        rn.toggle_fold(noise_fi);
+        let view_rev_noise = rn.view_rev;
+        assert_eq!(rn.approve_noise(), 0);
+        assert!(rn.collapsed.contains(&noise_fi));
+        assert!(rn.view_rev > view_rev_noise);
+
+        // 3. approve_files: partial line rejection preserved and lines cleared.
+        let mut rf = Review::new(
+            vec![file("src/a.rs", "a\nb\n", "A\nB\n")],
+            false,
+            Source::Worktree,
+        );
+        let li = rf.files[0].hunks[0]
+            .lines
+            .iter()
+            .position(|l| l.text == "a")
+            .unwrap();
+        rf.lines = Some(LineSel {
+            fi: 0,
+            hi: 0,
+            anchor: li,
+            cursor: li,
+            right: false,
+        });
+        assert!(matches!(rf.set_decision(Reject), Effect::LineNote(0, 0, 0)));
+        rf.lines = Some(LineSel {
+            fi: 0,
+            hi: 0,
+            anchor: li,
+            cursor: li,
+            right: false,
+        });
+        assert_eq!(rf.approve_files(&[0]), 1);
+        assert_eq!(rf.lines, None);
+        assert_eq!(rf.files[0].hunks[0].decision, Reject);
+        assert_eq!(rf.files[0].hunks[0].lines[li].decision, Some(Reject));
+        assert!(rf.files[0].hunks[0].any_line_approved());
+    }
+
+    #[test]
+    fn expand_split_range_does_not_span_across_unselected_add_lines() {
+        let mut r = Review::new(
+            vec![file("a.rs", "a\nb\nc\nd\n", "a\nB\nC\nd\n")],
+            true,
+            Source::Worktree,
+        );
+        let c_del = r.files[0].hunks[0]
+            .lines
+            .iter()
+            .position(|l| l.kind == diff::Kind::Del && l.text == "c")
+            .unwrap();
+        let c_add = r.files[0].hunks[0]
+            .lines
+            .iter()
+            .position(|l| l.kind == diff::Kind::Add && l.text == "C")
+            .unwrap();
+
+        // Selecting only the second Add line `C` must not pull `first` back to `Del c` (or include `Add B`).
+        r.lines = Some(LineSel {
+            fi: 0,
+            hi: 0,
+            anchor: c_add,
+            cursor: c_add,
+            right: true,
+        });
+        let target_add = r.prepare_suggest_edit().unwrap();
+        assert_eq!(target_add.range, Some((c_add, c_add)));
+        assert_eq!(target_add.original, "C");
+
+        // Selecting only `Del c` maps to its paired `Add C` only, not `Add B..=Add C`.
+        r.lines = Some(LineSel {
+            fi: 0,
+            hi: 0,
+            anchor: c_del,
+            cursor: c_del,
+            right: false,
+        });
+        let target_del = r.prepare_suggest_edit().unwrap();
+        assert_eq!(target_del.range, Some((c_add, c_add)));
+        assert_eq!(target_del.original, "C");
+    }
+
+    #[test]
+    fn file_action_reject_does_not_undo_mixed_line_decision_file_to_pending() {
+        let mut r = Review::new(
+            vec![file("a.rs", "a\nb\n", "A\nB\n")],
+            false,
+            Source::Worktree,
+        );
+        let a_del = r.files[0].hunks[0]
+            .lines
+            .iter()
+            .position(|l| l.text == "a")
+            .unwrap();
+        let a_add = r.files[0].hunks[0]
+            .lines
+            .iter()
+            .position(|l| l.text == "A")
+            .unwrap();
+        let b_del = r.files[0].hunks[0]
+            .lines
+            .iter()
+            .position(|l| l.text == "b")
+            .unwrap();
+        let b_add = r.files[0].hunks[0]
+            .lines
+            .iter()
+            .position(|l| l.text == "B")
+            .unwrap();
+
+        r.lines = Some(LineSel {
+            fi: 0,
+            hi: 0,
+            anchor: a_del,
+            cursor: a_add,
+            right: true,
+        });
+        assert_eq!(r.set_decision(Approve), Effect::None);
+        r.lines = Some(LineSel {
+            fi: 0,
+            hi: 0,
+            anchor: b_del,
+            cursor: b_add,
+            right: true,
+        });
+        assert!(matches!(r.set_decision(Reject), Effect::LineNote(0, 0, 0)));
+        assert_eq!(r.files[0].hunks[0].decision, Reject);
+        assert!(r.files[0].hunks[0].has_line_decisions());
+
+        // Rejecting the file must reject the whole file instead of toggling back to Pending.
+        assert_eq!(r.file_action(0, Reject), Effect::FileNote(0));
+        assert_eq!(r.files[0].hunks[0].decision, Reject);
+        assert!(!r.files[0].hunks[0].has_line_decisions());
+        assert_eq!(r.files[0].file_mode, Some(Reject));
+
+        // Pressing file Reject again (now uniform without line decisions) toggles back to Pending.
+        assert_eq!(r.file_action(0, Reject), Effect::None);
+        assert_eq!(r.files[0].hunks[0].decision, Pending);
+        assert_eq!(r.files[0].file_mode, None);
+    }
+
+    #[test]
+    fn reloaded_preserves_github_and_unprepared_extra_notes() {
+        let dir = crate::testutil::temp_dir("reload-github-extra");
+        let mut r = Review::new(vec![file("a.rs", "x\n", "y\n")], false, Source::Worktree);
+        r.github = Some(crate::github::Target {
+            slug: "org/repo".into(),
+            number: 42,
+            commit: "deadbeef".into(),
+            host: None,
+        });
+        r.extra_notes = notes::NoteFile {
+            summary: "carried summary".into(),
+            files: vec![notes::FileNotes {
+                path: "a.rs".into(),
+                summary: String::new(),
+                annotations: vec![notes::Note {
+                    new_range: Some([1, 1]),
+                    summary: "carried annotation".into(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }],
+            ..notes::NoteFile::default()
+        };
+
+        let reloaded = r.reloaded(&dir, vec![file("a.rs", "x\n", "y\n")]);
+        let gh = reloaded.github.expect("github target must be preserved");
+        assert_eq!(gh.slug, "org/repo");
+        assert_eq!(gh.number, 42);
+        assert_eq!(gh.commit, "deadbeef");
+        assert_eq!(reloaded.notes.summary, "carried summary");
+        assert_eq!(reloaded.notes.on_hunk(0, 0).count(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn shift_after_split_remaps_linked_and_tour_step_on_split_hunk() {
+        let dir = crate::testutil::temp_dir("split-linked-tour");
+        let old = "a\nb\nc\nd\ne\nf\ng\nh\ni\nj\nk\nl\nm\nn\no\np\nq\nr\ns\nt\n";
+        let new = "a\nB\nc\nd\ne\nf\ng\nH\ni\nj\nk\nl\nm\nn\no\np\nq\nr\nS\nt\n";
+        let mut r = Review::new(vec![file("a.rs", old, new)], false, Source::Worktree);
+        r.prior = vec![
+            Asked {
+                kind: followup::AskKind::Comment,
+                path: "a.rs".into(),
+                line: Some(8),
+                note: "in second half of hunk 0".into(),
+            },
+            Asked {
+                kind: followup::AskKind::Comment,
+                path: "a.rs".into(),
+                line: Some(19),
+                note: "in hunk 1".into(),
+            },
+        ];
+        r.extra_notes = notes::NoteFile {
+            tour: vec![
+                notes::TourStep {
+                    title: "Second half".into(),
+                    path: "a.rs".into(),
+                    new_range: Some([8, 8]),
+                    ..Default::default()
+                },
+                notes::TourStep {
+                    title: "Later hunk".into(),
+                    path: "a.rs".into(),
+                    new_range: Some([19, 19]),
+                    ..Default::default()
+                },
+            ],
+            ..notes::NoteFile::default()
+        };
+        r.prepare_fast(&dir);
+        assert_eq!(r.files[0].hunks.len(), 2);
+        assert_eq!(r.linked.by_file[0], vec![(Some(0), 0), (Some(1), 1)]);
+        assert_eq!(r.notes.tour[0].hunk, Some(0));
+        assert_eq!(r.notes.tour[1].hunk, Some(1));
+
+        assert_eq!(r.split_hunk(), Some((0, 0, 2)));
+        assert_eq!(r.files[0].hunks.len(), 3);
+        assert_eq!(r.linked.by_file[0], vec![(Some(1), 0), (Some(2), 1)]);
+        assert_eq!(r.notes.tour[0].hunk, Some(1));
+        assert_eq!(r.notes.tour[1].hunk, Some(2));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn toggle_lines_and_jump_to_unfold_collapsed_mechanical_hunks() {
+        let body =
+            "fn helper(x: i32) -> i32 {\n    let y = x * 2;\n    let z = y + 1;\n    z * 3\n}\n";
+        let repo = crate::testutil::temp_dir("unfold-mech");
+        let mut r = Review::new(
+            vec![
+                file(
+                    "a.rs",
+                    &format!("fn keep() {{}}\n\n{body}"),
+                    "fn keep() {}\n",
+                ),
+                file(
+                    "b.rs",
+                    "fn other() {}\n",
+                    &format!("fn other() {{}}\n\n{body}"),
+                ),
+            ],
+            false,
+            Source::Worktree,
+        );
+        r.prepare_fast(&repo);
+        assert!(r.collapsed_hunks.contains(&(0, 0)));
+
+        let rev1 = r.view_rev;
+        assert_eq!(r.toggle_lines(), Effect::None);
+        assert!(r.lines.is_some());
+        assert!(!r.collapsed_hunks.contains(&(0, 0)));
+        assert!(r.view_rev > rev1);
+
+        // Exit line mode, collapse the hunk again, then jump_to it.
+        assert_eq!(r.toggle_lines(), Effect::None);
+        r.toggle_hunk_fold(0, 0);
+        assert!(r.collapsed_hunks.contains(&(0, 0)));
+
+        let rev2 = r.view_rev;
+        r.jump_to(0, 0, Some(0), None);
+        assert!(!r.collapsed_hunks.contains(&(0, 0)));
+        assert_eq!(r.jump_line, Some((0, 0, 0)));
+        assert!(r.view_rev > rev2);
+        let _ = std::fs::remove_dir_all(&repo);
     }
 }
