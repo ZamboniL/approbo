@@ -24,8 +24,17 @@ const LEASE_HEARTBEAT: Duration = Duration::from_secs(2);
 const POLL_INTERVAL: Duration = Duration::from_secs(1);
 const LAUNCH_WAIT_TIMEOUT: Duration = Duration::from_secs(6);
 
+#[cfg(test)]
+std::thread_local! {
+    static TEST_INBOX_DIR: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+}
+
 /// `<config_dir>/inbox/`.
 pub fn inbox_dir() -> PathBuf {
+    #[cfg(test)]
+    if let Some(dir) = TEST_INBOX_DIR.with(|c| c.borrow().clone()) {
+        return dir;
+    }
     crate::highlight::config_dir().join("inbox")
 }
 
@@ -38,6 +47,7 @@ fn launch_lock_path() -> PathBuf {
 }
 
 /// Result of attempting to route a `verdict hook` Stop event into the inbox.
+#[derive(Debug)]
 pub enum RouteResult {
     /// The reviewer submitted a decision in the inbox.
     Handled(InboxResponse),
@@ -140,10 +150,7 @@ pub fn ensure_running_and_route(req: &InboxRequest, can_spawn_gui: bool) -> Rout
             return RouteResult::Unavailable;
         }
     }
-    match route_hook(req) {
-        Some(resp) => RouteResult::Handled(resp),
-        None => RouteResult::ClosedBeforeSubmit,
-    }
+    route_hook(req)
 }
 
 fn request_path(id: &str) -> Option<PathBuf> {
@@ -363,19 +370,29 @@ fn request_is_live(req: &InboxRequest) -> bool {
 }
 
 /// Hand a Stop-hook review to a running `verdict inbox` and wait for its decision.
-/// Returns `None` if no inbox is running or if the inbox closes before submitting.
-pub fn route_hook(req: &InboxRequest) -> Option<InboxResponse> {
+/// Returns `RouteResult::Unavailable` if no inbox is running or writing the request
+/// fails before handoff, and `RouteResult::ClosedBeforeSubmit` if the inbox closes
+/// after accepting the request.
+pub fn route_hook(req: &InboxRequest) -> RouteResult {
     if !is_running() {
-        return None;
+        return RouteResult::Unavailable;
     }
-    let req_path = request_path(&req.id)?;
-    let resp_path = response_path(&req.id)?;
+    let Some(req_path) = request_path(&req.id) else {
+        return RouteResult::Unavailable;
+    };
+    let Some(resp_path) = response_path(&req.id) else {
+        return RouteResult::Unavailable;
+    };
     let _ = std::fs::remove_file(&resp_path);
     let mut live_req = req.clone();
     live_req.pid = live_req.pid.or_else(|| Some(std::process::id()));
     live_req.heartbeat = Some(now_secs());
-    let bytes = serde_json::to_vec(&live_req).ok()?;
-    store::write_atomic(&req_path, &bytes).ok()?;
+    let Ok(bytes) = serde_json::to_vec(&live_req) else {
+        return RouteResult::Unavailable;
+    };
+    if store::write_atomic(&req_path, &bytes).is_err() {
+        return RouteResult::Unavailable;
+    }
     let mut last_beat = Instant::now();
 
     loop {
@@ -384,11 +401,11 @@ pub fn route_hook(req: &InboxRequest) -> Option<InboxResponse> {
         {
             let _ = std::fs::remove_file(&resp_path);
             let _ = std::fs::remove_file(&req_path);
-            return Some(resp);
+            return RouteResult::Handled(resp);
         }
         if !is_running() {
             let _ = std::fs::remove_file(&req_path);
-            return None;
+            return RouteResult::ClosedBeforeSubmit;
         }
         if last_beat.elapsed() >= LEASE_HEARTBEAT {
             if req_path.exists() && !resp_path.exists() {
@@ -516,34 +533,24 @@ fn scan_items(cache: &mut HashMap<String, CachedScan>) -> Vec<InboxItem> {
             continue;
         }
 
-        let tracked_paths: Vec<PathBuf> = hook_session::load(&entry.id)
-            .map(|s| s.files.keys().map(PathBuf::from).collect())
-            .unwrap_or_default();
-        let files_sig = tracked_files_sig(&tracked_paths);
-        let max_file_secs = files_sig
-            .iter()
-            .filter_map(|m| m.map(|(nanos, _)| (nanos / 1_000_000_000) as u64))
-            .max()
-            .unwrap_or(0);
-        let state_secs = state_meta.map_or(0, |(nanos, _)| (nanos / 1_000_000_000) as u64);
-        let updated_at = state_secs
-            .max(waiting_created.unwrap_or(0))
-            .max(max_file_secs);
-
-        let built = build_item(&entry.id, waiting, updated_at);
+        let Some(pre_state) = hook_session::load(&entry.id) else {
+            cache.remove(&entry.id);
+            continue;
+        };
+        let built = build_item(&entry.id, pre_state, state_meta, waiting, waiting_created);
         cache.insert(
             entry.id.clone(),
             CachedScan {
-                state_meta,
-                file_count: entry.files,
+                state_meta: built.state_meta,
+                file_count: built.file_count,
                 waiting_hook,
                 waiting_created,
-                tracked_paths,
-                files_sig,
-                item: built.clone(),
+                tracked_paths: built.tracked_paths,
+                files_sig: built.files_sig,
+                item: built.item.clone(),
             },
         );
-        if let Some(item) = built {
+        if let Some(item) = built.item {
             out.push(item);
         }
     }
@@ -603,47 +610,106 @@ fn format_repo_names(repos: &[PathBuf], fallback: &Path) -> String {
     }
 }
 
-fn build_item(id: &str, waiting: Option<&InboxRequest>, updated_at: u64) -> Option<InboxItem> {
-    let state = hook_session::load(id)?;
-    let (repo_root, files) = hook_session::load_diffs(id, waiting.is_some(), None)?;
-    if files.is_empty() {
-        return None;
-    }
-    let repos = hook_session::active_repos(id);
-    if repos.is_empty() {
-        return None;
-    }
-    let review_cfg = config::load_for(&repo_root);
-    let insights = risk::analyze_fast(&files, &review_cfg);
-    let high_flags: usize = insights
+struct BuiltScan {
+    item: Option<InboxItem>,
+    state_meta: Option<(u128, u64)>,
+    file_count: usize,
+    tracked_paths: Vec<PathBuf>,
+    files_sig: Vec<Option<(u128, u64)>>,
+}
+
+fn tracked_sig_for_state(state: &SessionState) -> (Vec<PathBuf>, Vec<Option<(u128, u64)>>) {
+    let tracked_paths: Vec<PathBuf> = state.files.keys().map(PathBuf::from).collect();
+    let files_sig = tracked_files_sig(&tracked_paths);
+    (tracked_paths, files_sig)
+}
+
+fn build_item(
+    id: &str,
+    pre_state: SessionState,
+    pre_meta: Option<(u128, u64)>,
+    waiting: Option<&InboxRequest>,
+    waiting_created: Option<u64>,
+) -> BuiltScan {
+    let loaded_diffs = hook_session::load_diffs(id, waiting.is_some(), None);
+    let post_meta = session_state_meta(id);
+    // `load_diffs` can prune reverted/deleted files and update `display_map`,
+    // rewriting `state.json`; refresh our cached metadata when that happens so
+    // the next `scan_items` poll hits the cache instead of rebuilding again.
+    let (state, state_meta) = if post_meta != pre_meta {
+        match hook_session::load(id) {
+            Some(refreshed) => (refreshed, post_meta),
+            None => (pre_state, pre_meta),
+        }
+    } else {
+        (pre_state, pre_meta)
+    };
+    // Count the state read here, not the earlier `hook_session::list()` snapshot:
+    // another scanner may have pruned `state.json` in between, and a stale count
+    // would never match `list()` again, so every later poll would miss the cache.
+    let file_count = state.files.len();
+    let (tracked_paths, files_sig) = tracked_sig_for_state(&state);
+    let max_file_secs = files_sig
         .iter()
-        .flat_map(|ins| &ins.flags)
-        .filter(|f| f.severity() == Severity::High)
-        .count();
-    let pending_hunks: usize = files.iter().map(|f| f.hunks.len()).sum();
-    let repo_name = format_repo_names(&repos, &repo_root);
-    let short_id: String = id.chars().take(8).collect();
-    Some(InboxItem {
-        id: id.to_owned(),
-        short_id,
-        repo_name,
-        repo_root,
-        repos,
-        agent: state.agent().name.clone(),
-        summary: state.summary_text(),
-        files: files.len(),
-        pending_hunks,
-        high_flags,
-        waiting_hook: waiting.is_some(),
-        updated_at,
-    })
+        .filter_map(|m| m.map(|(nanos, _)| (nanos / 1_000_000_000) as u64))
+        .max()
+        .unwrap_or(0);
+    let state_secs = state_meta.map_or(0, |(nanos, _)| (nanos / 1_000_000_000) as u64);
+    let updated_at = state_secs
+        .max(waiting_created.unwrap_or(0))
+        .max(max_file_secs);
+
+    let item = (|| {
+        let (repo_root, files) = loaded_diffs?;
+        if files.is_empty() {
+            return None;
+        }
+        let repos = hook_session::active_repos(id);
+        if repos.is_empty() {
+            return None;
+        }
+        let review_cfg = config::load_for(&repo_root);
+        let insights = risk::analyze_fast(&files, &review_cfg);
+        let high_flags: usize = insights
+            .iter()
+            .flat_map(|ins| &ins.flags)
+            .filter(|f| f.severity() == Severity::High)
+            .count();
+        let pending_hunks: usize = files.iter().map(|f| f.hunks.len()).sum();
+        let repo_name = format_repo_names(&repos, &repo_root);
+        let short_id: String = id.chars().take(8).collect();
+        Some(InboxItem {
+            id: id.to_owned(),
+            short_id,
+            repo_name,
+            repo_root,
+            repos,
+            agent: state.agent().name.clone(),
+            summary: state.summary_text(),
+            files: files.len(),
+            pending_hunks,
+            high_flags,
+            waiting_hook: waiting.is_some(),
+            updated_at,
+        })
+    })();
+
+    BuiltScan {
+        item,
+        state_meta,
+        file_count,
+        tracked_paths,
+        files_sig,
+    }
 }
 
 /// Shared multi-session inbox controller used by both GUI and TUI.
 pub struct Inbox {
+    wants_lease: bool,
     lease: Option<InboxLease>,
     pub items: Vec<InboxItem>,
     pub active_id: Option<String>,
+    active_request: Option<InboxRequest>,
     cache: HashMap<String, CachedScan>,
     last_poll: Instant,
 }
@@ -652,9 +718,11 @@ impl Inbox {
     #[cfg(all(test, feature = "gui"))]
     pub fn for_test(items: Vec<InboxItem>, active_id: Option<String>) -> Self {
         Self {
+            wants_lease: false,
             lease: None,
             items,
             active_id,
+            active_request: None,
             cache: HashMap::new(),
             last_poll: Instant::now(),
         }
@@ -663,6 +731,7 @@ impl Inbox {
     /// Open an inbox, optionally claiming the live heartbeat lease for hook routing.
     pub fn open(acquire_lease: bool) -> Self {
         let mut inbox = Self {
+            wants_lease: acquire_lease,
             lease: if acquire_lease {
                 InboxLease::try_acquire()
             } else {
@@ -670,6 +739,7 @@ impl Inbox {
             },
             items: Vec::new(),
             active_id: None,
+            active_request: None,
             cache: HashMap::new(),
             last_poll: Instant::now(),
         };
@@ -690,6 +760,8 @@ impl Inbox {
     pub fn poll(&mut self) -> bool {
         if let Some(lease) = &mut self.lease {
             lease.beat();
+        } else if self.wants_lease {
+            self.lease = InboxLease::try_acquire();
         }
         if self.last_poll.elapsed() < POLL_INTERVAL {
             return false;
@@ -732,7 +804,12 @@ impl Inbox {
         review.watch = Some(crate::watch::Watch::lazy(&review_root, None, Vec::new()));
         review.prepare_fast(&review_root);
         self.active_id = Some(id.to_owned());
-        let mode = if waiting { Mode::Hook } else { Mode::Session };
+        let mode = if req.is_some() {
+            Mode::Hook
+        } else {
+            Mode::Session
+        };
+        self.active_request = req;
         Ok((review_root, review, mode))
     }
 
@@ -764,12 +841,14 @@ impl Inbox {
     pub fn complete_submit(
         &mut self,
         submitted: &Submitted,
+        mode: Mode,
         ui_cfg: &UiConfig,
     ) -> (Option<String>, Option<String>) {
         let Some(id) = self.active_id.clone() else {
             return (Some("No active session.".into()), self.first_id());
         };
-        let notice = deliver_session_submit(&id, submitted, ui_cfg);
+        let expected_req = self.active_request.take();
+        let notice = deliver_session_submit(&id, mode, expected_req.as_ref(), submitted, ui_cfg);
         self.cache.remove(&id);
         self.active_id = None;
         self.refresh();
@@ -807,6 +886,7 @@ impl Inbox {
         let was_active = self.active_id.as_deref() == Some(id);
         if was_active {
             self.active_id = None;
+            self.active_request = None;
         }
         self.refresh();
         let short: String = id.chars().take(8).collect();
@@ -822,13 +902,13 @@ impl Inbox {
         }
         let repo_w = items
             .iter()
-            .map(|i| i.repo_name.len())
+            .map(|i| i.repo_name.chars().count())
             .max()
             .unwrap_or(4)
             .max(4);
         let agent_w = items
             .iter()
-            .map(|i| i.agent.len())
+            .map(|i| i.agent.chars().count())
             .max()
             .unwrap_or(5)
             .max(5);
@@ -876,24 +956,36 @@ fn apply_turn_meta(
         transcript.and_then(|t| state.agent().turn(t, review_root, state.turn_from, turn_to));
 }
 
-fn deliver_session_submit(id: &str, submitted: &Submitted, ui_cfg: &UiConfig) -> Option<String> {
-    let req = read_request(id);
+fn same_request(a: &InboxRequest, b: &InboxRequest) -> bool {
+    a.id == b.id && a.created == b.created && a.pid == b.pid && a.turn_to == b.turn_to
+}
+
+fn deliver_session_submit(
+    id: &str,
+    mode: Mode,
+    expected_req: Option<&InboxRequest>,
+    submitted: &Submitted,
+    ui_cfg: &UiConfig,
+) -> Option<String> {
+    let live_req = read_request(id);
+    let matched_req = if mode == Mode::Hook {
+        live_req
+            .as_ref()
+            .filter(|req| expected_req.is_none_or(|exp| same_request(exp, req)))
+    } else {
+        None
+    };
     let continues = submitted.message.is_some();
     let asked = if continues {
         submitted.asked.clone()
     } else {
         Vec::new()
     };
-    // Finalize `state.json` synchronously before unblocking a waiting hook or
-    // returning to `complete_submit`, so reloading the session sees up-to-date
-    // `asked`/`turn_to`/`open` and never races with the hook process.
-    hook_session::finish_stop(
-        id,
-        continues,
-        Some(asked.clone()),
-        req.as_ref().and_then(|r| r.turn_to),
-    );
-    if req.is_some() {
+    if let Some(req) = matched_req {
+        // Finalize `state.json` synchronously before unblocking a waiting hook or
+        // returning to `complete_submit`, so reloading the session sees up-to-date
+        // `asked`/`turn_to`/`open` and never races with the hook process.
+        hook_session::finish_stop(id, continues, Some(asked.clone()), req.turn_to);
         let resp = InboxResponse {
             submitted: true,
             message: submitted.message.clone(),
@@ -907,6 +999,19 @@ fn deliver_session_submit(id: &str, submitted: &Submitted, ui_cfg: &UiConfig) ->
             let _ = std::fs::remove_file(req_p);
         }
         return None;
+    }
+
+    if live_req.is_some() {
+        // A different/newer Stop hook is currently waiting; preserve its
+        // `turn_touched` and `turn_to` while persisting `asked`.
+        hook_session::set_asked(id, asked);
+    } else {
+        hook_session::finish_stop(
+            id,
+            continues,
+            Some(asked),
+            expected_req.and_then(|r| r.turn_to),
+        );
     }
 
     let state: Option<SessionState> = hook_session::load(id);
@@ -955,6 +1060,7 @@ mod tests {
     #[test]
     fn active_item_tracks_currently_selected_session() {
         let mut inbox = Inbox {
+            wants_lease: false,
             lease: None,
             items: vec![InboxItem {
                 id: "sess-a".into(),
@@ -971,6 +1077,7 @@ mod tests {
                 updated_at: 100,
             }],
             active_id: Some("sess-a".into()),
+            active_request: None,
             cache: HashMap::new(),
             last_poll: Instant::now(),
         };
@@ -1124,5 +1231,343 @@ mod tests {
         let after = file_meta_key(&p);
         assert_ne!(before, after);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    struct TestInboxDir {
+        _dir: crate::testutil::TestDir,
+    }
+
+    impl TestInboxDir {
+        fn new(name: &str) -> Self {
+            let dir = crate::testutil::temp_dir(name);
+            TEST_INBOX_DIR.with(|c| *c.borrow_mut() = Some(dir.to_path_buf()));
+            Self { _dir: dir }
+        }
+    }
+
+    impl Drop for TestInboxDir {
+        fn drop(&mut self) {
+            TEST_INBOX_DIR.with(|c| *c.borrow_mut() = None);
+        }
+    }
+
+    struct TestSessionGuard {
+        id: String,
+        repo: crate::testutil::TestDir,
+    }
+
+    impl TestSessionGuard {
+        fn new(name: &str) -> Self {
+            static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+            let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let id = format!("inbox-test-{name}-{}-{n}", std::process::id());
+            let repo = crate::testutil::repo(name);
+            Self { id, repo }
+        }
+    }
+
+    impl Drop for TestSessionGuard {
+        fn drop(&mut self) {
+            hook_session::remove(&self.id);
+        }
+    }
+
+    #[test]
+    fn route_hook_distinguishes_unavailable_from_closed_before_submit() {
+        let _guard = TestInboxDir::new("inbox-route-result");
+        let now = now_secs();
+        let valid_req = InboxRequest {
+            id: "route-sess".into(),
+            repo_root: "/tmp/repo".into(),
+            agent_message: None,
+            transcript: None,
+            turn_to: None,
+            created: now,
+            pid: Some(std::process::id()),
+            heartbeat: Some(now),
+        };
+
+        // No active inbox -> Unavailable.
+        assert!(matches!(
+            ensure_running_and_route(&valid_req, false),
+            RouteResult::Unavailable
+        ));
+
+        // Live inbox, but pre-write failure (invalid/empty session id) -> Unavailable, not ClosedBeforeSubmit.
+        let lease = InboxLease::try_acquire().expect("acquire lease");
+        let invalid_req = InboxRequest {
+            id: "../..".into(),
+            ..valid_req.clone()
+        };
+        assert!(matches!(route_hook(&invalid_req), RouteResult::Unavailable));
+
+        // Live inbox accepts request, then closes before responding -> ClosedBeforeSubmit.
+        let req_file = request_path(&valid_req.id).unwrap();
+        let closer = std::thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while !req_file.exists() && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            drop(lease);
+        });
+        assert!(matches!(
+            route_hook(&valid_req),
+            RouteResult::ClosedBeforeSubmit
+        ));
+        closer.join().unwrap();
+        assert!(!request_path(&valid_req.id).unwrap().exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn second_inbox_acquires_lease_when_first_closes() {
+        let _guard = TestInboxDir::new("inbox-second-lease");
+        let parent_pid = std::os::unix::process::parent_id();
+        assert_ne!(parent_pid, std::process::id());
+        let first = ActiveLease {
+            pid: parent_pid,
+            updated: now_secs(),
+        };
+        store::write_atomic(&active_path(), serde_json::to_vec(&first).unwrap()).unwrap();
+
+        let mut second = Inbox::open(true);
+        assert!(second.wants_lease);
+        assert!(
+            second.lease.is_none(),
+            "second inbox must defer while first holds live lease"
+        );
+
+        // First inbox closes and removes active.json.
+        std::fs::remove_file(active_path()).unwrap();
+        assert!(!is_running());
+
+        second.poll();
+        assert!(
+            second.lease.is_some(),
+            "second inbox must acquire lease on poll once first closes"
+        );
+        assert!(is_running());
+    }
+
+    #[test]
+    fn session_mode_submit_does_not_hijack_later_hook_request() {
+        let _inbox_guard = TestInboxDir::new("inbox-session-submit");
+        let sess = TestSessionGuard::new("session-no-hijack");
+        std::fs::write(sess.repo.join("a.txt"), "one\n").unwrap();
+        crate::testutil::git(&sess.repo, &["add", "."]);
+        crate::testutil::git(&sess.repo, &["commit", "-qm", "init"]);
+
+        hook_session::prompt_submit(&sess.id, "claude", &sess.repo, None, "edit a");
+        let a_path = sess.repo.join("a.txt");
+        hook_session::pre_edit(&sess.id, &sess.repo, &a_path.to_string_lossy());
+        std::fs::write(&a_path, "two\n").unwrap();
+
+        let ui_cfg = UiConfig::default();
+        let mut inbox = Inbox::open(false);
+        let (_, _, mode) = inbox.load_session(&sess.id, &ui_cfg).unwrap();
+        assert!(mode == Mode::Session);
+
+        // A Stop hook arrives after load_session while the reviewer is still reviewing Mode::Session.
+        let now = now_secs();
+        let later_req = InboxRequest {
+            id: sess.id.clone(),
+            repo_root: sess.repo.to_string_lossy().into_owned(),
+            agent_message: None,
+            transcript: None,
+            turn_to: Some(42),
+            created: now,
+            pid: Some(std::process::id()),
+            heartbeat: Some(now),
+        };
+        let req_p = request_path(&sess.id).unwrap();
+        store::write_atomic(&req_p, serde_json::to_vec(&later_req).unwrap()).unwrap();
+
+        let submitted = Submitted {
+            message: Some("please fix".into()),
+            asked: vec![],
+            github: None,
+        };
+        let (notice, _) = inbox.complete_submit(&submitted, mode, &ui_cfg);
+        assert!(notice.is_some(), "expected fallback delivery notice");
+        assert!(
+            !response_path(&sess.id).unwrap().exists(),
+            "Mode::Session submit must not answer a later hook request"
+        );
+        assert!(
+            req_p.exists(),
+            "Mode::Session submit must not remove a later hook request"
+        );
+        let state = hook_session::load(&sess.id).unwrap();
+        assert!(
+            !state.turn_touched.is_empty(),
+            "later turn's turn_touched must not be cleared"
+        );
+        let pending = crate::highlight::config_dir()
+            .join("sessions")
+            .join(&sess.id)
+            .join("pending.md");
+        assert!(
+            std::fs::read_to_string(pending)
+                .unwrap()
+                .contains("please fix")
+        );
+    }
+
+    #[test]
+    fn hook_mode_submit_verifies_request_identity_before_responding() {
+        let _inbox_guard = TestInboxDir::new("inbox-hook-identity");
+        let sess = TestSessionGuard::new("hook-identity");
+        std::fs::write(sess.repo.join("a.txt"), "one\n").unwrap();
+        crate::testutil::git(&sess.repo, &["add", "."]);
+        crate::testutil::git(&sess.repo, &["commit", "-qm", "init"]);
+
+        hook_session::prompt_submit(&sess.id, "claude", &sess.repo, None, "edit a");
+        let a_path = sess.repo.join("a.txt");
+        hook_session::pre_edit(&sess.id, &sess.repo, &a_path.to_string_lossy());
+        std::fs::write(&a_path, "two\n").unwrap();
+
+        let now = now_secs();
+        let req_1 = InboxRequest {
+            id: sess.id.clone(),
+            repo_root: sess.repo.to_string_lossy().into_owned(),
+            agent_message: None,
+            transcript: None,
+            turn_to: Some(10),
+            created: now,
+            pid: Some(std::process::id()),
+            heartbeat: Some(now),
+        };
+        let req_p = request_path(&sess.id).unwrap();
+        store::write_atomic(&req_p, serde_json::to_vec(&req_1).unwrap()).unwrap();
+
+        let ui_cfg = UiConfig::default();
+        let mut inbox = Inbox::open(false);
+        let (_, _, mode) = inbox.load_session(&sess.id, &ui_cfg).unwrap();
+        assert!(mode == Mode::Hook);
+
+        // Original hook request is replaced by a newer hook request before submit.
+        let req_2 = InboxRequest {
+            turn_to: Some(20),
+            created: now + 1,
+            ..req_1
+        };
+        store::write_atomic(&req_p, serde_json::to_vec(&req_2).unwrap()).unwrap();
+
+        let submitted = Submitted {
+            message: Some("fix old turn".into()),
+            asked: vec![],
+            github: None,
+        };
+        let (notice, _) = inbox.complete_submit(&submitted, mode, &ui_cfg);
+        assert!(notice.is_some());
+        assert!(
+            !response_path(&sess.id).unwrap().exists(),
+            "must not respond to a replaced hook request"
+        );
+        let remaining: InboxRequest =
+            serde_json::from_str(&std::fs::read_to_string(&req_p).unwrap()).unwrap();
+        assert_eq!(remaining.turn_to, Some(20));
+        let pending = crate::highlight::config_dir()
+            .join("sessions")
+            .join(&sess.id)
+            .join("pending.md");
+        assert!(
+            std::fs::read_to_string(pending)
+                .unwrap()
+                .contains("fix old turn")
+        );
+    }
+
+    #[test]
+    fn scan_items_caches_post_prune_state_without_redundant_miss() {
+        let _inbox_guard = TestInboxDir::new("inbox-post-prune-cache");
+        let sess = TestSessionGuard::new("post-prune-cache");
+        let a_path = sess.repo.join("a.txt");
+        let b_path = sess.repo.join("b.txt");
+        std::fs::write(&a_path, "one\n").unwrap();
+        std::fs::write(&b_path, "two\n").unwrap();
+        crate::testutil::git(&sess.repo, &["add", "."]);
+        crate::testutil::git(&sess.repo, &["commit", "-qm", "init"]);
+
+        hook_session::prompt_submit(&sess.id, "claude", &sess.repo, None, "edit files");
+        hook_session::pre_edit(&sess.id, &sess.repo, &a_path.to_string_lossy());
+        hook_session::pre_edit(&sess.id, &sess.repo, &b_path.to_string_lossy());
+        // Modify only a.txt; b.txt stays unchanged so load_diffs prunes b.txt from state.json.
+        std::fs::write(&a_path, "one-edited\n").unwrap();
+
+        let mut cache = HashMap::new();
+        let first = scan_items(&mut cache);
+        let item1 = first
+            .iter()
+            .find(|i| i.id == sess.id)
+            .expect("session item built");
+        assert_eq!(item1.files, 1);
+
+        let entry = cache.get_mut(&sess.id).expect("cached entry");
+        assert_eq!(entry.file_count, 1);
+        assert_eq!(entry.tracked_paths.len(), 1);
+        assert_eq!(entry.state_meta, session_state_meta(&sess.id));
+        entry.item.as_mut().unwrap().summary = "cached-hit-sentinel".into();
+
+        // Next scan immediately after pruning must hit the cache instead of rebuilding.
+        let second = scan_items(&mut cache);
+        let item2 = second
+            .iter()
+            .find(|i| i.id == sess.id)
+            .expect("cached item returned");
+        assert_eq!(item2.summary, "cached-hit-sentinel");
+    }
+
+    #[test]
+    fn format_table_aligns_multibyte_utf8_columns_by_char_count() {
+        let items = vec![
+            InboxItem {
+                id: "s1".into(),
+                short_id: "s1".into(),
+                repo_name: "café".into(), // 4 chars, 5 UTF-8 bytes
+                repo_root: PathBuf::from("/tmp/cafe"),
+                repos: vec![PathBuf::from("/tmp/cafe")],
+                agent: "αβγδε".into(), // 5 chars, 10 UTF-8 bytes
+                summary: "first".into(),
+                files: 1,
+                pending_hunks: 1,
+                high_flags: 0,
+                waiting_hook: false,
+                updated_at: now_secs(),
+            },
+            InboxItem {
+                id: "s2".into(),
+                short_id: "s2".into(),
+                repo_name: "app".into(),
+                repo_root: PathBuf::from("/tmp/app"),
+                repos: vec![PathBuf::from("/tmp/app")],
+                agent: "codex".into(),
+                summary: "second".into(),
+                files: 1,
+                pending_hunks: 2,
+                high_flags: 0,
+                waiting_hook: true,
+                updated_at: now_secs(),
+            },
+        ];
+        let table = Inbox::format_table(&items);
+        let lines: Vec<&str> = table.lines().collect();
+        assert_eq!(lines.len(), 3);
+        let summary_col = lines[0].find("SUMMARY").unwrap();
+        let header_prefix_chars = lines[0][..summary_col].chars().count();
+        assert_eq!(
+            lines[1][..lines[1].find("first").unwrap()].chars().count(),
+            header_prefix_chars,
+            "row 1 misaligned:\n{table}"
+        );
+        assert_eq!(
+            lines[2][..lines[2].find("second").unwrap()].chars().count(),
+            header_prefix_chars,
+            "row 2 misaligned:\n{table}"
+        );
+        assert!(
+            lines[0].starts_with("LIVE  REPO  AGENT  "),
+            "unexpected byte-padded header:\n{table}"
+        );
     }
 }

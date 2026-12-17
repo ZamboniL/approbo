@@ -213,7 +213,7 @@ const ROUTINE_RUN: usize = 3;
 const NOTES_LISTED: usize = 30;
 
 /// Whether [`sections`] would return at least one section, without allocating.
-#[cfg(any(feature = "tui", test))]
+#[cfg_attr(not(feature = "tui"), allow(dead_code))]
 pub fn has_sections(r: &Review) -> bool {
     r.turn.is_some()
         || !r.notes.tour.is_empty()
@@ -227,7 +227,6 @@ pub fn has_sections(r: &Review) -> bool {
         || r.agent_message.is_some()
 }
 
-#[cfg(any(feature = "tui", test))]
 fn has_agent_notes(r: &Review) -> bool {
     if !r.notes.summary.trim().is_empty() {
         return true;
@@ -973,5 +972,47 @@ mod tests {
         with_turn.turn = Some(TurnInfo::default());
         assert_eq!(has_sections(&with_turn), !sections(&with_turn).is_empty());
         assert!(has_sections(&with_turn));
+    }
+
+    #[test]
+    fn has_sections_covers_tour_file_notes_unaddressed_and_checks() {
+        let mut with_tour = Review::new(Vec::new(), false, Source::Worktree);
+        with_tour.notes.tour.push(crate::notes::PlacedTourStep {
+            number: 1,
+            title: "Start here".into(),
+            description: String::new(),
+            file: 0,
+            hunk: None,
+        });
+        assert_eq!(has_sections(&with_tour), !sections(&with_tour).is_empty());
+        assert!(has_sections(&with_tour));
+
+        let files = crate::diff::files_from_patch(
+            "diff --git a/a.rs b/a.rs\n--- a/a.rs\n+++ b/a.rs\n@@ -1 +1 @@\n-x\n+y\n",
+            None,
+        )
+        .unwrap();
+        let mut with_file_note = Review::new(files, false, Source::Worktree);
+        with_file_note.notes.file_summary = vec!["Renamed x".into()];
+        with_file_note.notes.by_file = vec![Vec::new()];
+        assert_eq!(
+            has_sections(&with_file_note),
+            !sections(&with_file_note).is_empty()
+        );
+        assert!(has_sections(&with_file_note));
+
+        let mut with_unaddressed = Review::new(Vec::new(), false, Source::Worktree);
+        with_unaddressed.prior.push(crate::followup::Asked {
+            kind: crate::followup::AskKind::Comment,
+            path: "a.rs".into(),
+            note: "fix me".into(),
+            line: Some(1),
+        });
+        with_unaddressed.linked.unaddressed.push(0);
+        assert_eq!(
+            has_sections(&with_unaddressed),
+            !sections(&with_unaddressed).is_empty()
+        );
+        assert!(has_sections(&with_unaddressed));
     }
 }

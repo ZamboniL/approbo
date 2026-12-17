@@ -103,7 +103,8 @@ pub fn collect(files: &[FileDiff], general: &str) -> Vec<Asked> {
                 _ => None,
             };
             if let Some(kind) = kind
-                && !(matches!(kind, AskKind::Reject | AskKind::Ask)
+                && !(!line_reject
+                    && matches!(kind, AskKind::Reject | AskKind::Ask)
                     && note.is_empty()
                     && (h.written_comments().next().is_some() || h.has_suggestions()))
             {
@@ -167,7 +168,7 @@ pub fn collect(files: &[FileDiff], general: &str) -> Vec<Asked> {
                     .or_else(|| span.iter().find_map(|l| l.old_no));
                 out.push(Asked {
                     path: f.path.clone(),
-                    kind: if h.decision == Decision::Ask {
+                    kind: if h.decision == Decision::Ask && !line_reject {
                         AskKind::Ask
                     } else {
                         AskKind::Comment
@@ -245,7 +246,7 @@ pub fn link(prior: &[Asked], files: &[FileDiff]) -> Linked {
                     } else if at < h.ctx_new.start {
                         h.ctx_new.start - at
                     } else {
-                        at + 1 - h.ctx_new.end
+                        at.saturating_sub(h.ctx_new.end.saturating_sub(1).max(h.ctx_new.start))
                     }
                 })
                 .map(|(hi, _)| hi)
@@ -362,5 +363,95 @@ mod tests {
         assert_eq!(asked_bare.len(), 1);
         assert_eq!(asked_bare[0].kind, AskKind::Ask);
         assert_eq!(asked_bare[0].note, "(no reason given)");
+    }
+
+    #[test]
+    fn line_rejection_is_not_dropped_with_comment_or_suggestion() {
+        let mut f = file("a.txt", "a\nb\nc\nd\ne\n", "a\nB\nc\nd\ne\n");
+        let h = &mut f.hunks[0];
+        h.lines[1].decision = Some(Decision::Reject);
+        h.comments.push(LineComment {
+            first: 1,
+            last: 1,
+            text: "use lowercase".into(),
+        });
+        h.suggestions.push(crate::diff::SuggestedEdit {
+            range: None,
+            original: "a\nB\nc\nd\ne".into(),
+            edited: "a\nB2\nc\nd\ne".into(),
+        });
+        let asked = collect(&[f], "");
+        let kinds: Vec<AskKind> = asked.iter().map(|a| a.kind).collect();
+        assert_eq!(
+            kinds,
+            [AskKind::Reject, AskKind::Suggest, AskKind::Comment],
+            "line rejection must not be suppressed: {asked:?}"
+        );
+        assert_eq!(asked[0].note, "rejected selected lines");
+    }
+
+    #[test]
+    fn line_rejection_on_ask_hunk_does_not_classify_comment_as_ask() {
+        let mut f = file("a.txt", "a\nb\nc\nd\ne\n", "a\nB\nc\nd\ne\n");
+        let h = &mut f.hunks[0];
+        h.decision = Decision::Ask;
+        h.lines[1].decision = Some(Decision::Reject);
+        h.comments.push(LineComment {
+            first: 1,
+            last: 1,
+            text: "fix this line".into(),
+        });
+        let asked = collect(&[f], "");
+        let kinds: Vec<AskKind> = asked.iter().map(|a| a.kind).collect();
+        assert_eq!(
+            kinds,
+            [AskKind::Reject, AskKind::Comment],
+            "comment on line-rejected Ask hunk must be Comment, not Ask: {asked:?}"
+        );
+        assert!(asked.iter().all(|a| a.kind.expects_change()));
+    }
+
+    #[test]
+    fn link_treats_empty_ctx_new_symmetrically() {
+        let mut f = file("a.txt", "a\n", "a\n");
+        f.hunks = vec![
+            Hunk {
+                header: "@@ -6,1 +5,0 @@".into(),
+                old: 5..6,
+                new: 5..5,
+                ctx_old: 5..6,
+                ctx_new: 5..5,
+                lines: Vec::new(),
+                decision: crate::diff::Decision::Pending,
+                note: String::new(),
+                comments: Vec::new(),
+                suggestions: Vec::new(),
+                mechanical: None,
+            },
+            Hunk {
+                header: "@@ -8,1 +8,1 @@".into(),
+                old: 7..8,
+                new: 7..8,
+                ctx_old: 7..8,
+                ctx_new: 7..8,
+                lines: Vec::new(),
+                decision: crate::diff::Decision::Pending,
+                note: String::new(),
+                comments: Vec::new(),
+                suggestions: Vec::new(),
+                mechanical: None,
+            },
+        ];
+        // Line 7 (0-based at = 6) is 1 line after empty ctx_new 5..5 and 1 line before 7..8.
+        // Before the fix, 6 + 1 - 5 = 2 beat 7 - 6 = 1 and linked to hunk 1 instead of hunk 0.
+        let asked = vec![Asked {
+            path: "a.txt".into(),
+            kind: AskKind::Comment,
+            note: "check here".into(),
+            line: Some(7),
+        }];
+        let linked = link(&asked, &[f]);
+        assert_eq!(linked.on_hunk(0, 0).collect::<Vec<_>>(), [0]);
+        assert!(linked.on_hunk(0, 1).next().is_none());
     }
 }
