@@ -105,6 +105,17 @@ pub(crate) struct ThemeParts {
     pub(crate) theme_type: Option<String>,
 }
 
+fn apply_global_settings(entry: &Value, colors: &mut Map<String, Value>) {
+    for (from, to) in [
+        ("foreground", "editor.foreground"),
+        ("background", "editor.background"),
+    ] {
+        if let Some(c) = entry["settings"][from].as_str() {
+            colors.insert(to.to_owned(), c.into());
+        }
+    }
+}
+
 pub(crate) fn token_colors(path: &Path, depth: usize) -> Result<ThemeParts, String> {
     if depth > 4 {
         return Err("theme include chain too deep".into());
@@ -125,23 +136,33 @@ pub(crate) fn token_colors(path: &Path, depth: usize) -> Result<ThemeParts, Stri
     if let Some(t) = v["type"].as_str() {
         parts.theme_type = Some(t.to_owned());
     }
-    if let Some(c) = v["colors"].as_object() {
-        parts.colors.extend(c.clone());
-    }
+    let mut local_tokens = Vec::new();
     match &v["tokenColors"] {
-        Value::Array(a) => parts.tokens.extend(a.iter().cloned()),
+        Value::Array(a) => local_tokens.extend(a.iter().cloned()),
         Value::String(p) => {
             let p = dir.join(p);
             let sub = read_doc(&p).map_err(|e| format!("{}: {e}", p.display()))?;
             // a referenced .tmTheme keeps its rules under "settings"
             let arr = sub["settings"].as_array().or(sub["tokenColors"].as_array());
-            parts.tokens.extend(arr.into_iter().flatten().cloned());
+            local_tokens.extend(arr.into_iter().flatten().cloned());
         }
         _ => {}
     }
     // plain .tmTheme converted from plist
     if let Some(a) = v["settings"].as_array() {
-        parts.tokens.extend(a.iter().cloned());
+        local_tokens.extend(a.iter().cloned());
+    }
+    // Drain all scope-less entries so child/later entries override base/earlier ones
+    // without leaving scope-less entries in `tokens`.
+    for entry in local_tokens {
+        if entry.get("scope").is_none() {
+            apply_global_settings(&entry, &mut parts.colors);
+        } else {
+            parts.tokens.push(entry);
+        }
+    }
+    if let Some(c) = v["colors"].as_object() {
+        parts.colors.extend(c.clone());
     }
     Ok(parts)
 }
@@ -150,23 +171,11 @@ pub(crate) fn token_colors(path: &Path, depth: usize) -> Result<ThemeParts, Stri
 /// giallo reads, named `name`.
 pub fn theme_json(path: &Path, name: &str) -> Result<Value, String> {
     let ThemeParts {
-        mut tokens,
+        tokens,
         mut colors,
         theme_type,
     } = token_colors(path, 0)?;
     let light = theme_type.as_deref() == Some("light");
-    // .tmTheme: the scope-less entry holds the editor colors.
-    if let Some(i) = tokens.iter().position(|v| v.get("scope").is_none()) {
-        let global = tokens.remove(i);
-        for (from, to) in [
-            ("foreground", "editor.foreground"),
-            ("background", "editor.background"),
-        ] {
-            if let Some(c) = global["settings"][from].as_str() {
-                colors.entry(to).or_insert_with(|| c.into());
-            }
-        }
-    }
     // giallo requires both; fall back to VS Code's defaults.
     let (fg, bg) = if light {
         ("#000000", "#ffffff")
@@ -242,6 +251,57 @@ mod tests {
         assert_eq!(overridden["type"], "dark");
         assert_eq!(overridden["colors"]["editor.foreground"], "#d4d4d4");
         assert_eq!(overridden["colors"]["editor.background"], "#1e1e1e");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn child_tm_theme_global_colors_override_included_base_and_drain_all_scopeless() {
+        let dir = crate::testutil::temp_dir("tm-child-global-colors");
+        let base_tm = dir.join("base.tmTheme");
+        let child_tm = dir.join("child.tmTheme");
+        let base_json = dir.join("base.json");
+        let child_json = dir.join("child.json");
+
+        std::fs::write(
+            &base_tm,
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict><key>settings</key><array>
+  <dict><key>settings</key><dict>
+    <key>foreground</key><string>#111111</string>
+    <key>background</key><string>#000000</string>
+  </dict></dict>
+  <dict><key>scope</key><string>comment</string>
+        <key>settings</key><dict><key>foreground</key><string>#555555</string></dict></dict>
+</array></dict></plist>"#,
+        )
+        .unwrap();
+        std::fs::write(
+            &child_tm,
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict><key>settings</key><array>
+  <dict><key>settings</key><dict>
+    <key>foreground</key><string>#222222</string>
+  </dict></dict>
+  <dict><key>scope</key><string>keyword</string>
+        <key>settings</key><dict><key>foreground</key><string>#ff0000</string></dict></dict>
+</array></dict></plist>"#,
+        )
+        .unwrap();
+        std::fs::write(&base_json, r#"{ "tokenColors": "./base.tmTheme" }"#).unwrap();
+        std::fs::write(
+            &child_json,
+            r#"{ "include": "./base.json", "tokenColors": "./child.tmTheme" }"#,
+        )
+        .unwrap();
+
+        let doc = theme_json(&child_json, "Child").unwrap();
+        assert_eq!(doc["colors"]["editor.foreground"], "#222222");
+        assert_eq!(doc["colors"]["editor.background"], "#000000");
+
+        let tokens = doc["tokenColors"].as_array().unwrap();
+        assert_eq!(tokens.len(), 2);
+        assert!(tokens.iter().all(|t| t.get("scope").is_some()));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

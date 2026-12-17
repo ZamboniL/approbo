@@ -5,7 +5,7 @@
 //! whenever a setting changes.
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use toml_edit::{DocumentMut, Item};
 
 /// Default syntax theme for the Stone Light window palette.
@@ -119,10 +119,21 @@ pub fn parse(text: &str, fallback_theme: &str) -> Settings {
 
     let terminal = match ui.and_then(|u| u.get("terminal")) {
         Some(toml::Value::String(s)) => s.split_whitespace().map(String::from).collect(),
-        Some(toml::Value::Array(a)) => a
-            .iter()
-            .filter_map(|x| x.as_str().map(String::from))
-            .collect(),
+        Some(toml::Value::Array(a)) => {
+            let mut v: Vec<String> = a
+                .iter()
+                .filter_map(|x| x.as_str().map(String::from))
+                .collect();
+            if let Some(cmd) = v.first_mut() {
+                let trimmed = cmd.trim().to_owned();
+                if trimmed.is_empty() {
+                    v.clear();
+                } else {
+                    *cmd = trimmed;
+                }
+            }
+            v
+        }
         _ => Vec::new(),
     };
 
@@ -199,18 +210,26 @@ pub fn load_light_theme() -> String {
     parse(&text, crate::highlight::DEFAULT_THEME).light_syntax_theme
 }
 
-/// Load settings from `config.toml`, returning any TOML parse error without
-/// discarding defaults.
+/// Load settings from `config.toml`, returning any I/O or TOML parse error
+/// without discarding defaults.
 pub fn load(fallback_theme: &str) -> (Settings, Option<String>) {
-    let path = config_path();
-    let Ok(text) = std::fs::read_to_string(&path) else {
-        return (
-            Settings {
-                syntax_theme: fallback_theme.to_owned(),
-                ..Settings::default()
-            },
-            None,
-        );
+    load_from(&config_path(), fallback_theme)
+}
+
+fn load_from(path: &Path, fallback_theme: &str) -> (Settings, Option<String>) {
+    let defaults = || Settings {
+        syntax_theme: fallback_theme.to_owned(),
+        ..Settings::default()
+    };
+    let text = match std::fs::read_to_string(path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (defaults(), None),
+        Err(e) => {
+            return (
+                defaults(),
+                Some(format!("can't read {}: {e}", path.display())),
+            );
+        }
     };
     if let Err(e) = text.parse::<DocumentMut>() {
         return (
@@ -364,12 +383,19 @@ pub fn apply(text: &str, old: &Settings, new: &Settings) -> Result<String, Strin
 
 /// Persist changes from `old` to `new` into `config.toml` atomically.
 pub fn save(old: &Settings, new: &Settings) -> Result<(), String> {
+    save_to(&crate::highlight::config_dir(), old, new)
+}
+
+fn save_to(dir: &Path, old: &Settings, new: &Settings) -> Result<(), String> {
     if old == new {
         return Ok(());
     }
-    let dir = crate::highlight::config_dir();
     let file = dir.join("config.toml");
-    let existing = std::fs::read_to_string(&file).ok();
+    let existing = match std::fs::read_to_string(&file) {
+        Ok(t) => Some(t),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(format!("can't read {}: {e}", file.display())),
+    };
     let text = existing
         .clone()
         .unwrap_or_else(|| crate::highlight::EXAMPLE_CONFIG.to_owned());
@@ -508,5 +534,82 @@ check = false
         let mut new = old.clone();
         new.layout = "split".into();
         assert!(apply("[ui\n", &old, &new).is_err());
+    }
+
+    #[test]
+    fn save_and_load_refuse_non_notfound_read_errors_without_overwriting() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("config.toml");
+
+        // Missing file (NotFound) loads defaults cleanly and writes EXAMPLE_CONFIG + diff on save.
+        let (loaded, err) = load_from(&file, "dark-plus");
+        assert!(err.is_none());
+        let mut changed = loaded.clone();
+        changed.layout = "split".into();
+        save_to(dir.path(), &loaded, &changed).unwrap();
+        assert!(
+            std::fs::read_to_string(&file)
+                .unwrap()
+                .contains("layout = \"split\"")
+        );
+
+        // Invalid UTF-8 triggers a non-NotFound read error: must report an error and never overwrite.
+        let raw = b"# important user comment\n\xff\xfe\n";
+        std::fs::write(&file, raw).unwrap();
+        let (_, err) = load_from(&file, "dark-plus");
+        assert!(err.is_some(), "expected read error from load_from");
+        let save_err = save_to(dir.path(), &loaded, &changed).unwrap_err();
+        assert!(save_err.contains("config.toml"), "{save_err}");
+        assert_eq!(std::fs::read(&file).unwrap(), raw);
+
+        // A directory at config.toml also fails without clobbering.
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        let (_, err) = load_from(&file, "dark-plus");
+        assert!(
+            err.is_some(),
+            "expected directory read error from load_from"
+        );
+        assert!(save_to(dir.path(), &loaded, &changed).is_err());
+        assert!(file.is_dir());
+    }
+
+    #[test]
+    fn ui_parsing_normalizes_case_whitespace_and_blank_terminal() {
+        let s = parse(
+            "[ui]\nmode = \" WINDOW \"\nlayout = \" SPLIT \"\ntmux = \" Window \"\nterminal = [\"\"]\n",
+            "dark-plus",
+        );
+        assert_eq!(s.mode, "gui");
+        assert_eq!(s.layout, "split");
+        assert_eq!(s.tmux, "window");
+        assert!(s.terminal.is_empty());
+
+        assert!(
+            parse("[ui]\nterminal = [\"   \"]\n", "dark-plus")
+                .terminal
+                .is_empty()
+        );
+        assert!(
+            parse("[ui]\nterminal = [\"\", \"--flag\"]\n", "dark-plus")
+                .terminal
+                .is_empty()
+        );
+        assert_eq!(
+            parse(
+                "[ui]\nterminal = [\"  wezterm  \", \"start\", \"--\"]\n",
+                "dark-plus"
+            )
+            .terminal,
+            vec!["wezterm", "start", "--"]
+        );
+        assert_eq!(
+            parse(
+                "[ui]\nterminal = [\"kitty\", \"--title\", \"\"]\n",
+                "dark-plus"
+            )
+            .terminal,
+            vec!["kitty", "--title", ""]
+        );
     }
 }

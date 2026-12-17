@@ -724,17 +724,32 @@ fn pager_input() -> Option<Input> {
     }
 }
 
+fn wslg_env_vars<F>(wslg_exists: bool, has: F) -> Vec<(&'static str, &'static str)>
+where
+    F: Fn(&str) -> bool,
+{
+    if !wslg_exists
+        || has("SSH_CONNECTION")
+        || has("SSH_TTY")
+        || has("WAYLAND_DISPLAY")
+        || has("DISPLAY")
+    {
+        return Vec::new();
+    }
+    let mut vars = vec![("DISPLAY", ":0"), ("WAYLAND_DISPLAY", "wayland-0")];
+    if !has("XDG_RUNTIME_DIR") {
+        vars.push(("XDG_RUNTIME_DIR", "/mnt/wslg/runtime-dir"));
+    }
+    vars
+}
+
 /// Hook processes may be spawned without the WSLg display variables; fill them in.
 fn wslg_env() {
     let has = |k: &str| std::env::var_os(k).is_some_and(|v| !v.is_empty());
-    if Path::new("/mnt/wslg").exists() && !has("WAYLAND_DISPLAY") && !has("DISPLAY") {
+    for (k, v) in wslg_env_vars(Path::new("/mnt/wslg").exists(), has) {
         // SAFETY: called first thing in main, before any other thread exists.
         unsafe {
-            std::env::set_var("DISPLAY", ":0");
-            std::env::set_var("WAYLAND_DISPLAY", "wayland-0");
-            if !has("XDG_RUNTIME_DIR") {
-                std::env::set_var("XDG_RUNTIME_DIR", "/mnt/wslg/runtime-dir");
-            }
+            std::env::set_var(k, v);
         }
     }
 }
@@ -1065,5 +1080,27 @@ mod cli_tests {
                 "expected {raw:?} to parse as Target::Range"
             );
         }
+    }
+
+    #[test]
+    fn wslg_env_skips_headless_ssh_sessions() {
+        assert!(wslg_env_vars(true, |k| k == "SSH_CONNECTION").is_empty());
+        assert!(wslg_env_vars(true, |k| k == "SSH_TTY").is_empty());
+        assert!(wslg_env_vars(true, |k| k == "DISPLAY").is_empty());
+        assert!(wslg_env_vars(true, |k| k == "WAYLAND_DISPLAY").is_empty());
+        assert!(wslg_env_vars(false, |_| false).is_empty());
+
+        assert_eq!(
+            wslg_env_vars(true, |_| false),
+            vec![
+                ("DISPLAY", ":0"),
+                ("WAYLAND_DISPLAY", "wayland-0"),
+                ("XDG_RUNTIME_DIR", "/mnt/wslg/runtime-dir"),
+            ]
+        );
+        assert_eq!(
+            wslg_env_vars(true, |k| k == "XDG_RUNTIME_DIR"),
+            vec![("DISPLAY", ":0"), ("WAYLAND_DISPLAY", "wayland-0")]
+        );
     }
 }
