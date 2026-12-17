@@ -159,9 +159,7 @@ fn step_wslg(w: &mut Wslg, max: bool, inner: Rect) -> Vec<ViewportCommand> {
         Stage::Restoring(n) if n >= RESTORE_TRIES => {
             w.stage = Stage::Idle;
             w.target = None;
-            if max {
-                w.restore = None;
-            }
+            w.restore = None;
         }
         Stage::Restoring(n) => {
             w.stage = Stage::Restoring(n + 1);
@@ -287,7 +285,7 @@ fn window_button(ui: &mut egui::Ui, icon: Icon, tip: &str, pal: &Palette) -> egu
             let back = Rect::from_center_size(c + vec2(1.5, -1.5), vec2(7.5, 7.5));
             let front = Rect::from_center_size(c + vec2(-1.5, 1.5), vec2(7.5, 7.5));
             p.rect_stroke(back, 1, s, egui::StrokeKind::Middle);
-            p.rect_filled(front, 1, pal.surface);
+            p.rect_filled(front, 1, restore_icon_fill(r.hovered(), pal));
             p.rect_stroke(front, 1, s, egui::StrokeKind::Middle);
         }
         Icon::Minimize => {
@@ -295,6 +293,10 @@ fn window_button(ui: &mut egui::Ui, icon: Icon, tip: &str, pal: &Palette) -> egu
         }
     }
     r.on_hover_text(tip)
+}
+
+fn restore_icon_fill(hovered: bool, pal: &Palette) -> Color32 {
+    if hovered { pal.hover } else { pal.surface }
 }
 
 /// Resizing from the window's edges, and the border around it. Call it after
@@ -444,5 +446,69 @@ mod tests {
         assert!(w.restore.is_none());
         // Subsequent step does not emit placement commands back to max_rect.
         assert!(step_wslg(&mut w, false, normal).is_empty());
+    }
+
+    #[test]
+    fn wslg_restoring_times_out_and_clears_restore_even_when_unmaximized_before_settling() {
+        let max_rect = Rect::from_min_max(pos2(0.0, 0.0), pos2(1920.0, 1080.0));
+        let mut w = Wslg {
+            restore: Some(Rect::from_min_max(pos2(10.0, 10.0), pos2(810.0, 610.0))),
+            target: Some(max_rect),
+            last: Some(max_rect),
+            normal: None,
+            stage: Stage::Restoring(0),
+        };
+        for i in 0..=RESTORE_TRIES {
+            // Keep changing inner rect while max == false so !settled holds until timeout.
+            let changing =
+                Rect::from_min_max(pos2(0.0, 0.0), pos2(800.0 + i as f32, 600.0 + i as f32));
+            let _ = step_wslg(&mut w, false, changing);
+        }
+        assert_eq!(w.stage, Stage::Idle);
+        assert!(w.target.is_none());
+        assert!(
+            w.restore.is_none(),
+            "Restoring timeout must clear w.restore even when max == false"
+        );
+    }
+
+    #[test]
+    fn hovered_restore_icon_fills_inner_rect_with_hover_color() {
+        let ctx = egui::Context::default();
+        let pal = Palette::GRAPHITE;
+        assert_ne!(pal.hover, pal.surface);
+
+        let mut btn_rect = Rect::NOTHING;
+        let mut out1 = ctx.run_ui(egui::RawInput::default(), |ui| {
+            btn_rect = window_button(ui, Icon::Maximize(true), "Restore", &pal).rect;
+        });
+        out1.textures_delta.clear();
+
+        let mut raw = egui::RawInput::default();
+        raw.events
+            .push(egui::Event::PointerMoved(btn_rect.center()));
+        let mut out2 = ctx.run_ui(raw, |ui| {
+            let _ = window_button(ui, Icon::Maximize(true), "Restore", &pal);
+        });
+        out2.textures_delta.clear();
+
+        let has_hover_front_rect = out2.shapes.iter().any(|cs| {
+            fn check(shape: &egui::Shape, pal: &Palette) -> bool {
+                match shape {
+                    egui::Shape::Rect(r) => {
+                        (r.rect.width() - 7.5).abs() < 0.1
+                            && (r.rect.height() - 7.5).abs() < 0.1
+                            && r.fill == pal.hover
+                    }
+                    egui::Shape::Vec(v) => v.iter().any(|s| check(s, pal)),
+                    _ => false,
+                }
+            }
+            check(&cs.shape, &pal)
+        });
+        assert!(
+            has_hover_front_rect,
+            "hovered restore icon front rect should fill with pal.hover"
+        );
     }
 }

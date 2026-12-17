@@ -8,8 +8,8 @@ use super::theme::{
     Palette, mono_light, mono_medium, sans_light, sans_medium, sans_semibold, serif_family,
 };
 use super::widgets::{
-    fit_end, fit_start, icon_button, line_stats, note_box, paint_progress_segments, pill,
-    primary_button, progress_bar, split_path, text_link, text_width, toggle_button,
+    fit_end, fit_start, icon_button, line_stats, note_box, note_box_id, paint_progress_segments,
+    pill, primary_button, progress_bar, split_path, text_link, text_width, toggle_button,
 };
 use super::{App, FooterDrawer, GitCommitsFilter, SidebarPane, Tab, UpdatePhase, chrome};
 use crate::brief::{self, Section, Tone};
@@ -23,6 +23,38 @@ use eframe::egui::{
 
 /// Width of the top bar's centered Review | Turn switcher.
 const SWITCH_W: f32 = 196.0;
+
+/// Stable monotonic IDs for lasting rules so deleting an earlier rule never shifts
+/// `TextEditState` onto the following rule.
+#[derive(Default)]
+pub(super) struct RuleIdPool {
+    ids: Vec<u64>,
+    next: u64,
+}
+
+impl RuleIdPool {
+    pub(super) fn sync(&mut self, len: usize) {
+        self.ids.truncate(len);
+        while self.ids.len() < len {
+            self.next += 1;
+            self.ids.push(self.next);
+        }
+    }
+
+    pub(super) fn id(&self, index: usize) -> egui::Id {
+        egui::Id::unique(("rule_note_edit", self.ids[index]))
+    }
+
+    pub(super) fn remove(&mut self, index: usize) {
+        if index < self.ids.len() {
+            self.ids.remove(index);
+        }
+    }
+
+    pub(super) fn reset(&mut self) {
+        self.ids.clear();
+    }
+}
 
 impl App {
     /// Slim far-left activity bar (VS Code style) for switching or collapsing
@@ -130,61 +162,65 @@ impl App {
 
     /// Multi-session inbox pane rendered inside the shared collapsible sidebar.
     pub(super) fn inbox_panel(&mut self, ui: &mut egui::Ui, pal: &Palette) {
-        let (items, active_id) = match &self.inbox {
-            Some(inbox) => (inbox.items.clone(), inbox.active_id.clone()),
-            None => return,
-        };
         let mut pick: Option<String> = None;
         let mut remove: Option<String> = None;
         let mut refresh = false;
 
-        ui.horizontal(|ui| {
-            ui.label(
-                RichText::new("Sessions")
-                    .font(sans_semibold(10.5))
-                    .color(pal.faint),
-            );
-            ui.label(
-                RichText::new(format!("{}", items.len()))
-                    .font(mono_light(10.5))
-                    .color(pal.muted),
-            );
-            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                if text_link(ui, "Refresh", pal.faint, pal.text)
-                    .on_hover_text("Re-scan pending agent sessions now")
-                    .clicked()
-                {
-                    refresh = true;
-                }
-            });
-        });
-        ui.add_space(8.0);
+        {
+            let Some(inbox) = self.inbox.as_ref() else {
+                return;
+            };
+            let items = &inbox.items;
+            let active_id = inbox.active_id.as_deref();
 
-        if items.is_empty() {
-            ui.label(
-                RichText::new("All caught up.\nWaiting for pending agent turns…")
-                    .font(sans_light(12.0))
-                    .color(pal.muted),
-            );
-        } else {
-            egui::ScrollArea::vertical()
-                .id_salt("inbox_sessions_scroll")
-                .auto_shrink([false, false])
-                .show(ui, |ui| {
-                    ui.spacing_mut().item_spacing.y = 6.0;
-                    for item in &items {
-                        let selected = active_id.as_deref() == Some(item.id.as_str());
-                        match inbox_card(ui, item, selected, pal).0 {
-                            InboxCardAction::Remove => remove = Some(item.id.clone()),
-                            InboxCardAction::Pick => pick = Some(item.id.clone()),
-                            InboxCardAction::None => {}
-                        }
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new("Sessions")
+                        .font(sans_semibold(10.5))
+                        .color(pal.faint),
+                );
+                ui.label(
+                    RichText::new(format!("{}", items.len()))
+                        .font(mono_light(10.5))
+                        .color(pal.muted),
+                );
+                ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                    if text_link(ui, "Refresh", pal.faint, pal.text)
+                        .on_hover_text("Re-scan pending agent sessions now")
+                        .clicked()
+                    {
+                        refresh = true;
                     }
                 });
+            });
+            ui.add_space(8.0);
+
+            if items.is_empty() {
+                ui.label(
+                    RichText::new("All caught up.\nWaiting for pending agent turns…")
+                        .font(sans_light(12.0))
+                        .color(pal.muted),
+                );
+            } else {
+                egui::ScrollArea::vertical()
+                    .id_salt("inbox_sessions_scroll")
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = 6.0;
+                        for item in items {
+                            let selected = active_id == Some(item.id.as_str());
+                            match inbox_card(ui, item, selected, pal).0 {
+                                InboxCardAction::Remove => remove = Some(item.id.clone()),
+                                InboxCardAction::Pick => pick = Some(item.id.clone()),
+                                InboxCardAction::None => {}
+                            }
+                        }
+                    });
+            }
         }
 
-        if refresh && let Some(inbox) = self.inbox.as_mut() {
-            inbox.refresh();
+        if refresh {
+            self.poll_inbox_changes(ui.ctx(), true);
         }
         if let Some(id) = remove {
             self.remove_inbox_session(ui.ctx(), &id);
@@ -237,6 +273,14 @@ impl App {
             ui.add_space(6.0);
         }
 
+        if let Some(repo) = pick_repo {
+            self.git_panel.selected_repo = Some(repo);
+            self.git_panel.loaded_key = None;
+            self.git_panel.snapshot = None;
+            self.refresh_git_panel(ui.ctx(), true);
+            return;
+        }
+
         if target_repo.is_none() {
             let msg = if self.inbox.is_some() {
                 "No active session."
@@ -247,7 +291,7 @@ impl App {
             return;
         }
 
-        let Some(snap) = self.git_panel.snapshot.clone() else {
+        let Some(snap) = self.git_panel.snapshot.as_ref() else {
             ui.label(
                 RichText::new(if self.git_panel.loading {
                     "Loading git history…"
@@ -284,7 +328,7 @@ impl App {
             .git_panel
             .inspect_backup
             .as_ref()
-            .map(|b| b.commit_short.clone());
+            .map(|b| b.commit_short.as_str());
 
         egui::ScrollArea::vertical()
             .id_salt("git_history_scroll")
@@ -308,8 +352,7 @@ impl App {
                     commits.len(),
                     &mut self.git_panel.show_commits,
                     pal,
-                ) && self.git_panel.show_commits
-                {
+                ) {
                     if snap.base_ref.is_some() {
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 4.0;
@@ -353,7 +396,7 @@ impl App {
                         );
                     } else {
                         for c in commits {
-                            let active = inspected_short.as_deref() == Some(c.short_hash.as_str());
+                            let active = inspected_short == Some(c.short_hash.as_str());
                             if git_commit_row(ui, "commits", c, active, pal).clicked() {
                                 inspect_commit = Some((snap.repo_root.clone(), c.clone()));
                             }
@@ -377,8 +420,7 @@ impl App {
                     snap.file_commits.len(),
                     &mut self.git_panel.show_file_history,
                     pal,
-                ) && self.git_panel.show_file_history
-                {
+                ) {
                     if snap.file_commits.is_empty() {
                         ui.label(
                             RichText::new(if snap.file_path.is_some() {
@@ -391,7 +433,7 @@ impl App {
                         );
                     } else {
                         for c in &snap.file_commits {
-                            let active = inspected_short.as_deref() == Some(c.short_hash.as_str());
+                            let active = inspected_short == Some(c.short_hash.as_str());
                             if git_commit_row(ui, "file_history", c, active, pal).clicked() {
                                 inspect_commit = Some((snap.repo_root.clone(), c.clone()));
                             }
@@ -408,8 +450,7 @@ impl App {
                     snap.branches.len(),
                     &mut self.git_panel.show_branches,
                     pal,
-                ) && self.git_panel.show_branches
-                {
+                ) {
                     for b in &snap.branches {
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 5.0;
@@ -425,9 +466,14 @@ impl App {
                                 mono_light(11.0)
                             };
                             let col = if b.current { pal.text } else { pal.muted };
+                            let track_w = if b.track.is_empty() {
+                                0.0
+                            } else {
+                                text_width(ui.painter(), mono_light(10.0))(&b.track) + 5.0
+                            };
                             let fit = fit_end(
                                 &b.name,
-                                (ui.available_width() - 28.0).max(40.0),
+                                (ui.available_width() - track_w - 8.0).max(40.0),
                                 text_width(ui.painter(), font.clone()),
                             );
                             ui.label(RichText::new(fit).font(font).color(col))
@@ -454,7 +500,6 @@ impl App {
                         &mut self.git_panel.show_worktrees,
                         pal,
                     )
-                    && self.git_panel.show_worktrees
                 {
                     for wt in &snap.worktrees {
                         let folder = wt.path.file_name().and_then(|n| n.to_str()).unwrap_or(".");
@@ -490,11 +535,7 @@ impl App {
                 }
             });
 
-        if let Some(repo) = pick_repo {
-            self.git_panel.selected_repo = Some(repo);
-            self.git_panel.loaded_key = None;
-            self.refresh_git_panel(ui.ctx(), true);
-        } else if force_refresh {
+        if force_refresh {
             self.refresh_git_panel(ui.ctx(), true);
         }
         if let Some((repo, commit)) = inspect_commit {
@@ -1223,6 +1264,7 @@ impl App {
             );
             return;
         }
+        self.rule_ids.sync(self.r.rules.len());
         let mut remove = None;
         let focus = self.focus.rule.take();
         egui::ScrollArea::vertical()
@@ -1231,14 +1273,16 @@ impl App {
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 5.0;
                 for (i, rule) in self.r.rules.iter_mut().enumerate() {
+                    let rule_id = self.rule_ids.id(i);
                     ui.horizontal(|ui| {
                         ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                             if icon_button(ui, Icon::Trash, "Drop this rule", false, pal).clicked()
                             {
                                 remove = Some(i);
                             }
-                            let r = note_box(
+                            let r = note_box_id(
                                 ui,
+                                rule_id,
                                 rule,
                                 &format!("A rule for {rules_file}, e.g. \"Never swallow errors\""),
                                 pal.border,
@@ -1254,6 +1298,7 @@ impl App {
             });
         if let Some(i) = remove {
             self.r.remove_rule(i);
+            self.rule_ids.remove(i);
         }
     }
 
@@ -1750,6 +1795,7 @@ impl App {
         }
         if let Some(fi) = jump {
             self.r.select_file(fi);
+            self.focus.scroll_to_sel = true;
             self.tab = Tab::Review;
         }
         if let Some((fi, hi)) = jump_tour {
@@ -1785,6 +1831,7 @@ impl App {
     /// agent did and said, and the files, each line leading into the review.
     pub(super) fn turn_view(&mut self, ui: &mut egui::Ui, sections: &[Section], pal: &Palette) {
         let glance = brief::glance(&self.r);
+        let syntax_theme = self.effective_syntax_theme();
         let mut clicked = None;
         egui::ScrollArea::vertical()
             .id_salt(("turn_tab_scroll", self.r.session.as_deref()))
@@ -1830,8 +1877,14 @@ impl App {
                                                     if n > 0 {
                                                         ui.add_space(24.0);
                                                     }
-                                                    if let Some(t) = turn_section(ui, si, s, w, pal)
-                                                    {
+                                                    if let Some(t) = turn_section(
+                                                        ui,
+                                                        si,
+                                                        s,
+                                                        w,
+                                                        pal,
+                                                        syntax_theme.as_deref(),
+                                                    ) {
                                                         clicked = Some(t);
                                                     }
                                                 }
@@ -1844,7 +1897,14 @@ impl App {
                                     if si > 0 {
                                         ui.add_space(24.0);
                                     }
-                                    if let Some(t) = turn_section(ui, si, s, main_w, pal) {
+                                    if let Some(t) = turn_section(
+                                        ui,
+                                        si,
+                                        s,
+                                        main_w,
+                                        pal,
+                                        syntax_theme.as_deref(),
+                                    ) {
                                         clicked = Some(t);
                                     }
                                 }
@@ -1916,6 +1976,7 @@ fn turn_section(
     s: &Section,
     width: f32,
     pal: &Palette,
+    syntax_theme: Option<&str>,
 ) -> Option<brief::Target> {
     let mut clicked = None;
     ui.label(
@@ -1933,7 +1994,7 @@ fn turn_section(
             ui.set_width(width - 36.0);
             ui.spacing_mut().item_spacing.y = 5.0;
             if let Some(t) = &s.text {
-                super::markdown::show(ui, t, pal);
+                super::markdown::show(ui, t, pal, syntax_theme);
                 if !s.lines.is_empty() {
                     ui.add_space(8.0);
                 }
@@ -2039,7 +2100,7 @@ fn turn_line(
         if r.clicked() {
             let hit_chevron = r
                 .interact_pointer_pos()
-                .is_some_and(|p| p.x < r.rect.left() + 14.0);
+                .is_some_and(|p| p.x < r.rect.left() + 14.0 && p.y <= r.rect.top() + 18.0);
             if l.target.is_some() && !hit_chevron {
                 navigated = l.target;
             } else {
@@ -2120,7 +2181,7 @@ fn segmented_tab(
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
-/// Full-width subtle action button at the bottom of the file rail.
+/// Section divider header inside the file rail with title, horizontal rule, and count.
 fn rail_section_header(
     ui: &mut egui::Ui,
     title: &str,
@@ -2154,6 +2215,7 @@ fn rail_section_header(
     p.galley(pos2(cx, cy), count_galley, pal.faint);
 }
 
+/// Full-width subtle action button at the bottom of the file rail.
 fn rail_action_button(
     ui: &mut egui::Ui,
     label: &str,
@@ -2367,8 +2429,8 @@ fn tree_file_row(
 /// One pip per hunk in its decision's color, or "decided/total" when > 8.
 fn paint_pips(p: &egui::Painter, f: &FileDiff, right: f32, y: f32, pal: &Palette) -> f32 {
     let n = f.hunks.len();
-    let pips_w = if n <= 8 { n as f32 * 8.0 } else { 36.0 };
     if n <= 8 {
+        let pips_w = n as f32 * 8.0;
         for (i, h) in f.hunks.iter().enumerate() {
             let c = pos2(right - pips_w + 3.5 + i as f32 * 8.0, y);
             let col = match h.decision {
@@ -2377,21 +2439,18 @@ fn paint_pips(p: &egui::Painter, f: &FileDiff, right: f32, y: f32, pal: &Palette
             };
             p.circle_filled(c, 3.0, col);
         }
+        pips_w
     } else {
         let decided = f
             .hunks
             .iter()
             .filter(|h| h.decision != Decision::Pending)
             .count();
-        p.text(
-            pos2(right, y),
-            egui::Align2::RIGHT_CENTER,
-            format!("{decided}/{n}"),
-            FontId::monospace(10.5),
-            pal.muted,
-        );
+        let g = p.layout_no_wrap(format!("{decided}/{n}"), FontId::monospace(10.5), pal.muted);
+        let pips_w = g.size().x.max(36.0);
+        p.galley(pos2(right - g.size().x, y - g.size().y / 2.0), g, pal.muted);
+        pips_w
     }
-    pips_w
 }
 
 /// One full-width icon button inside the slim far-left activity bar, with a 2px
@@ -2498,11 +2557,6 @@ fn inbox_card(
                             };
                             let (dot_r, _) = ui.allocate_exact_size(vec2(7.0, 7.0), Sense::hover());
                             ui.painter().circle_filled(dot_r.center(), 3.2, dot_col);
-                            ui.label(
-                                RichText::new(&item.repo_name)
-                                    .font(sans_semibold(12.0))
-                                    .color(pal.text),
-                            );
                             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                                 ui.spacing_mut().item_spacing.x = 4.0;
                                 let (xr, xresp) =
@@ -2526,6 +2580,16 @@ fn inbox_card(
                                         .font(mono_light(10.5))
                                         .color(pal.faint),
                                 );
+                                ui.with_layout(egui::Layout::left_to_right(Align::Center), |ui| {
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(&item.repo_name)
+                                                .font(sans_semibold(12.0))
+                                                .color(pal.text),
+                                        )
+                                        .truncate(),
+                                    );
+                                });
                             });
                         });
                         ui.add(
@@ -2589,7 +2653,8 @@ fn inbox_card(
     (action, resp.rect, close_rect)
 }
 
-/// Collapsible section header inside the Git sidebar pane.
+/// Collapsible section header inside the Git sidebar pane. Returns whether the
+/// section is currently expanded (`*open`).
 fn git_section_header(
     ui: &mut egui::Ui,
     title: &str,
@@ -2599,31 +2664,40 @@ fn git_section_header(
 ) -> bool {
     let arrow = if *open { "▾" } else { "▸" };
     let resp = ui
-        .horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 5.0;
-            let r1 = ui.add(
-                egui::Label::new(
-                    RichText::new(format!("{arrow} {title}"))
-                        .font(sans_semibold(10.0))
-                        .color(pal.faint),
-                )
+        .scope_builder(
+            egui::UiBuilder::new()
+                .id_salt(("git_section_header", title))
                 .sense(Sense::click()),
-            );
-            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                ui.label(
-                    RichText::new(count.to_string())
-                        .font(mono_light(10.0))
-                        .color(pal.faint),
-                );
-            });
-            r1
-        })
-        .inner
+            |ui| {
+                ui.style_mut().interaction.selectable_labels = false;
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                        ui.label(
+                            RichText::new(count.to_string())
+                                .font(mono_light(10.0))
+                                .color(pal.faint),
+                        );
+                        ui.with_layout(egui::Layout::left_to_right(Align::Center), |ui| {
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(format!("{arrow} {title}"))
+                                        .font(sans_semibold(10.0))
+                                        .color(pal.faint),
+                                )
+                                .truncate(),
+                            );
+                        });
+                    });
+                });
+            },
+        )
+        .response
         .on_hover_cursor(egui::CursorIcon::PointingHand);
     if resp.clicked() {
         *open = !*open;
     }
-    true
+    *open
 }
 
 /// Clickable commit card inside the Git sidebar pane.
@@ -2850,5 +2924,556 @@ mod tests {
         });
         out3.textures_delta.clear();
         assert_eq!(navigated, Some(brief::Target::Hunk(0, 1)));
+    }
+
+    #[test]
+    fn git_panel_multi_repo_switcher_works_when_snapshot_is_none_and_clears_stale_snapshot() {
+        let dir = crate::testutil::repo("gui-git-switch");
+        let repo_a = dir.to_path_buf().join("a");
+        let repo_b = dir.to_path_buf().join("b");
+        std::fs::create_dir_all(&repo_a).unwrap();
+        std::fs::create_dir_all(&repo_b).unwrap();
+        let mut app = App::new_test(
+            repo_a.clone(),
+            crate::review::Review::new(vec![], false, crate::git::Source::Worktree),
+        );
+        app.sidebar = Some(SidebarPane::Git);
+        app.inbox = Some(crate::inbox::Inbox::for_test(
+            vec![crate::inbox::InboxItem {
+                id: "s1".into(),
+                short_id: "s1".into(),
+                repo_root: repo_a.clone(),
+                repo_name: "a".into(),
+                repos: vec![repo_a.clone(), repo_b.clone()],
+                agent: String::new(),
+                summary: String::new(),
+                files: 0,
+                pending_hunks: 0,
+                high_flags: 0,
+                waiting_hook: false,
+                updated_at: 0,
+            }],
+            Some("s1".into()),
+        ));
+        app.git_panel.selected_repo = Some(repo_a.clone());
+        app.git_panel.snapshot = None;
+
+        let ctx = egui::Context::default();
+        let pal = Palette::GRAPHITE;
+        // Frame 1: find repo_b toggle button rect while snapshot is None.
+        let mut out1 = ctx.run_ui(egui::RawInput::default(), |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                app.git_panel(ui, &pal);
+            });
+        });
+        out1.textures_delta.clear();
+        let mut b_pos = egui::Pos2::ZERO;
+        fn find_b(s: &egui::Shape, pos: &mut egui::Pos2) {
+            match s {
+                egui::Shape::Text(t) if t.galley.text() == "b" => {
+                    *pos = t.visual_bounding_rect().center();
+                }
+                egui::Shape::Vec(v) => {
+                    for x in v {
+                        find_b(x, pos);
+                    }
+                }
+                _ => {}
+            }
+        }
+        for cs in &out1.shapes {
+            find_b(&cs.shape, &mut b_pos);
+        }
+        assert_ne!(b_pos, egui::Pos2::ZERO);
+
+        // Give git_panel a stale snapshot for repo_a, then click repo_b; must switch & clear snapshot.
+        app.git_panel.snapshot = Some(crate::git_history::RepoSnapshot {
+            repo_root: repo_a.clone(),
+            repo_name: "a".into(),
+            branch: "main".into(),
+            head_short: "1234".into(),
+            base_ref: None,
+            branch_commits: vec![],
+            recent_commits: vec![],
+            file_path: None,
+            file_commits: vec![],
+            branches: vec![],
+            worktrees: vec![],
+        });
+        for pressed in [true, false] {
+            let mut raw = egui::RawInput::default();
+            raw.events.push(egui::Event::PointerMoved(b_pos));
+            raw.events.push(egui::Event::PointerButton {
+                pos: b_pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            });
+            let mut out = ctx.run_ui(raw, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    app.git_panel(ui, &pal);
+                });
+            });
+            out.textures_delta.clear();
+        }
+        assert_eq!(app.git_panel.selected_repo.as_ref(), Some(&repo_b));
+        assert!(
+            app.git_panel.snapshot.is_none(),
+            "switching repos must clear stale snapshot"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn manual_inbox_refresh_promotes_mode_and_reloads_when_active_session_changes() {
+        let dir = crate::testutil::repo("gui-inbox-refresh");
+        let item_before = crate::inbox::InboxItem {
+            id: "sess-refresh".into(),
+            short_id: "sess".into(),
+            repo_root: dir.to_path_buf(),
+            repo_name: "tmp".into(),
+            repos: vec![dir.to_path_buf()],
+            agent: "claude".into(),
+            summary: "s".into(),
+            files: 1,
+            pending_hunks: 1,
+            high_flags: 0,
+            waiting_hook: false,
+            updated_at: 10,
+        };
+        let mut app = App::new_test(
+            dir.to_path_buf(),
+            crate::review::Review::new(vec![], false, crate::git::Source::Worktree),
+        );
+        app.mode = Mode::Session;
+        app.inbox = Some(crate::inbox::Inbox::for_test(
+            vec![item_before],
+            Some("sess-refresh".into()),
+        ));
+        if let Some(inbox) = app.inbox.as_mut() {
+            let mut after = inbox.items[0].clone();
+            after.waiting_hook = true;
+            after.updated_at = 20;
+            app.suggest_edit = Some(super::super::SuggestEditState {
+                target: crate::review::SuggestTarget {
+                    fi: 0,
+                    hi: 0,
+                    range: None,
+                    original: String::new(),
+                    prefill: String::new(),
+                    existing: None,
+                },
+                buffer: String::new(),
+            });
+            inbox.items[0] = after;
+        }
+        let ctx = egui::Context::default();
+        let pal = Palette::GRAPHITE;
+        let mut refresh_pos = egui::Pos2::ZERO;
+        let mut out1 = ctx.run_ui(egui::RawInput::default(), |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                app.inbox_panel(ui, &pal);
+            });
+        });
+        out1.textures_delta.clear();
+        fn find_refresh(s: &egui::Shape, pos: &mut egui::Pos2) {
+            match s {
+                egui::Shape::Text(t) if t.galley.text() == "Refresh" => {
+                    *pos = t.visual_bounding_rect().center();
+                }
+                egui::Shape::Vec(v) => {
+                    for x in v {
+                        find_refresh(x, pos);
+                    }
+                }
+                _ => {}
+            }
+        }
+        for cs in &out1.shapes {
+            find_refresh(&cs.shape, &mut refresh_pos);
+        }
+        assert_ne!(refresh_pos, egui::Pos2::ZERO);
+        for pressed in [true, false] {
+            let mut raw = egui::RawInput::default();
+            raw.events.push(egui::Event::PointerMoved(refresh_pos));
+            raw.events.push(egui::Event::PointerButton {
+                pos: refresh_pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            });
+            let mut out = ctx.run_ui(raw, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    app.inbox_panel(ui, &pal);
+                });
+            });
+            out.textures_delta.clear();
+        }
+        let prev = Some((1, 0, false, 10));
+        let next = Some((1, 0, true, 20));
+        app.handle_inbox_active_transition(&ctx, prev, next);
+        assert!(matches!(app.mode, Mode::Hook));
+        assert!(app.pending_inbox_reload);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn inbox_card_truncates_long_repo_name_and_keeps_close_button_inside() {
+        let ctx = egui::Context::default();
+        let mut item = sample_item();
+        item.repo_name = "very-long-repository-directory-name-that-would-overflow".into();
+        let raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(220.0, 200.0))),
+            ..Default::default()
+        };
+        let (_, card_rect, close_rect) = run_card(&ctx, raw, &item, false);
+        assert!(
+            close_rect.right() <= card_rect.right(),
+            "close button ({close_rect:?}) must stay inside card ({card_rect:?})"
+        );
+    }
+
+    #[test]
+    fn rules_col_keeps_stable_text_edit_state_when_earlier_rule_is_removed() {
+        let dir = crate::testutil::repo("gui-rules-id");
+        let mut app = App::new_test(
+            dir.to_path_buf(),
+            crate::review::Review::new(vec![], false, crate::git::Source::Worktree),
+        );
+        app.r.rules = vec!["first rule".into(), "second rule".into()];
+        app.focus.rule = Some(1);
+
+        let ctx = egui::Context::default();
+        let pal = Palette::GRAPHITE;
+        let mut out1 = ctx.run_ui(egui::RawInput::default(), |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                app.rules_col(ui, "CLAUDE.md", &pal);
+            });
+        });
+        out1.textures_delta.clear();
+        let second_id = app.rule_ids.id(1);
+        assert!(ctx.memory(|m| m.has_focus(second_id)));
+
+        app.r.remove_rule(0);
+        app.rule_ids.remove(0);
+        let mut out2 = ctx.run_ui(egui::RawInput::default(), |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                app.rules_col(ui, "CLAUDE.md", &pal);
+            });
+        });
+        out2.textures_delta.clear();
+        assert!(
+            ctx.memory(|m| m.has_focus(second_id)),
+            "removing rule 0 must preserve rule 1's TextEditState/focus"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn branches_row_reserves_track_width_and_paint_pips_measures_100_plus_hunks() {
+        let ctx = egui::Context::default();
+        let pal = Palette::GRAPHITE;
+        let hunks = (0..120)
+            .map(|i| crate::diff::Hunk {
+                old: 0..0,
+                new: 0..0,
+                ctx_old: 0..0,
+                ctx_new: 0..0,
+                header: "@@ -1 +1 @@".into(),
+                lines: vec![],
+                decision: if i < 100 {
+                    crate::diff::Decision::Approve
+                } else {
+                    crate::diff::Decision::Pending
+                },
+                note: String::new(),
+                comments: vec![],
+                suggestions: vec![],
+                mechanical: None,
+            })
+            .collect();
+        let f = crate::diff::FileDiff {
+            path: "a.rs".into(),
+            old_path: None,
+            status: crate::git::Status::Modified,
+            mode: crate::git::Mode::Regular,
+            old_mode: None,
+            binary: false,
+            new_exists: true,
+            old_bytes: vec![],
+            new_bytes: vec![],
+            old: vec![],
+            new: vec![],
+            hunks,
+            hl: None,
+            file_mode: None,
+            note: String::new(),
+            split_ops: Vec::new(),
+        };
+        let mut pips_w = 0.0;
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            pips_w = paint_pips(ui.painter(), &f, 200.0, 20.0, &pal);
+        });
+        out.textures_delta.clear();
+        assert!(
+            pips_w > 36.0,
+            "paint_pips for 120 hunks must exceed hardcoded 36px, got {pips_w}"
+        );
+
+        let b = crate::git_history::BranchEntry {
+            name: "feature/very-long-branch-name-that-needs-truncation".into(),
+            current: false,
+            upstream: Some("origin/main".into()),
+            track: "origin/main".into(),
+        };
+        let mut out_b = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(210.0, 100.0))),
+                ..Default::default()
+            },
+            |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    ui.set_max_width(190.0);
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 5.0;
+                        let font = mono_light(11.0);
+                        let track_w = text_width(ui.painter(), mono_light(10.0))(&b.track) + 5.0;
+                        let fit = fit_end(
+                            &b.name,
+                            (ui.available_width() - track_w - 8.0).max(40.0),
+                            text_width(ui.painter(), font.clone()),
+                        );
+                        ui.label(RichText::new(fit).font(font).color(pal.muted));
+                        ui.label(
+                            RichText::new(&b.track)
+                                .font(mono_light(10.0))
+                                .color(pal.faint),
+                        );
+                    });
+                });
+            },
+        );
+        out_b.textures_delta.clear();
+        let mut saw_track = false;
+        fn find_track(s: &egui::Shape, saw: &mut bool) {
+            match s {
+                egui::Shape::Text(t) if t.galley.text() == "origin/main" => {
+                    *saw = true;
+                    assert!(
+                        t.visual_bounding_rect().right() <= 210.0,
+                        "track pushed off row: {:?}",
+                        t.visual_bounding_rect()
+                    );
+                }
+                egui::Shape::Vec(v) => {
+                    for x in v {
+                        find_track(x, saw);
+                    }
+                }
+                _ => {}
+            }
+        }
+        for cs in &out_b.shapes {
+            find_track(&cs.shape, &mut saw_track);
+        }
+        assert!(saw_track);
+    }
+
+    #[test]
+    fn clicking_file_row_sets_scroll_to_sel_same_frame() {
+        let dir = crate::testutil::repo("gui-file-click-scroll");
+        std::fs::write(dir.join("a.rs"), "a\n").unwrap();
+        std::fs::write(dir.join("b.rs"), "b\n").unwrap();
+        crate::testutil::git(&dir, &["add", "a.rs", "b.rs"]);
+        crate::testutil::git(&dir, &["commit", "-qm", "init"]);
+        std::fs::write(dir.join("a.rs"), "a2\n").unwrap();
+        std::fs::write(dir.join("b.rs"), "b2\n").unwrap();
+        let files = crate::diff::load(&dir, &crate::git::Source::Worktree, None).unwrap();
+        let mut app = App::new_test(
+            dir.to_path_buf(),
+            crate::review::Review::new(files, false, crate::git::Source::Worktree),
+        );
+        app.r.select_file(0);
+        app.focus.scroll_to_sel = false;
+        app.tab = Tab::Turn;
+
+        let ctx = egui::Context::default();
+        let pal = Palette::GRAPHITE;
+        let mut out1 = ctx.run_ui(egui::RawInput::default(), |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                app.file_list(ui, &pal);
+            });
+        });
+        out1.textures_delta.clear();
+        let mut file_pos = egui::Pos2::ZERO;
+        fn find_file(s: &egui::Shape, pos: &mut egui::Pos2) {
+            match s {
+                egui::Shape::Text(t) if t.galley.text().contains("b.rs") => {
+                    *pos = t.visual_bounding_rect().center();
+                }
+                egui::Shape::Vec(v) => {
+                    for x in v {
+                        find_file(x, pos);
+                    }
+                }
+                _ => {}
+            }
+        }
+        for cs in &out1.shapes {
+            find_file(&cs.shape, &mut file_pos);
+        }
+        assert_ne!(file_pos, egui::Pos2::ZERO);
+
+        for pressed in [true, false] {
+            let mut raw = egui::RawInput::default();
+            raw.events.push(egui::Event::PointerMoved(file_pos));
+            raw.events.push(egui::Event::PointerButton {
+                pos: file_pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            });
+            let mut out = ctx.run_ui(raw, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    app.file_list(ui, &pal);
+                });
+            });
+            out.textures_delta.clear();
+        }
+        assert!(app.focus.scroll_to_sel);
+        assert!(matches!(app.tab, Tab::Review));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn turn_line_wrapped_second_line_left_click_navigates_instead_of_toggling_chevron() {
+        let ctx = egui::Context::default();
+        let pal = Palette::GRAPHITE;
+        let line = brief::Line {
+            text: "Very long wrapped turn line description that wraps onto multiple visual lines for sure".into(),
+            meta: None,
+            tone: brief::Tone::Text,
+            target: Some(brief::Target::Hunk(0, 2)),
+            detail: Some("detail".into()),
+            open: false,
+            minor: false,
+        };
+        let mut row_rect = Rect::NOTHING;
+        let raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(200.0, 200.0))),
+            ..Default::default()
+        };
+        let mut out1 = ctx.run_ui(raw, |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                ui.set_max_width(180.0);
+                let before = ui.cursor().min;
+                let _ = turn_line(ui, (1, 0), &line, &pal);
+                row_rect = Rect::from_min_max(before, pos2(before.x + 180.0, ui.cursor().top()));
+            });
+        });
+        out1.textures_delta.clear();
+        assert!(
+            row_rect.height() > 26.0,
+            "expected wrapped multi-line turn_line"
+        );
+
+        let click_pos = pos2(row_rect.left() + 4.0, row_rect.bottom() - 6.0);
+        let mut navigated = None;
+        for pressed in [true, false] {
+            let mut r = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(200.0, 200.0))),
+                ..Default::default()
+            };
+            r.events.push(egui::Event::PointerMoved(click_pos));
+            r.events.push(egui::Event::PointerButton {
+                pos: click_pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            });
+            let mut out = ctx.run_ui(r, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    ui.set_max_width(180.0);
+                    navigated = turn_line(ui, (1, 0), &line, &pal);
+                });
+            });
+            out.textures_delta.clear();
+        }
+        assert_eq!(navigated, Some(brief::Target::Hunk(0, 2)));
+    }
+
+    #[test]
+    fn git_section_header_returns_open_state_and_toggles_across_full_row() {
+        let ctx = egui::Context::default();
+        let pal = Palette::GRAPHITE;
+        let mut open = false;
+        let mut returned = true;
+        let mut out1 = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(220.0, 100.0))),
+                ..Default::default()
+            },
+            |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    ui.set_max_width(200.0);
+                    returned = git_section_header(
+                        ui,
+                        "File history · very_long_filename_here.rs",
+                        42,
+                        &mut open,
+                        &pal,
+                    );
+                });
+            },
+        );
+        out1.textures_delta.clear();
+        assert!(!returned, "git_section_header must return *open (false)");
+
+        let mut right_pos = egui::Pos2::ZERO;
+        fn find_count(s: &egui::Shape, pos: &mut egui::Pos2) {
+            match s {
+                egui::Shape::Text(t) if t.galley.text() == "42" => {
+                    *pos = t.visual_bounding_rect().center();
+                }
+                egui::Shape::Vec(v) => {
+                    for x in v {
+                        find_count(x, pos);
+                    }
+                }
+                _ => {}
+            }
+        }
+        for cs in &out1.shapes {
+            find_count(&cs.shape, &mut right_pos);
+        }
+        assert_ne!(right_pos, egui::Pos2::ZERO);
+        for pressed in [true, false] {
+            let mut r = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(220.0, 100.0))),
+                ..Default::default()
+            };
+            r.events.push(egui::Event::PointerMoved(right_pos));
+            r.events.push(egui::Event::PointerButton {
+                pos: right_pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            });
+            let mut out = ctx.run_ui(r, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    ui.set_max_width(200.0);
+                    returned = git_section_header(
+                        ui,
+                        "File history · very_long_filename_here.rs",
+                        42,
+                        &mut open,
+                        &pal,
+                    );
+                });
+            });
+            out.textures_delta.clear();
+        }
+        assert!(open);
+        assert!(returned);
     }
 }

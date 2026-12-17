@@ -7,7 +7,6 @@ use super::theme::{Palette, mono_light, sans_semibold};
 use eframe::egui::{self, Color32, FontId, Stroke, TextFormat, text::LayoutJob};
 use lru::LruCache;
 use std::cell::RefCell;
-use std::hash::{DefaultHasher, Hash, Hasher};
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 
@@ -15,7 +14,7 @@ use std::sync::Arc;
 const BODY: f32 = 13.0;
 
 /// Draw `text` as Markdown, filling the width.
-pub(super) fn show(ui: &mut egui::Ui, text: &str, pal: &Palette) {
+pub(super) fn show(ui: &mut egui::Ui, text: &str, pal: &Palette, syntax_theme: Option<&str>) {
     let mut lines = text.lines().peekable();
     let mut gap = false;
     let mut first = true;
@@ -38,7 +37,7 @@ pub(super) fn show(ui: &mut egui::Ui, text: &str, pal: &Palette) {
                 }
                 code.push(l);
             }
-            code_block_lang(ui, &code, lang, pal);
+            code_block_lang(ui, &code, lang, pal, syntax_theme);
             continue;
         }
         if t.starts_with('|') {
@@ -114,12 +113,18 @@ pub(super) fn show(ui: &mut egui::Ui, text: &str, pal: &Palette) {
 
 /// A recessed monospace block (plain text).
 pub(super) fn code_block<S: AsRef<str>>(ui: &mut egui::Ui, lines: &[S], pal: &Palette) {
-    code_block_lang(ui, lines, "", pal);
+    code_block_lang(ui, lines, "", pal, None);
 }
 
 /// A recessed monospace block, syntax-highlighted with giallo when `lang` is a
 /// recognized language tag.
-fn code_block_lang<S: AsRef<str>>(ui: &mut egui::Ui, lines: &[S], lang: &str, pal: &Palette) {
+fn code_block_lang<S: AsRef<str>>(
+    ui: &mut egui::Ui,
+    lines: &[S],
+    lang: &str,
+    pal: &Palette,
+    syntax_theme: Option<&str>,
+) {
     egui::Frame::new()
         .fill(pal.canvas)
         .stroke(Stroke::new(1.0, pal.border_soft))
@@ -133,7 +138,7 @@ fn code_block_lang<S: AsRef<str>>(ui: &mut egui::Ui, lines: &[S], lang: &str, pa
                 .map(AsRef::as_ref)
                 .collect::<Vec<_>>()
                 .join("\n");
-            if let Some(job) = highlighted_code_job(lang, &text, pal) {
+            if let Some(job) = highlighted_code_job(lang, &text, pal, syntax_theme) {
                 ui.add(egui::Label::new(job).wrap().selectable(true));
             } else {
                 ui.add(
@@ -149,34 +154,45 @@ fn code_block_lang<S: AsRef<str>>(ui: &mut egui::Ui, lines: &[S], lang: &str, pa
         });
 }
 
+#[derive(Hash, PartialEq, Eq)]
+struct SnippetKey {
+    lang: String,
+    code: String,
+    theme: Option<String>,
+}
+
 thread_local! {
-    static SNIPPET_CACHE: RefCell<LruCache<u64, Option<Arc<LayoutJob>>>> =
+    static SNIPPET_CACHE: RefCell<LruCache<SnippetKey, Option<Arc<LayoutJob>>>> =
         RefCell::new(LruCache::new(NonZeroUsize::new(128).unwrap()));
 }
 
-fn highlighted_code_job(lang: &str, code: &str, pal: &Palette) -> Option<Arc<LayoutJob>> {
+fn highlighted_code_job(
+    lang: &str,
+    code: &str,
+    pal: &Palette,
+    syntax_theme: Option<&str>,
+) -> Option<Arc<LayoutJob>> {
     let lang = lang.trim();
     if lang.is_empty() || code.is_empty() {
         return None;
     }
-    let mut h = DefaultHasher::new();
-    lang.hash(&mut h);
-    pal.is_light.hash(&mut h);
-    code.hash(&mut h);
-    let key = h.finish();
+    let resolved_theme = syntax_theme.map(str::to_owned).or_else(|| {
+        pal.is_light
+            .then(|| crate::settings::DEFAULT_LIGHT_THEME.to_owned())
+    });
+    let key = SnippetKey {
+        lang: lang.to_owned(),
+        code: code.to_owned(),
+        theme: resolved_theme.clone(),
+    };
 
     SNIPPET_CACHE.with(|cache| {
         let mut cache = cache.borrow_mut();
         if let Some(hit) = cache.get(&key) {
             return hit.clone();
         }
-        let theme = if pal.is_light {
-            Some(crate::settings::DEFAULT_LIGHT_THEME)
-        } else {
-            None
-        };
         let job = crate::highlight::registry()
-            .highlight_snippet(lang, code, theme)
+            .highlight_snippet(lang, code, resolved_theme.as_deref())
             .map(|hl_lines| {
                 let mut job = LayoutJob::default();
                 let font = FontId::monospace(11.5);
@@ -261,12 +277,26 @@ fn inline(job: &mut LayoutJob, text: &str, font: FontId, color: Color32, pal: &P
         }
     };
     while let Some(c) = rest.chars().next() {
-        if c == '`'
-            && let Some(end) = rest[1..].find('`')
-        {
-            flush(job, &mut buf);
-            job.append(&rest[1..=end], 0.0, code.clone());
-            rest = &rest[end + 2..];
+        if c == '`' {
+            let open_len = rest.bytes().take_while(|&b| b == b'`').count();
+            if let Some((close_start, close_end)) =
+                find_closing_backticks(&rest[open_len..], open_len)
+            {
+                flush(job, &mut buf);
+                let mut inner = &rest[open_len..open_len + close_start];
+                if inner.len() >= 2
+                    && inner.starts_with(' ')
+                    && inner.ends_with(' ')
+                    && inner.bytes().any(|b| b != b' ')
+                {
+                    inner = &inner[1..inner.len() - 1];
+                }
+                job.append(inner, 0.0, code.clone());
+                rest = &rest[open_len + close_end..];
+                continue;
+            }
+            buf.push_str(&rest[..open_len]);
+            rest = &rest[open_len..];
             continue;
         }
         if rest.starts_with("**")
@@ -315,6 +345,26 @@ fn is_closing_code_fence(line: &str, fence: usize) -> bool {
     let trimmed = line.trim_start();
     let n = trimmed.bytes().take_while(|&b| b == b'`').count();
     n >= fence && trimmed[n..].trim().is_empty()
+}
+
+/// Find the byte range of the first run of backticks of exact length `open_len`.
+fn find_closing_backticks(s: &str, open_len: usize) -> Option<(usize, usize)> {
+    let bytes = s.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'`' {
+            let start = i;
+            while i < bytes.len() && bytes[i] == b'`' {
+                i += 1;
+            }
+            if i - start == open_len {
+                return Some((start, i));
+            }
+        } else {
+            i += 1;
+        }
+    }
+    None
 }
 
 #[cfg(test)]
@@ -369,5 +419,44 @@ mod tests {
         assert_eq!(job.sections.len(), 5);
         assert!(is_rule_row("|---|:-:|"));
         assert!(!is_rule_row("| a |"));
+    }
+
+    #[test]
+    fn inline_preserves_double_backticks_and_handles_multi_backtick_spans() {
+        let pal = Palette::GRAPHITE;
+
+        let mut job = LayoutJob::default();
+        inline(
+            &mut job,
+            "parse ``a ` b`` and `` ` `` ok",
+            FontId::proportional(BODY),
+            pal.text,
+            &pal,
+        );
+        assert_eq!(job.text, "parse a ` b and ` ok");
+
+        let mut unclosed = LayoutJob::default();
+        inline(
+            &mut unclosed,
+            "empty `` here",
+            FontId::proportional(BODY),
+            pal.text,
+            &pal,
+        );
+        assert_eq!(unclosed.text, "empty `` here");
+    }
+
+    #[test]
+    fn snippet_cache_distinguishes_keys_and_respects_active_syntax_theme() {
+        let light = Palette::STONE_LIGHT;
+        let dark = Palette::GRAPHITE;
+        let j1 = highlighted_code_job("rust", "let x = 1;", &light, Some("github-light")).unwrap();
+        let j2 = highlighted_code_job("rust", "let x = 1;", &light, Some("light-plus")).unwrap();
+        assert_ne!(
+            j1.sections[0].format.color, j2.sections[0].format.color,
+            "different light syntax themes should produce distinct cached highlight colors"
+        );
+        let j3 = highlighted_code_job("rust", "let x = 1;", &dark, Some("github-dark")).unwrap();
+        assert_ne!(j3.sections[0].format.color, j1.sections[0].format.color);
     }
 }

@@ -350,6 +350,7 @@ fn run_with_inbox(
         ..Default::default()
     };
     let res = result.clone();
+    let capture_err = capture.as_ref().map(Capture::error_handle);
     eframe::run_native(
         "verdict",
         opts,
@@ -441,10 +442,15 @@ fn run_with_inbox(
                 git_panel: GitPanelState::default(),
                 badge: badge::Badge::default(),
                 pending_inbox_reload: false,
+                failed_inbox_loads: HashSet::new(),
+                rule_ids: panels::RuleIdPool::default(),
             }))
         }),
     )
     .map_err(|e| format!("could not open the window: {e}"))?;
+    if let Some(err) = capture_err.and_then(|e| e.lock().ok().and_then(|mut g| g.take())) {
+        return Err(err);
+    }
     Ok(result.take())
 }
 
@@ -592,7 +598,7 @@ struct App {
     /// Quick-open fuzzy file & `@symbol` jump (`Ctrl+P`).
     quick_open: Option<crate::nav::QuickOpen>,
     /// Searchable command palette (`Ctrl+Shift+P`).
-    cmd_palette: Option<crate::ui::keys::CommandPalette>,
+    cmd_palette: Option<overlays::CachedPalette>,
     /// Settings modal (`Ctrl+,` / `,`).
     settings: Option<settings::SettingsModal>,
     /// Syntax theme picked live in the Settings modal (overrides startup theme in dark mode).
@@ -611,6 +617,11 @@ struct App {
     suggest_edit: Option<SuggestEditState>,
     /// Deferred `active_changed` inbox reload while the reviewer is typing or editing a suggestion.
     pending_inbox_reload: bool,
+    /// `(session_id, updated_at)` pairs whose automatic inbox load already failed, so we
+    /// don't retry them every frame until the session updates or is clicked explicitly.
+    failed_inbox_loads: HashSet<(String, u64)>,
+    /// Stable monotonic widget IDs for lasting rules.
+    rule_ids: panels::RuleIdPool,
     /// Multi-session inbox controller (`verdict inbox`).
     inbox: Option<crate::inbox::Inbox>,
     /// Background update check and self-update state.
@@ -739,7 +750,7 @@ impl App {
     /// The syntax theme to use for highlighting: Graphite uses any live override
     /// from Settings (or the startup `[highlight] theme`), while Stone Light uses
     /// `[highlight] light_theme` (default `light-plus`).
-    fn effective_syntax_theme(&self) -> Option<String> {
+    pub(super) fn effective_syntax_theme(&self) -> Option<String> {
         match self.theme {
             ThemeKind::Graphite => self.syntax_theme_override.clone(),
             ThemeKind::StoneLight => Some(self.light_syntax_theme.clone()),
@@ -809,6 +820,23 @@ impl App {
 
     /// Read the diff again if it changed (watch mode), or now when asked.
     fn reload(&mut self, ctx: &egui::Context, now: bool) {
+        if let Some(backup) = self.git_panel.inspect_backup.as_mut() {
+            if !now {
+                return;
+            }
+            if let Some(inbox) = self.inbox.as_ref() {
+                inbox.refresh_active_turn_meta(&backup.repo, &mut backup.review);
+            }
+            match crate::ui::reload(&backup.repo, &mut backup.review, &mut backup.drafts, true) {
+                Ok(Some((_, msg))) => {
+                    backup.expanded_gaps.clear();
+                    self.notice = msg.or_else(|| Some("Reloaded active review.".into()));
+                }
+                Ok(None) => {}
+                Err(e) => self.notice = Some(e),
+            }
+            return;
+        }
         if now {
             self.commit_suggest_edit();
             if let Some(inbox) = self.inbox.as_ref() {
@@ -857,6 +885,7 @@ impl App {
                 self.hidden_file_notes.clear();
                 self.expanded_gaps.clear();
                 self.suggest_edit = None;
+                self.rule_ids.reset();
                 self.search.recompute(&self.r.files);
                 self.notice = msg;
             }
@@ -892,6 +921,7 @@ impl App {
         self.commit_suggest_edit();
         if let Some((fi, hi, count)) = self.r.split_hunk() {
             self.shift_ui_after_split(fi, hi, count.saturating_sub(1));
+            self.search.recompute(&self.r.files);
             code::clear_galley_cache(ctx);
             self.focus.scroll_to_sel = true;
             self.notice = Some(format!("Split hunk into {count} parts."));
@@ -955,17 +985,28 @@ impl App {
     }
 
     pub(super) fn switch_inbox_session(&mut self, ctx: &egui::Context, id: &str) {
-        if self.git_panel.inspect_backup.is_some() {
-            self.exit_commit_inspect(ctx);
-        }
-        self.commit_suggest_edit();
-        self.drafts.save(&self.r);
         let ui_cfg = crate::ui::ui_config();
-        let Some(inbox) = self.inbox.as_mut() else {
-            return;
+        let (loaded, updated_at, prev_active) = {
+            let Some(inbox) = self.inbox.as_mut() else {
+                return;
+            };
+            let prev_active = inbox.active_id.is_some();
+            let updated_at = inbox
+                .items
+                .iter()
+                .find(|i| i.id == id)
+                .map(|i| i.updated_at);
+            (inbox.load_session(id, &ui_cfg), updated_at, prev_active)
         };
-        match inbox.load_session(id, &ui_cfg) {
+        match loaded {
             Ok((repo, mut review, mode)) => {
+                if let Some(mut backup) = self.git_panel.inspect_backup.take() {
+                    backup.drafts.save(&backup.review);
+                } else if prev_active {
+                    self.commit_suggest_edit();
+                    self.drafts.save(&self.r);
+                }
+                self.failed_inbox_loads.retain(|(fid, _)| fid != id);
                 let (drafts, _) = Drafts::open(&repo, &mut review);
                 let wake_checks = ctx.clone();
                 review.start_checks(&repo, move || wake_checks.request_repaint());
@@ -984,13 +1025,22 @@ impl App {
                 self.hidden_file_notes.clear();
                 self.expanded_gaps.clear();
                 self.suggest_edit = None;
+                self.rule_ids.reset();
                 self.git_panel.selected_repo = None;
                 self.git_panel.ctx_cache_key = None;
                 self.git_panel.loaded_key = None;
                 self.search.recompute(&self.r.files);
                 self.rehighlight(ctx);
             }
-            Err(e) => self.notice = Some(e),
+            Err(e) => {
+                if let Some(ts) = updated_at {
+                    self.failed_inbox_loads.insert((id.to_owned(), ts));
+                }
+                if self.inbox.as_ref().is_some_and(|i| i.active_id.is_none()) {
+                    self.load_empty_inbox(ctx);
+                }
+                self.notice = Some(e);
+            }
         }
     }
 
@@ -1039,11 +1089,14 @@ impl App {
         self.focus = Focus::default();
         self.error = None;
         self.pending_inbox_reload = false;
+        self.hl_left = 0;
+        self.hl_rx = spawn_highlighter_with_theme(Vec::new(), None, || {});
         self.expanded_notes.clear();
         self.hidden_hunk_notes.clear();
         self.hidden_file_notes.clear();
         self.expanded_gaps.clear();
         self.suggest_edit = None;
+        self.rule_ids.reset();
         self.search.recompute(&self.r.files);
         code::clear_galley_cache(ctx);
     }
@@ -1244,10 +1297,15 @@ impl App {
         self.drafts = backup.drafts;
         self.expanded_gaps = backup.expanded_gaps;
         self.suggest_edit = None;
+        self.rule_ids.reset();
         self.tab = Tab::Review;
         self.focus = Focus::default();
-        self.search.recompute(&self.r.files);
-        self.rehighlight(ctx);
+        if std::mem::take(&mut self.pending_inbox_reload) {
+            self.reload(ctx, true);
+        } else {
+            self.search.recompute(&self.r.files);
+            self.rehighlight(ctx);
+        }
     }
 
     fn submit(&mut self, ctx: &egui::Context) {
@@ -1273,7 +1331,11 @@ impl App {
                 Ok(s) => {
                     self.drafts.discard();
                     let ui_cfg = crate::ui::ui_config();
-                    let (notice, next) = self.inbox.as_mut().unwrap().complete_submit(&s, &ui_cfg);
+                    let (notice, next) = self
+                        .inbox
+                        .as_mut()
+                        .unwrap()
+                        .complete_submit(&s, self.mode, &ui_cfg);
                     self.notice = notice;
                     if let Some(next_id) = next {
                         self.switch_inbox_session(ctx, &next_id);
@@ -1362,23 +1424,7 @@ impl App {
             return;
         };
         // These work with nothing selected, as in an emptied review.
-        if !matches!(
-            cmd,
-            Command::Submit
-                | Command::AgentMessage
-                | Command::GeneralNote
-                | Command::Help
-                | Command::Reload
-                | Command::Palette
-                | Command::Settings
-                | Command::ToggleFileTree
-                | Command::ToggleInbox
-                | Command::FilterUndecided
-                | Command::FilterFlagged
-                | Command::FilterPath
-                | Command::ClearFilters
-        ) && self.r.sel_pair().is_none()
-        {
+        if !allowed_without_selection(cmd) && self.r.sel_pair().is_none() {
             return;
         }
         if self.run(cmd, ctx) {
@@ -1481,8 +1527,10 @@ impl App {
             }
             Command::ToggleTheme => self.toggle_theme(ctx),
             Command::ToggleWhitespace => {
+                self.commit_suggest_edit();
                 self.r.toggle_ignore_ws();
                 self.expanded_gaps.clear();
+                self.search.recompute(&self.r.files);
                 code::clear_galley_cache(ctx);
             }
             Command::ResizeSplit { wider_left } => {
@@ -1622,6 +1670,9 @@ impl App {
             }
             Command::Submit => self.submit(ctx),
             Command::SkipReview => {
+                if let Some(backup) = &mut self.git_panel.inspect_backup {
+                    backup.drafts.discard();
+                }
                 self.drafts.discard();
                 self.done = true;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -1634,6 +1685,197 @@ impl App {
             }
             Command::Note | Command::ScrollPage { .. } | Command::AskSubmit | Command::Quit => {
                 return false;
+            }
+        }
+        true
+    }
+}
+
+/// Commands that work even when no hunk is selected (e.g. an emptied review).
+fn allowed_without_selection(cmd: Command) -> bool {
+    matches!(
+        cmd,
+        Command::Submit
+            | Command::AgentMessage
+            | Command::GeneralNote
+            | Command::Help
+            | Command::Reload
+            | Command::Palette
+            | Command::Settings
+            | Command::ToggleFileTree
+            | Command::ToggleInbox
+            | Command::FilterUndecided
+            | Command::FilterFlagged
+            | Command::FilterPath
+            | Command::ClearFilters
+            | Command::AddRule
+            | Command::ToggleCommit
+            | Command::QuickOpen
+            | Command::Search
+            | Command::SkipReview
+    )
+}
+
+impl App {
+    #[cfg(test)]
+    pub(super) fn new_test(repo: PathBuf, r: Review) -> Self {
+        App {
+            repo,
+            r,
+            mode: Mode::Manual,
+            focus: Focus::default(),
+            error: None,
+            result: Rc::default(),
+            done: false,
+            hl_rx: HlReceiver::empty(),
+            tab: Tab::Review,
+            sidebar: Some(SidebarPane::Files),
+            drawer: None,
+            theme_pref: ThemePref::default(),
+            theme: ThemeKind::default(),
+            expanded_notes: HashSet::new(),
+            hidden_hunk_notes: HashSet::new(),
+            hidden_file_notes: HashSet::new(),
+            hl_left: 0,
+            capture: None,
+            drafts: Drafts::off(),
+            notice: None,
+            setup_offer: Vec::new(),
+            frame: chrome::Frame::System,
+            wslg: false,
+            split_ratio: code::SPLIT_RATIO_DEFAULT,
+            split_ratio_dirty: false,
+            wrap: false,
+            sync_scroll: false,
+            hscroll_cmd: None,
+            expanded_gaps: HashMap::new(),
+            search: crate::search::Search::default(),
+            quick_open: None,
+            cmd_palette: None,
+            settings: None,
+            syntax_theme_override: None,
+            light_syntax_theme: crate::settings::DEFAULT_LIGHT_THEME.to_owned(),
+            peek: overlays::PeekState::default(),
+            rail: crate::rail::Rail::default(),
+            ruler_scroll_y: None,
+            diff_scroll: DiffScrollMemo::default(),
+            suggest_edit: None,
+            inbox: None,
+            update: UpdateState::idle(),
+            git_panel: GitPanelState::default(),
+            badge: badge::Badge::default(),
+            pending_inbox_reload: false,
+            failed_inbox_loads: HashSet::new(),
+            rule_ids: panels::RuleIdPool::default(),
+        }
+    }
+    /// Drain completed background syntax-highlighting results, resetting `hl_left`
+    /// once the worker channel disconnects (e.g. when remaining files have no grammar).
+    fn poll_highlighter(&mut self, ctx: &egui::Context) {
+        loop {
+            match self.hl_rx.try_recv() {
+                Ok((i, hl)) => {
+                    if let Some(f) = self.r.files.get_mut(i) {
+                        f.hl = Some(hl);
+                        code::clear_galley_cache(ctx);
+                    }
+                    self.hl_left = self.hl_left.saturating_sub(1);
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.hl_left = 0;
+                    break;
+                }
+                Err(mpsc::TryRecvError::Empty) => break,
+            }
+        }
+    }
+
+    /// Poll or force-refresh the multi-session inbox, handling auto-load, active-session
+    /// updates, `Mode::Hook` promotion, and background waiting-turn notices.
+    pub(super) fn poll_inbox_changes(&mut self, ctx: &egui::Context, force_refresh: bool) {
+        let Some(inbox) = self.inbox.as_mut() else {
+            return;
+        };
+        let prev_waiting: HashSet<String> = inbox
+            .items
+            .iter()
+            .filter(|i| i.waiting_hook)
+            .map(|i| i.id.clone())
+            .collect();
+        let prev_active = inbox
+            .active_item()
+            .map(|i| (i.pending_hunks, i.high_flags, i.waiting_hook, i.updated_at));
+        let changed = if force_refresh {
+            inbox.refresh();
+            true
+        } else {
+            inbox.poll()
+        };
+        let next_active = inbox
+            .active_item()
+            .map(|i| (i.pending_hunks, i.high_flags, i.waiting_hook, i.updated_at));
+        let active_id = inbox.active_id.clone();
+        let newly_waiting_other = inbox
+            .items
+            .iter()
+            .find(|i| {
+                i.waiting_hook
+                    && !prev_waiting.contains(&i.id)
+                    && active_id.as_deref() != Some(i.id.as_str())
+            })
+            .map(|i| i.repo_name.clone());
+        let auto_load = if inbox.active_id.is_none() {
+            inbox
+                .items
+                .iter()
+                .find(|i| {
+                    !self
+                        .failed_inbox_loads
+                        .contains(&(i.id.clone(), i.updated_at))
+                })
+                .map(|i| i.id.clone())
+        } else {
+            None
+        };
+        if let Some(next_id) = auto_load {
+            self.switch_inbox_session(ctx, &next_id);
+        } else if self.handle_inbox_active_transition(ctx, prev_active, next_active) {
+        } else if changed {
+            if let Some(repo_name) = newly_waiting_other {
+                self.notice = Some(format!(
+                    "New agent turn waiting in {repo_name} — open Sessions (I) to switch."
+                ));
+            }
+            ctx.request_repaint();
+        }
+    }
+
+    /// Handle an update to the active inbox item (`Hook` promotion and reload/deferral).
+    pub(super) fn handle_inbox_active_transition(
+        &mut self,
+        ctx: &egui::Context,
+        prev_active: Option<(usize, usize, bool, u64)>,
+        next_active: Option<(usize, usize, bool, u64)>,
+    ) -> bool {
+        let active_changed = prev_active.is_some() && next_active != prev_active;
+        if !active_changed {
+            return false;
+        }
+        let became_waiting = next_active.is_some_and(|(_, _, w, _)| w);
+        if let Some(backup) = self.git_panel.inspect_backup.as_mut() {
+            if became_waiting {
+                backup.mode = Mode::Hook;
+            }
+            self.pending_inbox_reload = true;
+        } else {
+            if became_waiting {
+                self.mode = Mode::Hook;
+            }
+            if ctx.text_edit_focused() || self.suggest_edit.is_some() {
+                self.pending_inbox_reload = true;
+            } else {
+                self.pending_inbox_reload = false;
+                self.reload(ctx, true);
             }
         }
         true
@@ -1681,13 +1923,7 @@ impl eframe::App for App {
         }
         let pal = self.theme.palette();
 
-        while let Ok((i, hl)) = self.hl_rx.try_recv() {
-            if let Some(f) = self.r.files.get_mut(i) {
-                f.hl = Some(hl);
-                code::clear_galley_cache(&ctx);
-            }
-            self.hl_left = self.hl_left.saturating_sub(1);
-        }
+        self.poll_highlighter(&ctx);
         self.r.poll();
         self.update.poll();
         if self.capture.is_none() {
@@ -1700,58 +1936,7 @@ impl eframe::App for App {
         {
             ctx.request_repaint_after(std::time::Duration::from_secs(1));
         }
-        if let Some(inbox) = self.inbox.as_mut() {
-            let prev_waiting: HashSet<String> = inbox
-                .items
-                .iter()
-                .filter(|i| i.waiting_hook)
-                .map(|i| i.id.clone())
-                .collect();
-            let prev_active = inbox
-                .active_item()
-                .map(|i| (i.pending_hunks, i.high_flags, i.waiting_hook, i.updated_at));
-            let changed = inbox.poll();
-            let next_active = inbox
-                .active_item()
-                .map(|i| (i.pending_hunks, i.high_flags, i.waiting_hook, i.updated_at));
-            let active_id = inbox.active_id.clone();
-            let newly_waiting_other = inbox
-                .items
-                .iter()
-                .find(|i| {
-                    i.waiting_hook
-                        && !prev_waiting.contains(&i.id)
-                        && active_id.as_deref() != Some(i.id.as_str())
-                })
-                .map(|i| i.repo_name.clone());
-            let auto_load = if inbox.active_id.is_none() {
-                inbox.first_id()
-            } else {
-                None
-            };
-            let active_changed = prev_active.is_some() && next_active != prev_active;
-            let became_waiting = next_active.is_some_and(|(_, _, w, _)| w);
-            if let Some(next_id) = auto_load {
-                self.switch_inbox_session(&ctx, &next_id);
-            } else if active_changed && self.git_panel.inspect_backup.is_none() {
-                if became_waiting {
-                    self.mode = Mode::Hook;
-                }
-                if ctx.text_edit_focused() || self.suggest_edit.is_some() {
-                    self.pending_inbox_reload = true;
-                } else {
-                    self.pending_inbox_reload = false;
-                    self.reload(&ctx, true);
-                }
-            } else if changed {
-                if let Some(repo_name) = newly_waiting_other {
-                    self.notice = Some(format!(
-                        "New agent turn waiting in {repo_name} — open Sessions (I) to switch."
-                    ));
-                }
-                ctx.request_repaint();
-            }
-        }
+        self.poll_inbox_changes(&ctx, false);
         self.refresh_git_panel(&ctx, false);
         if !ctx.text_edit_focused() && self.suggest_edit.is_none() {
             if self.pending_inbox_reload && self.git_panel.inspect_backup.is_none() {
@@ -1976,6 +2161,7 @@ impl eframe::App for App {
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         if !self.done {
+            self.commit_suggest_edit();
             self.drafts.save(&self.r);
         }
     }
@@ -2011,7 +2197,7 @@ mod tests {
             Vec::new(),
         ));
         let mut app = App {
-            repo: dir.clone(),
+            repo: dir.to_path_buf(),
             r,
             mode: Mode::Manual,
             focus: Focus::default(),
@@ -2056,6 +2242,8 @@ mod tests {
             git_panel: GitPanelState::default(),
             badge: badge::Badge::default(),
             pending_inbox_reload: false,
+            failed_inbox_loads: HashSet::new(),
+            rule_ids: panels::RuleIdPool::default(),
         };
         let ctx = egui::Context::default();
         let press = |app: &mut App| {
@@ -2133,6 +2321,8 @@ mod tests {
             git_panel: GitPanelState::default(),
             badge: badge::Badge::default(),
             pending_inbox_reload: false,
+            failed_inbox_loads: HashSet::new(),
+            rule_ids: panels::RuleIdPool::default(),
         }
     }
 
@@ -2340,5 +2530,347 @@ mod tests {
             !draft_file.exists(),
             "removing active session during commit inspect must discard backed-up draft"
         );
+    }
+
+    #[test]
+    fn failed_switch_inbox_session_after_remove_clears_stale_session_and_does_not_retry() {
+        let ctx = egui::Context::default();
+        let file = crate::diff::build_file(crate::diff::Versions {
+            path: "a.rs".into(),
+            old_path: None,
+            status: crate::git::Status::Modified,
+            mode: crate::git::Mode::Regular,
+            old_mode: None,
+            old: b"old\n".to_vec(),
+            new: Some(b"new\n".to_vec()),
+        })
+        .unwrap();
+        let mut app = dummy_app(
+            PathBuf::from("/tmp/repo"),
+            Review::new(vec![file], false, Source::Worktree),
+        );
+        app.inbox = Some(crate::inbox::Inbox::for_test(
+            vec![crate::inbox::InboxItem {
+                id: "missing-sess-b".into(),
+                short_id: "b".into(),
+                repo_root: PathBuf::from("/tmp/repo"),
+                repo_name: "repo".into(),
+                repos: vec![PathBuf::from("/tmp/repo")],
+                agent: String::new(),
+                summary: String::new(),
+                files: 1,
+                pending_hunks: 1,
+                high_flags: 0,
+                waiting_hook: false,
+                updated_at: 42,
+            }],
+            // active_id == None simulates state immediately after submit/remove.
+            None,
+        ));
+
+        app.switch_inbox_session(&ctx, "missing-sess-b");
+        assert!(
+            app.r.files.is_empty(),
+            "stale session must be cleared when switching to next_id fails"
+        );
+        assert!(app.notice.is_some());
+
+        // Subsequent poll frames must NOT retry the failed session every frame.
+        app.notice = None;
+        app.poll_inbox_changes(&ctx, false);
+        assert!(
+            app.notice.is_none(),
+            "auto_load must not retry failed inbox session every frame"
+        );
+    }
+
+    #[test]
+    fn hl_left_reaches_zero_when_highlighter_exits_after_grammarless_files() {
+        let ctx = egui::Context::default();
+        let file = crate::diff::build_file(crate::diff::Versions {
+            path: "notes.txt".into(),
+            old_path: None,
+            status: crate::git::Status::Modified,
+            mode: crate::git::Mode::Regular,
+            old_mode: None,
+            old: b"hello\n".to_vec(),
+            new: Some(b"world\n".to_vec()),
+        })
+        .unwrap();
+        let mut app = dummy_app(
+            PathBuf::from("/tmp/repo"),
+            Review::new(vec![file], false, Source::Worktree),
+        );
+        let jobs = hl_jobs(&app.r.files);
+        app.hl_left = jobs.len();
+        assert_eq!(app.hl_left, 1);
+        app.hl_rx = spawn_highlighter_with_theme(jobs, None, || {});
+        for _ in 0..200 {
+            app.poll_highlighter(&ctx);
+            if app.hl_left == 0 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(app.hl_left, 0);
+    }
+
+    #[test]
+    fn toggle_whitespace_and_split_hunk_refresh_search_and_commit_suggest_edit() {
+        let ctx = egui::Context::default();
+        let dir = repo("gui-ws-split-search");
+        let old = "a\nb\nc\nd\ne\nf\n";
+        let new = "a1\nb\nc\nd\ne\nf2\n";
+        let f = crate::diff::build_file(crate::diff::Versions {
+            path: "a.rs".into(),
+            old_path: None,
+            status: crate::git::Status::Modified,
+            mode: crate::git::Mode::Regular,
+            old_mode: None,
+            old: old.as_bytes().to_vec(),
+            new: Some(new.as_bytes().to_vec()),
+        })
+        .unwrap();
+        let mut app = dummy_app(
+            dir.to_path_buf(),
+            Review::new(vec![f], false, Source::Worktree),
+        );
+        app.search.open(&app.r.files);
+        app.search.query = "f2".into();
+        app.search.recompute(&app.r.files);
+        assert_eq!(app.search.matches().len(), 1);
+        assert_eq!(app.search.matches()[0].hi, 0);
+
+        // Splitting hunk 0 moves "f2" into hunk 1; search matches must recompute.
+        app.split_selected_hunk(&ctx);
+        assert_eq!(app.r.files[0].hunks.len(), 2);
+        assert_eq!(app.search.matches()[0].hi, 1);
+
+        // ToggleWhitespace must commit suggest_edit and recompute search matches.
+        let f_ws = crate::diff::build_file(crate::diff::Versions {
+            path: "ws.rs".into(),
+            old_path: None,
+            status: crate::git::Status::Modified,
+            mode: crate::git::Mode::Regular,
+            old_mode: None,
+            old: b"  foo\n".to_vec(),
+            new: Some(b"    foo\n".to_vec()),
+        })
+        .unwrap();
+        let mut app2 = dummy_app(
+            dir.to_path_buf(),
+            Review::new(vec![f_ws], false, Source::Worktree),
+        );
+        app2.open_suggest_edit();
+        assert!(app2.suggest_edit.is_some());
+        app2.search.open(&app2.r.files);
+        app2.search.query = "foo".into();
+        app2.search.recompute(&app2.r.files);
+        assert!(!app2.search.matches().is_empty());
+
+        app2.run(Command::ToggleWhitespace, &ctx);
+        assert!(
+            app2.suggest_edit.is_none(),
+            "ToggleWhitespace must commit/clear open suggest_edit"
+        );
+        assert!(
+            app2.search.matches().is_empty(),
+            "ToggleWhitespace hiding whitespace-only hunks must recompute search matches"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn on_exit_commits_open_suggest_edit_before_saving_draft() {
+        let dir = repo("gui-onexit-suggest");
+        std::fs::write(dir.join("a.txt"), "old\n").unwrap();
+        git(&dir, &["add", "a.txt"]);
+        git(&dir, &["commit", "-qm", "init"]);
+        std::fs::write(dir.join("a.txt"), "new\n").unwrap();
+
+        let files = crate::diff::load(&dir, &Source::Worktree, None).unwrap();
+        let mut r = Review::new(files, false, Source::Worktree);
+        let (drafts, _) = Drafts::open(&dir, &mut r);
+        let mut app = dummy_app(dir.to_path_buf(), r);
+        app.drafts = drafts;
+
+        app.open_suggest_edit();
+        app.suggest_edit.as_mut().unwrap().buffer = "edited_on_exit".into();
+        <App as eframe::App>::on_exit(&mut app, None);
+
+        let files2 = crate::diff::load(&dir, &Source::Worktree, None).unwrap();
+        let mut r2 = Review::new(files2, false, Source::Worktree);
+        let (_, restored) = Drafts::open(&dir, &mut r2);
+        assert_eq!(restored, 1);
+        assert_eq!(r2.files[0].hunks[0].suggestions[0].edited, "edited_on_exit");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn commit_inspection_syncs_with_ctrl_r_reload_and_background_inbox_updates() {
+        let ctx = egui::Context::default();
+        let dir = repo("gui-commit-inspect-sync");
+        std::fs::write(dir.join("a.txt"), "v1\n").unwrap();
+        git(&dir, &["add", "a.txt"]);
+        git(&dir, &["commit", "-qm", "init"]);
+        std::fs::write(dir.join("a.txt"), "v2\n").unwrap();
+
+        let files = crate::diff::load(&dir, &Source::Worktree, None).unwrap();
+        let mut active_review = Review::new(files, false, Source::Worktree);
+        active_review.watch = Some(crate::watch::Watch::new(
+            &dir,
+            &Source::Worktree,
+            None,
+            Vec::new(),
+        ));
+
+        let commit_review = Review::new(
+            Vec::new(),
+            false,
+            Source::Range {
+                old: "HEAD~1".into(),
+                new: "HEAD".into(),
+                label: "HEAD".into(),
+            },
+        );
+        let mut app = dummy_app(dir.to_path_buf(), commit_review);
+        app.git_panel.inspect_backup = Some(CommitInspectBackup {
+            repo: dir.to_path_buf(),
+            review: active_review,
+            mode: Mode::Session,
+            drafts: Drafts::off(),
+            expanded_gaps: HashMap::new(),
+            commit_short: "HEAD".into(),
+            commit_subject: "init".into(),
+        });
+
+        // Modify worktree on disk and press Ctrl+R while inspecting commit.
+        std::fs::write(dir.join("a.txt"), "v3\n").unwrap();
+        app.reload(&ctx, true);
+        let backup = app.git_panel.inspect_backup.as_ref().unwrap();
+        assert!(
+            backup.review.files[0].hunks[0]
+                .lines
+                .iter()
+                .any(|l| l.text == "v3"),
+            "Ctrl+R during commit inspect must reload backed-up active review"
+        );
+
+        // Background inbox transition with waiting_hook=true must update backup.mode and pending_inbox_reload.
+        assert!(app.handle_inbox_active_transition(
+            &ctx,
+            Some((1, 0, false, 1)),
+            Some((1, 0, true, 2))
+        ));
+        assert!(matches!(
+            app.git_panel.inspect_backup.as_ref().unwrap().mode,
+            Mode::Hook
+        ));
+        assert!(app.pending_inbox_reload);
+
+        app.exit_commit_inspect(&ctx);
+        assert!(matches!(app.mode, Mode::Hook));
+        assert!(!app.pending_inbox_reload);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn skip_review_discards_backed_up_draft_during_commit_inspect() {
+        let ctx = egui::Context::default();
+        let dir = repo("gui-skip-commit-inspect");
+        std::fs::write(dir.join("a.txt"), "a\n").unwrap();
+        git(&dir, &["add", "a.txt"]);
+        git(&dir, &["commit", "-qm", "init"]);
+        std::fs::write(dir.join("a.txt"), "b\n").unwrap();
+
+        let files = crate::diff::load(&dir, &Source::Worktree, None).unwrap();
+        let mut backed_review = Review::new(files, false, Source::Worktree);
+        let (mut backed_drafts, _) = Drafts::open(&dir, &mut backed_review);
+        backed_review.set_decision(Decision::Comment);
+        backed_review.files[0].hunks[0].note = "draft note".into();
+        backed_drafts.save(&backed_review);
+        let draft_file = dir.join(".git").join("verdict").join("draft.json");
+        assert!(draft_file.exists());
+
+        let mut app = dummy_app(
+            dir.to_path_buf(),
+            Review::new(Vec::new(), false, Source::Worktree),
+        );
+        app.git_panel.inspect_backup = Some(CommitInspectBackup {
+            repo: dir.to_path_buf(),
+            review: backed_review,
+            mode: Mode::Hook,
+            drafts: backed_drafts,
+            expanded_gaps: HashMap::new(),
+            commit_short: "abc".into(),
+            commit_subject: "init".into(),
+        });
+        assert!(app.run(Command::SkipReview, &ctx));
+        assert!(app.done);
+        assert!(
+            !draft_file.exists(),
+            "SkipReview during commit inspect must discard backed-up draft"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn empty_selection_allows_add_rule_toggle_commit_quick_open_search_and_skip_review() {
+        for cmd in [
+            Command::AddRule,
+            Command::ToggleCommit,
+            Command::QuickOpen,
+            Command::Search,
+            Command::SkipReview,
+        ] {
+            assert!(
+                allowed_without_selection(cmd),
+                "{cmd:?} must be allowed when nothing is selected"
+            );
+        }
+
+        let ctx = egui::Context::default();
+        let mut app = dummy_app(
+            PathBuf::from("/tmp/empty"),
+            Review::new(Vec::new(), false, Source::Worktree),
+        );
+        assert!(app.r.sel_pair().is_none());
+        let press_key = |app: &mut App, key: Key, modifiers: egui::Modifiers| {
+            let input = egui::RawInput {
+                events: vec![Event::Key {
+                    key,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers,
+                }],
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| app.keyboard(ui.ctx()));
+            out.textures_delta.clear();
+        };
+
+        press_key(&mut app, Key::Slash, egui::Modifiers::NONE);
+        assert!(
+            app.search.is_active(),
+            "Search must open on empty selection"
+        );
+        app.search.close();
+
+        press_key(&mut app, Key::P, egui::Modifiers::COMMAND);
+        assert!(
+            app.quick_open.is_some(),
+            "QuickOpen must open on empty selection"
+        );
+        app.quick_open = None;
+
+        press_key(&mut app, Key::O, egui::Modifiers::NONE);
+        assert!(
+            app.r.commit == Some(true),
+            "ToggleCommit must work on empty selection"
+        );
+
+        press_key(&mut app, Key::Exclamationmark, egui::Modifiers::NONE);
+        assert_eq!(app.r.rules.len(), 1, "AddRule must work on empty selection");
     }
 }

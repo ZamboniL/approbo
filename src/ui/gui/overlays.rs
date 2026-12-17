@@ -12,12 +12,97 @@ use eframe::egui::{
     pos2, text::LayoutJob, vec2,
 };
 
+/// Cached Command Palette state so `CommandPalette::matches()` only recomputes when
+/// the query changes, instead of up to 3x per frame.
+pub(super) struct CachedPalette {
+    inner: CommandPalette,
+    selected: usize,
+    cached_query: Option<String>,
+    cached_matches: Vec<(&'static crate::ui::keys::PaletteEntry, Vec<usize>)>,
+    #[cfg(test)]
+    recompute_count: usize,
+}
+
+impl CachedPalette {
+    pub(super) fn new(gui: bool, query: &str) -> Self {
+        Self {
+            inner: CommandPalette::new(gui, query),
+            selected: 0,
+            cached_query: None,
+            cached_matches: Vec::new(),
+            #[cfg(test)]
+            recompute_count: 0,
+        }
+    }
+
+    fn ensure_cache(&mut self) {
+        if self.cached_query.as_deref() != Some(self.inner.query.as_str()) {
+            self.cached_matches = self.inner.matches();
+            self.cached_query = Some(self.inner.query.clone());
+            #[cfg(test)]
+            {
+                self.recompute_count += 1;
+            }
+        }
+    }
+
+    fn matches(&mut self) -> &[(&'static crate::ui::keys::PaletteEntry, Vec<usize>)] {
+        self.ensure_cache();
+        &self.cached_matches
+    }
+
+    fn move_by(&mut self, delta: isize) {
+        self.ensure_cache();
+        self.selected = crate::nav::wrap_move(self.selected, delta, self.cached_matches.len());
+    }
+
+    fn edited(&mut self) {
+        self.inner.edited();
+        self.selected = 0;
+    }
+
+    fn picked(&mut self) -> Option<crate::ui::keys::Command> {
+        self.ensure_cache();
+        self.cached_matches
+            .get(
+                self.selected
+                    .min(self.cached_matches.len().saturating_sub(1)),
+            )
+            .map(|(e, _)| e.command)
+    }
+
+    fn selected(&self) -> usize {
+        self.selected
+    }
+}
+
 /// The Peek Definition & Find References popup, when it's open.
 #[derive(Default)]
 pub(super) struct PeekState {
     pub popup: Option<Peek>,
     /// Give the picker's text box the keyboard on the next frame.
     pub focus_picker: bool,
+    picker_cache_query: Option<String>,
+    picker_cache: Vec<(String, Vec<usize>)>,
+    #[cfg(test)]
+    picker_recompute_count: usize,
+}
+
+impl PeekState {
+    fn ensure_picker_cache(&mut self, picker: &crate::nav::PeekPicker) {
+        if self.picker_cache_query.as_deref() != Some(picker.query.as_str()) {
+            self.picker_cache = picker
+                .matches()
+                .into_iter()
+                .map(|(s, pos)| (s.to_owned(), pos))
+                .collect();
+            self.picker_cache_query = Some(picker.query.clone());
+            #[cfg(test)]
+            {
+                self.picker_recompute_count += 1;
+            }
+        }
+    }
 }
 
 impl App {
@@ -35,7 +120,7 @@ impl App {
         self.peek.popup = None;
         self.quick_open = None;
         self.settings = None;
-        self.cmd_palette = Some(CommandPalette::new(true, query));
+        self.cmd_palette = Some(CachedPalette::new(true, query));
         self.focus.picker = true;
     }
 
@@ -56,14 +141,9 @@ impl App {
             (up, down, enter)
         });
 
-        if up {
-            cp.move_by(-1);
-        }
-        if down {
-            cp.move_by(1);
-        }
         let mut run_cmd = None;
         let mut close = false;
+        let mut scroll_to_sel = false;
 
         let modal_id = egui::Id::unique("cmd_palette_modal");
         let modal_resp = egui::Modal::new(modal_id)
@@ -82,8 +162,9 @@ impl App {
 
                 let input_id = egui::Id::unique("cmd_palette_input");
                 let resp = ui.add(
-                    egui::TextEdit::singleline(&mut cp.query)
+                    egui::TextEdit::singleline(&mut cp.inner.query)
                         .id(input_id)
+                        .return_key(None)
                         .hint_text("Type a command…")
                         .desired_width(f32::INFINITY)
                         .font(FontId::monospace(13.0)),
@@ -94,11 +175,20 @@ impl App {
                 if resp.changed() {
                     cp.edited();
                 }
+                if up {
+                    cp.move_by(-1);
+                    scroll_to_sel = true;
+                }
+                if down {
+                    cp.move_by(1);
+                    scroll_to_sel = true;
+                }
 
                 if enter {
                     run_cmd = cp.picked();
                     close = run_cmd.is_some();
                 }
+                let sel_idx = cp.selected();
                 let filtered = cp.matches();
                 let count = filtered.len();
 
@@ -148,7 +238,7 @@ impl App {
                             return;
                         }
                         for (idx, (entry, positions)) in filtered.iter().enumerate() {
-                            let is_sel = idx == cp.selected();
+                            let is_sel = idx == sel_idx;
                             let row_w = ui.available_width();
                             let (rect, row_resp) =
                                 ui.allocate_exact_size(vec2(row_w, 26.0), Sense::click());
@@ -156,7 +246,7 @@ impl App {
                             if is_sel {
                                 ui.painter()
                                     .rect_filled(rect, CornerRadius::same(4), pal.hover);
-                                if up || down {
+                                if scroll_to_sel {
                                     row_resp.scroll_to_me(None);
                                 }
                             } else if row_resp.hovered() {
@@ -215,6 +305,20 @@ impl App {
             self.cmd_palette = Some(cp);
         }
         if let Some(cmd) = run_cmd {
+            if enter {
+                ctx.input_mut(|i| {
+                    i.events.retain(|e| {
+                        !matches!(
+                            e,
+                            egui::Event::Key {
+                                key: Key::Enter,
+                                pressed: true,
+                                ..
+                            }
+                        )
+                    });
+                });
+            }
             self.run(cmd, ctx);
             ctx.request_repaint();
         }
@@ -269,6 +373,7 @@ impl App {
                 let resp = ui.add(
                     egui::TextEdit::singleline(&mut qo.query)
                         .id(input_id)
+                        .return_key(None)
                         .hint_text("Jump to changed file, or type @symbol…")
                         .desired_width(f32::INFINITY)
                         .font(FontId::monospace(13.0)),
@@ -508,6 +613,7 @@ impl App {
                 self.peek = PeekState {
                     focus_picker: matches!(peek, Peek::Pick(_)),
                     popup: Some(peek),
+                    ..Default::default()
                 };
             }
             Err(e) => self.notice = Some(format!("Peek: {e}.")),
@@ -590,43 +696,8 @@ impl App {
 
                 // Header bar: symbol name + tabs + close
                 ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 12.0;
-                    ui.label(
-                        RichText::new(&symbol)
-                            .font(mono_medium(14.0))
-                            .color(pal.text),
-                    );
-                    for (t, label) in [
-                        (PeekTab::Definitions, format!("Definitions ({defs_len})")),
-                        (PeekTab::References, format!("References ({refs_len})")),
-                    ] {
-                        let active = active_tab == t;
-                        let col = if active { pal.blue } else { pal.muted };
-                        let resp = ui.add(
-                            egui::Label::new(
-                                RichText::new(label).font(sans_semibold(12.0)).color(col),
-                            )
-                            .sense(Sense::click()),
-                        );
-                        if active {
-                            ui.painter().hline(
-                                resp.rect.x_range(),
-                                resp.rect.bottom() + 2.0,
-                                Stroke::new(2.0, pal.blue),
-                            );
-                        }
-                        if resp.clicked() {
-                            switch_tab = Some(t);
-                        }
-                    }
-                    if truncated {
-                        ui.label(
-                            RichText::new("(capped)")
-                                .font(mono_light(10.5))
-                                .color(pal.faint),
-                        );
-                    }
                     ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 12.0;
                         if ui
                             .add(
                                 egui::Label::new(
@@ -645,6 +716,46 @@ impl App {
                                 .font(mono_light(10.5))
                                 .color(pal.faint),
                         );
+                        if truncated {
+                            ui.label(
+                                RichText::new("(capped)")
+                                    .font(mono_light(10.5))
+                                    .color(pal.faint),
+                            );
+                        }
+                        for (t, label) in [
+                            (PeekTab::References, format!("References ({refs_len})")),
+                            (PeekTab::Definitions, format!("Definitions ({defs_len})")),
+                        ] {
+                            let active = active_tab == t;
+                            let col = if active { pal.blue } else { pal.muted };
+                            let resp = ui.add(
+                                egui::Label::new(
+                                    RichText::new(label).font(sans_semibold(12.0)).color(col),
+                                )
+                                .sense(Sense::click()),
+                            );
+                            if active {
+                                ui.painter().hline(
+                                    resp.rect.x_range(),
+                                    resp.rect.bottom() + 2.0,
+                                    Stroke::new(2.0, pal.blue),
+                                );
+                            }
+                            if resp.clicked() {
+                                switch_tab = Some(t);
+                            }
+                        }
+                        ui.with_layout(egui::Layout::left_to_right(Align::Center), |ui| {
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(&symbol)
+                                        .font(mono_medium(14.0))
+                                        .color(pal.text),
+                                )
+                                .truncate(),
+                            );
+                        });
                     });
                 });
 
@@ -724,22 +835,39 @@ impl App {
                                         rui.style_mut().interaction.selectable_labels = false;
                                         rui.spacing_mut().item_spacing.y = 1.0;
                                         rui.horizontal(|ui| {
-                                            ui.label(
-                                                RichText::new(format!("{}:{}", hit.path, hit.line))
-                                                    .font(mono_medium(11.0))
-                                                    .color(if is_sel {
-                                                        pal.text
-                                                    } else {
-                                                        pal.muted
-                                                    }),
+                                            ui.set_width(ui.available_width());
+                                            ui.with_layout(
+                                                egui::Layout::right_to_left(Align::Center),
+                                                |ui| {
+                                                    if hit.diff_loc.is_some() {
+                                                        ui.label(
+                                                            RichText::new("in diff")
+                                                                .font(mono_light(10.0))
+                                                                .color(pal.blue),
+                                                        );
+                                                    }
+                                                    ui.with_layout(
+                                                        egui::Layout::left_to_right(Align::Center),
+                                                        |ui| {
+                                                            ui.add(
+                                                                egui::Label::new(
+                                                                    RichText::new(format!(
+                                                                        "{}:{}",
+                                                                        hit.path, hit.line
+                                                                    ))
+                                                                    .font(mono_medium(11.0))
+                                                                    .color(if is_sel {
+                                                                        pal.text
+                                                                    } else {
+                                                                        pal.muted
+                                                                    }),
+                                                                )
+                                                                .truncate(),
+                                                            );
+                                                        },
+                                                    );
+                                                },
                                             );
-                                            if hit.diff_loc.is_some() {
-                                                ui.label(
-                                                    RichText::new("in diff")
-                                                        .font(mono_light(10.0))
-                                                        .color(pal.blue),
-                                                );
-                                            }
                                         });
                                         rui.add(
                                             egui::Label::new(
@@ -768,11 +896,6 @@ impl App {
                         |ui| {
                             if let Some(hit) = hits.get(sel_idx) {
                                 ui.horizontal(|ui| {
-                                    ui.label(
-                                        RichText::new(format!("{}:{}", hit.path, hit.line))
-                                            .font(mono_medium(12.0))
-                                            .color(pal.text),
-                                    );
                                     ui.with_layout(
                                         egui::Layout::right_to_left(Align::Center),
                                         |ui| {
@@ -803,6 +926,22 @@ impl App {
                                             {
                                                 enter_req = Some(false);
                                             }
+                                            ui.with_layout(
+                                                egui::Layout::left_to_right(Align::Center),
+                                                |ui| {
+                                                    ui.add(
+                                                        egui::Label::new(
+                                                            RichText::new(format!(
+                                                                "{}:{}",
+                                                                hit.path, hit.line
+                                                            ))
+                                                            .font(mono_medium(12.0))
+                                                            .color(pal.text),
+                                                        )
+                                                        .truncate(),
+                                                    );
+                                                },
+                                            );
                                         },
                                     );
                                 });
@@ -910,15 +1049,13 @@ impl App {
                 i.key_pressed(Key::Enter),
             )
         });
-        let Some(Peek::Pick(picker)) = self.peek.popup.as_mut() else {
+        let Some(mut popup) = self.peek.popup.take() else {
             return;
         };
-        if up {
-            picker.move_by(-1);
-        }
-        if down {
-            picker.move_by(1);
-        }
+        let Peek::Pick(ref mut picker) = popup else {
+            self.peek.popup = Some(popup);
+            return;
+        };
         let mut picked: Option<String> = None;
         let focus_picker = std::mem::take(&mut self.peek.focus_picker);
 
@@ -943,6 +1080,7 @@ impl App {
                 let resp = ui.add(
                     egui::TextEdit::singleline(&mut picker.query)
                         .id(egui::Id::unique("peek_picker_input"))
+                        .return_key(None)
                         .hint_text("Peek definition / references for symbol…")
                         .desired_width(f32::INFINITY)
                         .font(FontId::monospace(13.0)),
@@ -953,10 +1091,21 @@ impl App {
                 if resp.changed() {
                     picker.edited();
                 }
-                if enter {
-                    picked = picker.picked();
+                self.peek.ensure_picker_cache(picker);
+                let filtered = &self.peek.picker_cache;
+                if up {
+                    picker.selected = crate::nav::wrap_move(picker.selected, -1, filtered.len());
                 }
-                let filtered = picker.matches();
+                if down {
+                    picker.selected = crate::nav::wrap_move(picker.selected, 1, filtered.len());
+                }
+                if enter && !focus_picker {
+                    picked =
+                        match filtered.get(picker.selected.min(filtered.len().saturating_sub(1))) {
+                            Some((sym, _)) => Some(sym.clone()),
+                            None => picker.picked(),
+                        };
+                }
                 let picker_sel = picker.selected;
                 let picker_h = if filtered.is_empty() {
                     32.0
@@ -1018,8 +1167,8 @@ impl App {
         if let Some(sym) = picked {
             self.open_peek(&sym, PeekTab::Definitions);
             ctx.request_repaint();
-        } else if modal_resp.should_close() {
-            self.peek.popup = None;
+        } else if !modal_resp.should_close() {
+            self.peek.popup = Some(popup);
         }
     }
 }
@@ -1078,20 +1227,21 @@ fn highlighted_job(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ui::keys::CommandPalette;
 
     #[test]
     fn command_palette_evaluates_text_edit_before_enter_in_same_frame() {
         let ctx = egui::Context::default();
         let pal = Palette::GRAPHITE;
-        let mut cp = CommandPalette::new(true, "");
+        let mut cp = CachedPalette::new(true, "");
         let mut run_cmd = None;
         let mut focus_picker = true;
 
         // Frame 1: focus the TextEdit.
         let mut out1 = ctx.run_ui(egui::RawInput::default(), |ui| {
             let resp = ui.add(
-                egui::TextEdit::singleline(&mut cp.query).id(egui::Id::unique("test_cp_input")),
+                egui::TextEdit::singleline(&mut cp.inner.query)
+                    .id(egui::Id::unique("test_cp_input"))
+                    .return_key(None),
             );
             if std::mem::take(&mut focus_picker) {
                 resp.request_focus();
@@ -1099,7 +1249,7 @@ mod tests {
         });
         out1.textures_delta.clear();
 
-        // Frame 2: type "split" and press Enter in the exact same frame.
+        // Frame 2: type "toggle split" and press Enter in the exact same frame.
         let mut raw = egui::RawInput::default();
         raw.events.push(egui::Event::Text("toggle split".into()));
         raw.events.push(egui::Event::Key {
@@ -1112,7 +1262,9 @@ mod tests {
         let mut out2 = ctx.run_ui(raw, |ui| {
             let enter = ui.input(|i| i.key_pressed(Key::Enter));
             let resp = ui.add(
-                egui::TextEdit::singleline(&mut cp.query).id(egui::Id::unique("test_cp_input")),
+                egui::TextEdit::singleline(&mut cp.inner.query)
+                    .id(egui::Id::unique("test_cp_input"))
+                    .return_key(None),
             );
             if resp.changed() {
                 cp.edited();
@@ -1124,6 +1276,262 @@ mod tests {
         out2.textures_delta.clear();
         assert_eq!(run_cmd, Some(crate::ui::keys::Command::ToggleSplit));
         let _ = pal;
+    }
+
+    #[test]
+    fn command_palette_enter_does_not_bleed_into_peek_picker_same_frame() {
+        let dir = crate::testutil::repo("gui-enter-bleed");
+        std::fs::write(dir.join("a.rs"), "fn alpha() {}\n").unwrap();
+        crate::testutil::git(&dir, &["add", "a.rs"]);
+        crate::testutil::git(&dir, &["commit", "-qm", "init"]);
+        std::fs::write(dir.join("a.rs"), "fn alpha() { let beta = 1; }\n").unwrap();
+        let files = crate::diff::load(&dir, &crate::git::Source::Worktree, None).unwrap();
+        let mut r = crate::review::Review::new(files, false, crate::git::Source::Worktree);
+        r.prepare_fast(&dir);
+
+        let mut app = App::new_test(dir.to_path_buf(), r);
+        app.open_command_palette("Peek definition");
+        let ctx = egui::Context::default();
+        let pal = Palette::GRAPHITE;
+
+        // Frame 1: render palette so input gets focused and cache populates.
+        let mut out1 = ctx.run_ui(egui::RawInput::default(), |ui| {
+            app.command_palette_overlay(ui.ctx(), &pal);
+        });
+        out1.textures_delta.clear();
+
+        // Frame 2: press Enter to execute "Peek symbol" -> opens Peek::Pick, then run peek_overlay same frame.
+        let mut raw = egui::RawInput::default();
+        raw.events.push(egui::Event::Key {
+            key: Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+        let mut out2 = ctx.run_ui(raw, |ui| {
+            app.command_palette_overlay(ui.ctx(), &pal);
+            app.peek_overlay(ui.ctx(), &pal);
+        });
+        out2.textures_delta.clear();
+
+        assert!(
+            matches!(app.peek.popup, Some(Peek::Pick(_))),
+            "Enter from Command Palette must open Peek::Pick without auto-picking a symbol on the same frame"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn modal_inputs_keep_focus_on_enter_with_no_matches() {
+        let dir = crate::testutil::repo("gui-modal-focus");
+        std::fs::write(dir.join("a.rs"), "fn alpha() {}\n").unwrap();
+        crate::testutil::git(&dir, &["add", "a.rs"]);
+        crate::testutil::git(&dir, &["commit", "-qm", "init"]);
+        std::fs::write(dir.join("a.rs"), "fn alpha() { let beta = 1; }\n").unwrap();
+        let files = crate::diff::load(&dir, &crate::git::Source::Worktree, None).unwrap();
+        let mut r = crate::review::Review::new(files, false, crate::git::Source::Worktree);
+        r.prepare_fast(&dir);
+
+        let mut files = crate::diff::load(&dir, &crate::git::Source::Worktree, None).unwrap();
+        let pal = Palette::GRAPHITE;
+        for kind in [0u8, 1, 2] {
+            let ctx = egui::Context::default();
+            let r = crate::review::Review::new(
+                std::mem::take(&mut files),
+                false,
+                crate::git::Source::Worktree,
+            );
+            let mut app = App::new_test(dir.to_path_buf(), r);
+            if kind == 2 {
+                app.r.prepare_fast(&dir);
+            }
+            let expected_id = match kind {
+                0 => {
+                    app.open_command_palette("zzzz_no_match");
+                    egui::Id::unique("cmd_palette_input")
+                }
+                1 => {
+                    app.open_quick_open();
+                    app.quick_open.as_mut().unwrap().query = "zzzz_no_match".into();
+                    egui::Id::unique("quick_open_input")
+                }
+                _ => {
+                    app.trigger_peek_key();
+                    if let Some(Peek::Pick(p)) = app.peek.popup.as_mut() {
+                        p.query = "zzzz no match".into();
+                    }
+                    egui::Id::unique("peek_picker_input")
+                }
+            };
+            let run_one = |app: &mut App, raw: egui::RawInput| {
+                let mut out = ctx.run_ui(raw, |ui| match kind {
+                    0 => app.command_palette_overlay(ui.ctx(), &pal),
+                    1 => app.quick_open_overlay(ui.ctx(), &pal),
+                    _ => app.peek_overlay(ui.ctx(), &pal),
+                });
+                out.textures_delta.clear();
+            };
+            run_one(&mut app, egui::RawInput::default());
+            let mut raw = egui::RawInput::default();
+            raw.events.push(egui::Event::Key {
+                key: Key::Enter,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            });
+            run_one(&mut app, raw);
+            assert!(
+                ctx.memory(|m| m.has_focus(expected_id)),
+                "modal {kind} TextEdit must retain focus after Enter with no matches"
+            );
+            files = app.r.files;
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn peek_overlay_truncates_long_paths_and_keeps_right_links_in_row() {
+        let dir = crate::testutil::repo("gui-peek-truncate");
+        let ctx = egui::Context::default();
+        let pal = Palette::GRAPHITE;
+        let mut app = App::new_test(
+            dir.to_path_buf(),
+            crate::review::Review::new(vec![], false, crate::git::Source::Worktree),
+        );
+        let long_sym = "very_long_symbol_name_".repeat(6);
+        let long_path = "deep/nested/directory/structure/".repeat(4) + "file.rs";
+        let hit = PeekHit {
+            path: long_path.clone(),
+            line: 42,
+            text: "fn test() {}".into(),
+            snippet: vec![(42, "fn test() {}".into())],
+            is_def: true,
+            diff_loc: Some((0, 0, Some(0))),
+        };
+        app.peek.popup = Some(Peek::View {
+            tab: PeekTab::Definitions,
+            selected: 0,
+            result: crate::nav::PeekResult {
+                symbol: long_sym,
+                defs: vec![hit],
+                refs: vec![],
+                truncated: true,
+            },
+        });
+        let raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(720.0, 500.0))),
+            ..Default::default()
+        };
+        let mut out1 = ctx.run_ui(raw.clone(), |ui| {
+            app.peek_overlay(ui.ctx(), &pal);
+        });
+        out1.textures_delta.clear();
+        let mut out = ctx.run_ui(raw, |ui| {
+            app.peek_overlay(ui.ctx(), &pal);
+        });
+        out.textures_delta.clear();
+
+        // Check that Esc close, Open in editor (e), Jump to diff (Enter), and in diff all remain within screen bounds [0, 720].
+        let mut found_esc = false;
+        let mut found_editor = false;
+        let mut found_in_diff = false;
+        fn walk(
+            shape: &egui::Shape,
+            found_esc: &mut bool,
+            found_editor: &mut bool,
+            found_in_diff: &mut bool,
+        ) {
+            match shape {
+                egui::Shape::Text(t) => {
+                    let s = t.galley.text();
+                    let r = t.visual_bounding_rect();
+                    if s.contains("Esc close") {
+                        *found_esc = true;
+                        assert!(r.right() <= 720.0, "Esc close pushed off-row: {r:?}");
+                    }
+                    if s.contains("Open in editor") {
+                        *found_editor = true;
+                        assert!(r.right() <= 720.0, "Open in editor pushed off-row: {r:?}");
+                    }
+                    if s == "in diff" {
+                        *found_in_diff = true;
+                        assert!(r.right() <= 720.0, "in diff badge pushed off-row: {r:?}");
+                    }
+                }
+                egui::Shape::Vec(v) => {
+                    for s in v {
+                        walk(s, found_esc, found_editor, found_in_diff);
+                    }
+                }
+                _ => {}
+            }
+        }
+        for cs in &out.shapes {
+            walk(
+                &cs.shape,
+                &mut found_esc,
+                &mut found_editor,
+                &mut found_in_diff,
+            );
+        }
+        assert!(found_esc && found_editor && found_in_diff);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn command_palette_and_peek_picker_cache_matches_per_query() {
+        let dir = crate::testutil::repo("gui-overlay-cache");
+        let ctx = egui::Context::default();
+        let pal = Palette::GRAPHITE;
+        let mut app = App::new_test(
+            dir.to_path_buf(),
+            crate::review::Review::new(vec![], false, crate::git::Source::Worktree),
+        );
+        app.open_command_palette("");
+        for i in 0..3 {
+            let mut raw = egui::RawInput::default();
+            if i > 0 {
+                raw.events.push(egui::Event::Key {
+                    key: Key::ArrowDown,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                });
+            }
+            let mut out = ctx.run_ui(raw, |ui| {
+                app.command_palette_overlay(ui.ctx(), &pal);
+            });
+            out.textures_delta.clear();
+        }
+        assert_eq!(app.cmd_palette.as_ref().unwrap().recompute_count, 1);
+
+        app.cmd_palette = None;
+        app.peek.popup = Some(Peek::Pick(crate::nav::PeekPicker {
+            query: String::new(),
+            selected: 0,
+            candidates: vec!["alpha".into(), "beta".into(), "gamma".into()],
+        }));
+        for i in 0..3 {
+            let mut raw = egui::RawInput::default();
+            if i > 0 {
+                raw.events.push(egui::Event::Key {
+                    key: Key::ArrowDown,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                });
+            }
+            let mut out = ctx.run_ui(raw, |ui| {
+                app.peek_overlay(ui.ctx(), &pal);
+            });
+            out.textures_delta.clear();
+        }
+        assert_eq!(app.peek.picker_recompute_count, 1);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

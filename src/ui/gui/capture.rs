@@ -3,6 +3,7 @@
 
 use eframe::egui::{self, Event, Key, Modifiers};
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 
 /// `VERDICT_SCREENSHOT=out.png` opens the review, presses the keys in `VERDICT_KEYS`
 /// once highlighting is done, saves the window as a PNG and closes without
@@ -20,6 +21,7 @@ pub(super) struct Capture {
     /// Frames drawn after the last step, to let focus and scrolling settle.
     settled: usize,
     requested: bool,
+    error: Arc<Mutex<Option<String>>>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -45,7 +47,12 @@ impl Capture {
             frames: 0,
             settled: 0,
             requested: false,
+            error: Arc::new(Mutex::new(None)),
         })
+    }
+
+    pub(super) fn error_handle(&self) -> Arc<Mutex<Option<String>>> {
+        Arc::clone(&self.error)
     }
 
     /// Ready once every file is highlighted, or after a while regardless.
@@ -92,18 +99,29 @@ impl Capture {
         self.requested = true;
         let path = self.path.clone();
         let ctx2 = ctx.clone();
+        let err_slot = Arc::clone(&self.error);
         ctx.request_screenshot(move |img| {
-            match write_png(&path, &img) {
-                Ok(()) => eprintln!("verdict: screenshot saved to {}", path.display()),
-                Err(e) => eprintln!(
-                    "verdict: can't save the screenshot to {}: {e}",
-                    path.display()
-                ),
-            }
+            handle_screenshot_result(&path, write_png(&path, &img), &err_slot);
             ctx2.send_viewport_cmd(egui::ViewportCommand::Close);
             ctx2.request_repaint();
         });
         ctx.request_repaint();
+    }
+}
+
+fn handle_screenshot_result(
+    path: &std::path::Path,
+    res: Result<(), String>,
+    error_slot: &Mutex<Option<String>>,
+) {
+    match res {
+        Ok(()) => eprintln!("verdict: screenshot saved to {}", path.display()),
+        Err(e) => {
+            let msg = format!("can't save the screenshot to {}: {e}", path.display());
+            if let Ok(mut guard) = error_slot.lock() {
+                *guard = Some(msg);
+            }
+        }
     }
 }
 
@@ -133,8 +151,7 @@ fn parse_steps(s: &str) -> Result<Vec<Step>, String> {
 }
 
 fn write_png(path: &std::path::Path, img: &egui::ColorImage) -> Result<(), String> {
-    let fail = |e: &dyn std::fmt::Display| format!("{}: {e}", path.display());
-    let file = std::fs::File::create(path).map_err(|e| fail(&e))?;
+    let file = std::fs::File::create(path).map_err(|e| e.to_string())?;
     let mut enc = png::Encoder::new(
         std::io::BufWriter::new(file),
         img.size[0] as u32,
@@ -147,8 +164,8 @@ fn write_png(path: &std::path::Path, img: &egui::ColorImage) -> Result<(), Strin
         .iter()
         .flat_map(eframe::egui::Color32::to_srgba_unmultiplied)
         .collect();
-    let mut w = enc.write_header().map_err(|e| fail(&e))?;
-    w.write_image_data(&data).map_err(|e| fail(&e))
+    let mut w = enc.write_header().map_err(|e| e.to_string())?;
+    w.write_image_data(&data).map_err(|e| e.to_string())
 }
 
 #[cfg(test)]
@@ -172,5 +189,29 @@ mod tests {
         );
         assert!(parse_steps("Ctrl+Enter").is_err());
         assert!(parse_steps(r#""open"#).is_err());
+    }
+
+    #[test]
+    fn screenshot_write_error_sets_error_without_duplicating_path() {
+        let bad_path = std::env::temp_dir()
+            .join("verdict_nonexistent_dir_for_capture_test")
+            .join("out.png");
+        let img = egui::ColorImage::new([1, 1], vec![egui::Color32::BLACK]);
+        let res = write_png(&bad_path, &img);
+        assert!(res.is_err());
+
+        let err_slot = Mutex::new(None);
+        handle_screenshot_result(&bad_path, res, &err_slot);
+        let msg = err_slot
+            .lock()
+            .unwrap()
+            .take()
+            .expect("screenshot write failure must record error for non-zero exit");
+        let needle = bad_path.display().to_string();
+        assert_eq!(
+            msg.matches(&needle).count(),
+            1,
+            "error message should contain path exactly once: {msg}"
+        );
     }
 }

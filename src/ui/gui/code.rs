@@ -228,9 +228,10 @@ fn drag_row_in_segment(
 
 /// Vertical layout of rows in a diff block: uniform height when unwrapped, or
 /// per-row cumulative offsets when soft-wrapped.
+#[derive(Clone)]
 enum RowLayout {
     Uniform(f32),
-    Variable(Vec<f32>),
+    Variable(Arc<Vec<f32>>),
 }
 
 impl RowLayout {
@@ -594,7 +595,7 @@ fn wrapped_layout(
         y += content_h(row, vpad).max(c.row_h);
         tops.push(y);
     }
-    RowLayout::Variable(tops)
+    RowLayout::Variable(Arc::new(tops))
 }
 
 /// Where to scroll for the line cursor, or else for the active search match, which is
@@ -643,6 +644,7 @@ fn paint_code_row(
             p,
             origin,
             &galley,
+            &b.lines[at.li].text,
             search,
             c.active_nth.filter(|_| c.active_match == Some(at.li)),
             pal,
@@ -709,15 +711,41 @@ fn diff_lines(
         .then(|| (width - gutter_w - 10.0 - code_dx - 12.0).max(40.0));
     let cache = galley_cache(ui.ctx());
     let layout = if let Some(ww) = wrap_w {
-        let painter = ui.painter();
-        wrapped_layout(c, rows.len(), |row, vpad| {
-            rows[row].0.map_or(0.0, |li| {
-                shape_line(painter, &lines[li], c, &cache, Some(ww))
-                    .size()
-                    .y
-                    + vpad
-            })
-        })
+        let wrap_px = ww.max(1.0).round() as u32;
+        let layout_id = egui::Id::unique((
+            "verdict_wrap_layout_u",
+            c.id_salt.0,
+            c.id_salt.1,
+            rows.first().copied(),
+        ));
+        let key = (
+            cache_gen(ui.ctx()),
+            lines.as_ptr() as usize,
+            lines.len(),
+            rows.len(),
+            c.row_h.to_bits(),
+            c.mono.size.to_bits(),
+            wrap_px,
+        );
+        if let Some((k, cached)) = ui.ctx().data(|d| {
+            d.get_temp::<((u64, usize, usize, usize, u32, u32, u32), RowLayout)>(layout_id)
+        }) && k == key
+        {
+            cached
+        } else {
+            let painter = ui.painter();
+            let computed = wrapped_layout(c, rows.len(), |row, vpad| {
+                rows[row].0.map_or(0.0, |li| {
+                    shape_line(painter, &lines[li], c, &cache, Some(ww))
+                        .size()
+                        .y
+                        + vpad
+                })
+            });
+            ui.ctx()
+                .data_mut(|d| d.insert_temp(layout_id, (key, computed.clone())));
+            computed
+        }
     } else {
         RowLayout::Uniform(c.row_h)
     };
@@ -1270,6 +1298,15 @@ fn split_code(
     (code_resp, sel_active)
 }
 
+#[derive(Clone, Copy, Default)]
+struct SharedHScroll {
+    offset: f32,
+    cmd_frame: u64,
+    cmd_base: f32,
+    /// A pane has already taken this frame's left move into `offset`.
+    cmd_left_seen: bool,
+}
+
 /// Show `add` in a horizontal scroll area `widths.0` wide that scrolls `widths.1` at
 /// most. It keeps in step with the other segments of the same side, or of the whole
 /// file when the hunk's `sync_scroll` is on, and `h` / `l` / `0` move it. `seg_id`
@@ -1289,16 +1326,28 @@ fn synced_hscroll<R>(
     } else {
         egui::Id::unique(("split_hscroll_shared", fi, hi, is_right))
     };
-    let shared = ui
+    let mut state = ui
         .ctx()
-        .data(|d| d.get_temp::<f32>(shared_id))
-        .unwrap_or(0.0);
-    let prev = ui.ctx().data(|d| d.get_temp::<f32>(seg_id)).unwrap_or(0.0);
-    let cmd_target = c.hscroll_cmd.map(|cmd| match cmd {
-        HScrollCmd::Delta(dx) => (prev + dx).clamp(0.0, max_scroll),
-        HScrollCmd::Home => 0.0,
+        .data(|d| d.get_temp::<SharedHScroll>(shared_id))
+        .unwrap_or_default();
+    let frame = ui.ctx().cumulative_frame_nr();
+    let cmd_target = c.hscroll_cmd.map(|cmd| {
+        if state.cmd_frame != frame {
+            state.cmd_frame = frame;
+            state.cmd_base = state.offset;
+            state.cmd_left_seen = false;
+        }
+        let desired = match cmd {
+            HScrollCmd::Delta(dx) => (state.cmd_base + dx).max(0.0),
+            HScrollCmd::Home => 0.0,
+        };
+        desired.clamp(0.0, max_scroll)
     });
-    let synced_target = shared.clamp(0.0, max_scroll);
+    if c.hscroll_cmd.is_some() {
+        ui.ctx().data_mut(|d| d.insert_temp(shared_id, state));
+    }
+    let prev = ui.ctx().data(|d| d.get_temp::<f32>(seg_id)).unwrap_or(0.0);
+    let synced_target = state.offset.clamp(0.0, max_scroll);
     let mut area = egui::ScrollArea::horizontal()
         .id_salt(("split_x", salt))
         .max_width(view_w)
@@ -1312,18 +1361,53 @@ fn synced_hscroll<R>(
     let cur = scroll_out.state.clamped_offset().x;
     paint_hscroll_fades(ui.painter(), scroll_out.inner_rect, cur, max_scroll, c.pal);
     ui.ctx().data_mut(|d| d.insert_temp(seg_id, cur));
-    if should_publish_hscroll(cur, prev, synced_target, cmd_target.is_some()) {
-        ui.ctx().data_mut(|d| d.insert_temp(shared_id, cur));
+    let changed = update_shared_hscroll(&mut state, cur, prev, synced_target, c.hscroll_cmd);
+    if changed || c.hscroll_cmd.is_some() {
+        ui.ctx().data_mut(|d| d.insert_temp(shared_id, state));
+    }
+    if changed {
         ui.ctx().request_repaint();
     }
     scroll_out.inner
 }
 
-/// Whether `synced_hscroll` should publish `cur` back to the shared scroll offset:
-/// only when the pane actually moved away from `prev` and wasn't simply clamped to
-/// `synced_target` during a sync from a wider sibling.
-fn should_publish_hscroll(cur: f32, prev: f32, synced_target: f32, from_cmd: bool) -> bool {
-    (cur - prev).abs() > 0.5 && (from_cmd || (cur - synced_target).abs() > 0.5)
+/// Update `state.offset` after rendering a synced pane; returns `true` when `state` changed.
+fn update_shared_hscroll(
+    state: &mut SharedHScroll,
+    cur: f32,
+    prev: f32,
+    synced_target: f32,
+    cmd: Option<HScrollCmd>,
+) -> bool {
+    let before = state.offset;
+    match cmd {
+        Some(HScrollCmd::Home) => {
+            state.offset = 0.0;
+        }
+        Some(HScrollCmd::Delta(dx)) if dx > 0.0 => {
+            if cur > state.offset + 0.5 {
+                state.offset = cur;
+            }
+        }
+        // Each pane clamps the move to its own width, so the shared offset becomes the
+        // furthest any pane reached this frame. A wider hunk off screen can't hold it
+        // above what the visible panes can show, which would make `h` do nothing.
+        Some(HScrollCmd::Delta(dx)) if dx < 0.0 => {
+            state.offset = if state.cmd_left_seen {
+                state.offset.max(cur)
+            } else {
+                cur
+            };
+            state.cmd_left_seen = true;
+        }
+        Some(HScrollCmd::Delta(_)) => {}
+        None => {
+            if (cur - prev).abs() > 0.5 && (cur - synced_target).abs() > 0.5 {
+                state.offset = cur;
+            }
+        }
+    }
+    (state.offset - before).abs() > 0.5
 }
 
 /// Side-by-side rows: each half has its own fixed line-number gutter, independent
@@ -1351,19 +1435,46 @@ fn split_lines(
         .then(|| (right_w - num_w - 10.0 - code_dx - 12.0).max(40.0));
 
     let layout = if let (Some(lw), Some(rw)) = (left_wrap_w, right_wrap_w) {
-        let painter = ui.painter();
-        let h = |li: Option<usize>, ww: f32, vpad: f32| {
-            li.map_or(0.0, |li| {
-                shape_line(painter, &lines[li], c, &cache, Some(ww))
-                    .size()
-                    .y
-                    + vpad
-            })
-        };
-        wrapped_layout(c, pairs.len(), |row, vpad| {
-            let (left, right) = pairs[row];
-            h(left, lw, vpad).max(h(right, rw, vpad))
-        })
+        let lw_px = lw.max(1.0).round() as u32;
+        let rw_px = rw.max(1.0).round() as u32;
+        let layout_id = egui::Id::unique((
+            "verdict_wrap_layout_s",
+            c.id_salt.0,
+            c.id_salt.1,
+            pairs.first().copied(),
+        ));
+        let key = (
+            cache_gen(ui.ctx()),
+            lines.as_ptr() as usize,
+            lines.len(),
+            pairs.len(),
+            c.row_h.to_bits(),
+            c.mono.size.to_bits(),
+            (lw_px, rw_px),
+        );
+        if let Some((k, cached)) = ui.ctx().data(|d| {
+            d.get_temp::<((u64, usize, usize, usize, u32, u32, (u32, u32)), RowLayout)>(layout_id)
+        }) && k == key
+        {
+            cached
+        } else {
+            let painter = ui.painter();
+            let h = |li: Option<usize>, ww: f32, vpad: f32| {
+                li.map_or(0.0, |li| {
+                    shape_line(painter, &lines[li], c, &cache, Some(ww))
+                        .size()
+                        .y
+                        + vpad
+                })
+            };
+            let computed = wrapped_layout(c, pairs.len(), |row, vpad| {
+                let (left, right) = pairs[row];
+                h(left, lw, vpad).max(h(right, rw, vpad))
+            });
+            ui.ctx()
+                .data_mut(|d| d.insert_temp(layout_id, (key, computed.clone())));
+            computed
+        }
     } else {
         RowLayout::Uniform(c.row_h)
     };
@@ -1712,6 +1823,7 @@ fn handle_code_selection(
 
     // Record right-click target for the context menu, replacing the last one even when
     // this click missed the code, so the menu never offers a stale identifier or line.
+    let target_id = context_target_id(block_id, pane);
     if resp.secondary_clicked() {
         let (line, ident) = match resp
             .interact_pointer_pos()
@@ -1729,18 +1841,27 @@ fn handle_code_selection(
             None => (None, None),
         };
         ctx.data_mut(|d| {
-            d.insert_temp(
-                context_target_id(block_id, pane),
-                ContextTarget {
-                    fi: c.id_salt.0,
-                    line,
-                    ident,
-                },
-            );
+            if ident.is_some() || line.is_some() {
+                d.insert_temp(
+                    target_id,
+                    ContextTarget {
+                        fi: c.id_salt.0,
+                        line,
+                        ident,
+                    },
+                );
+            } else {
+                d.remove::<ContextTarget>(target_id);
+            }
         });
     }
 
-    code_context_menu(resp, context_target_id(block_id, pane));
+    if ctx
+        .data(|d| d.get_temp::<ContextTarget>(target_id))
+        .is_some_and(|t| t.ident.is_some() || t.line.is_some())
+    {
+        code_context_menu(resp, target_id);
+    }
     copy_selection(ui, b, row_count, &row_line);
     consumed
 }
@@ -1887,18 +2008,46 @@ fn galley_range_rects(
     rects
 }
 
+/// Map raw line character ranges (from [`crate::search::CompiledSearch`]) to
+/// tab-expanded galley character indices (`'\t'` expands to 4 spaces in [`shape_line`]).
+fn search_ranges_in_galley(
+    raw_text: &str,
+    search: &crate::search::CompiledSearch,
+) -> Vec<(usize, usize)> {
+    let raw_ranges = search.find_char_ranges(raw_text);
+    if raw_ranges.is_empty() || !raw_text.as_bytes().contains(&b'\t') {
+        return raw_ranges;
+    }
+    let mut map = Vec::with_capacity(raw_text.chars().count() + 1);
+    let mut exp = 0usize;
+    map.push(0);
+    for ch in raw_text.chars() {
+        exp += if ch == '\t' { 4 } else { 1 };
+        map.push(exp);
+    }
+    raw_ranges
+        .into_iter()
+        .map(|(c0, c1)| {
+            (
+                map.get(c0).copied().unwrap_or(exp),
+                map.get(c1).copied().unwrap_or(exp),
+            )
+        })
+        .collect()
+}
+
 /// Paint amber highlights over every match of `search` in `galley`, the `current`th
 /// one stronger and outlined.
 fn paint_search_matches(
     p: &egui::Painter,
     text_origin: egui::Pos2,
     galley: &egui::Galley,
+    raw_text: &str,
     search: &crate::search::CompiledSearch,
     current: Option<usize>,
     pal: &Palette,
 ) {
-    for (i, (c0, c1)) in search
-        .find_char_ranges(galley.text())
+    for (i, (c0, c1)) in search_ranges_in_galley(raw_text, search)
         .into_iter()
         .enumerate()
     {
@@ -2234,7 +2383,7 @@ mod tests {
 
     #[test]
     fn variable_row_layout_maps_y_and_visible_range() {
-        let layout = RowLayout::Variable(vec![0.0, 20.0, 60.0, 80.0]);
+        let layout = RowLayout::Variable(std::sync::Arc::new(vec![0.0, 20.0, 60.0, 80.0]));
         assert_eq!(layout.total_h(3), 80.0);
         assert_eq!(layout.row_at_y(0.0, 3), 0);
         assert_eq!(layout.row_at_y(19.9, 3), 0);
@@ -2391,12 +2540,57 @@ mod tests {
 
     #[test]
     fn synced_hscroll_narrow_sibling_clamping_does_not_overwrite_shared() {
+        let mut state = super::SharedHScroll {
+            offset: 100.0,
+            cmd_frame: 1,
+            cmd_base: 100.0,
+            cmd_left_seen: false,
+        };
         // Shared jumped to 300, narrow sibling clamped to max_scroll = 100 (from prev = 0).
-        assert!(!super::should_publish_hscroll(100.0, 0.0, 100.0, false));
-        // User scrolls narrow sibling left to 40 -> publishes.
-        assert!(super::should_publish_hscroll(40.0, 100.0, 100.0, false));
-        // Explicit keyboard command moving to 100 -> publishes.
-        assert!(super::should_publish_hscroll(100.0, 0.0, 100.0, true));
+        assert!(!super::update_shared_hscroll(
+            &mut state, 100.0, 0.0, 100.0, None
+        ));
+        // User scrolls narrow sibling left to 40 -> updates shared offset.
+        assert!(super::update_shared_hscroll(
+            &mut state, 40.0, 100.0, 100.0, None
+        ));
+        assert_eq!(state.offset, 40.0);
+        // Explicit keyboard Delta(+64) moving to 104 -> updates shared offset.
+        assert!(super::update_shared_hscroll(
+            &mut state,
+            104.0,
+            40.0,
+            40.0,
+            Some(super::HScrollCmd::Delta(64.0)),
+        ));
+        assert_eq!(state.offset, 104.0);
+    }
+
+    #[test]
+    fn synced_hscroll_left_move_is_not_held_by_an_offscreen_wider_hunk() {
+        // A wide hunk, now off screen, left the shared offset at 500; the visible
+        // panes can scroll to 300 at most.
+        let mut state = super::SharedHScroll {
+            offset: 500.0,
+            cmd_frame: 1,
+            cmd_base: 500.0,
+            cmd_left_seen: false,
+        };
+        let left = Some(super::HScrollCmd::Delta(-40.0));
+        // Both visible panes clamp the target of 460 to 300.
+        super::update_shared_hscroll(&mut state, 300.0, 300.0, 300.0, left);
+        super::update_shared_hscroll(&mut state, 300.0, 300.0, 300.0, left);
+        assert_eq!(
+            state.offset, 300.0,
+            "the next `h` must start from what is shown"
+        );
+
+        // Next press moves both panes on to 260 instead of stalling at 300.
+        state.cmd_base = state.offset;
+        state.cmd_left_seen = false;
+        super::update_shared_hscroll(&mut state, 260.0, 300.0, 300.0, left);
+        super::update_shared_hscroll(&mut state, 260.0, 300.0, 300.0, left);
+        assert_eq!(state.offset, 260.0);
     }
 
     fn run_frame(ctx: &egui::Context, input: egui::RawInput, f: impl FnMut(&mut egui::Ui)) {
@@ -2636,5 +2830,353 @@ mod tests {
             });
         });
         assert_eq!(split_out, Some((0, false)));
+    }
+
+    #[test]
+    fn synced_hscroll_does_not_snap_wider_pane_back_to_narrower_max_scroll() {
+        let ctx = egui::Context::default();
+        let pal = crate::ui::gui::theme::Palette::GRAPHITE;
+        let mut c = super::HunkCtx {
+            pal: &pal,
+            hl: None,
+            selected: true,
+            row_h: 20.0,
+            char_w: 8.0,
+            digits: 3,
+            widest: 100.0,
+            content_w: 600.0,
+            mono: &egui::FontId::monospace(13.0),
+            label: None,
+            file_reason: false,
+            focus_note: false,
+            split: true,
+            split_ratio: 0.5,
+            wrap: false,
+            sync_scroll: true,
+            hscroll_cmd: None,
+            gap: false,
+            picked: None,
+            cursor: None,
+            scroll_to_cursor: false,
+            focus_comment: None,
+            pinned_h: 0.0,
+            pin_y: 0.0,
+            note_hidden: false,
+            notes: Vec::new(),
+            notes_expanded: false,
+            reasons: &[],
+            id_salt: (0, 0),
+            search: None,
+            search_lines: &[],
+            active_match: None,
+            active_nth: None,
+            scroll_to_match: false,
+            highlight_ident: None,
+            collapsed: false,
+            mechanical_banner: None,
+            can_split: false,
+            suggest_label: None,
+            suggest_editing: None,
+            focus_suggest: false,
+        };
+
+        let seg_wide = egui::Id::unique("test_seg_wide");
+        let seg_narrow = egui::Id::unique("test_seg_narrow");
+        let shared_id = egui::Id::unique(("split_hscroll_file", 0usize));
+
+        let mut run_step = |cmd: Option<super::HScrollCmd>| {
+            c.hscroll_cmd = cmd;
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    super::synced_hscroll(
+                        ui,
+                        &c,
+                        seg_wide,
+                        (0, 0, None, false),
+                        (200.0, 500.0),
+                        |ui| {
+                            ui.allocate_exact_size(egui::vec2(700.0, 20.0), egui::Sense::hover());
+                        },
+                    );
+                    super::synced_hscroll(
+                        ui,
+                        &c,
+                        seg_narrow,
+                        (0, 0, None, true),
+                        (200.0, 100.0),
+                        |ui| {
+                            ui.allocate_exact_size(egui::vec2(300.0, 20.0), egui::Sense::hover());
+                        },
+                    );
+                });
+            });
+            out.textures_delta.clear();
+        };
+
+        // Step 1 & 2: two Delta(+64) commands -> wider reaches 128, narrower clamps at 100.
+        run_step(Some(super::HScrollCmd::Delta(64.0)));
+        run_step(Some(super::HScrollCmd::Delta(64.0)));
+        // Step 3: idle frame must NOT snap wider pane back to 100.
+        run_step(None);
+        let wide_off = ctx.data(|d| d.get_temp::<f32>(seg_wide)).unwrap_or(0.0);
+        let narrow_off = ctx.data(|d| d.get_temp::<f32>(seg_narrow)).unwrap_or(0.0);
+        let shared = ctx
+            .data(|d| d.get_temp::<super::SharedHScroll>(shared_id))
+            .unwrap();
+        assert!((wide_off - 128.0).abs() < 1.0, "wide_off={wide_off}");
+        assert!((narrow_off - 100.0).abs() < 1.0, "narrow_off={narrow_off}");
+        assert!(
+            (shared.offset - 128.0).abs() < 1.0,
+            "shared={}",
+            shared.offset
+        );
+
+        // Step 4: scroll right once more to 192, then scroll left by 64 -> wider goes to 128 (not 36).
+        run_step(Some(super::HScrollCmd::Delta(64.0)));
+        run_step(Some(super::HScrollCmd::Delta(-64.0)));
+        run_step(None);
+        let wide_after_left = ctx.data(|d| d.get_temp::<f32>(seg_wide)).unwrap_or(0.0);
+        assert!(
+            (wide_after_left - 128.0).abs() < 1.0,
+            "scrolling left from 192 must land wider pane at 128, got {wide_after_left}"
+        );
+    }
+
+    #[test]
+    fn wrapped_large_file_caches_layout_without_thrashing_galley_cache() {
+        let ctx = egui::Context::default();
+        let pal = crate::ui::gui::theme::Palette::GRAPHITE;
+        let lines: Vec<DLine> = (0..4500)
+            .map(|i| DLine::new(Kind::Ctx, Some(i + 1), Some(i + 1), format!("line {i}")))
+            .collect();
+        let rows: Vec<crate::diff::Pair> = (0..lines.len()).map(|i| (Some(i), Some(i))).collect();
+        let commented = vec![false; lines.len()];
+        let mono = egui::FontId::monospace(13.0);
+        let c = super::HunkCtx {
+            pal: &pal,
+            hl: None,
+            selected: false,
+            row_h: 20.0,
+            char_w: 8.0,
+            digits: 4,
+            widest: 20.0,
+            content_w: 400.0,
+            mono: &mono,
+            label: None,
+            file_reason: false,
+            focus_note: false,
+            split: false,
+            split_ratio: 0.5,
+            wrap: true,
+            sync_scroll: false,
+            hscroll_cmd: None,
+            gap: false,
+            picked: None,
+            cursor: None,
+            scroll_to_cursor: false,
+            focus_comment: None,
+            pinned_h: 0.0,
+            pin_y: 0.0,
+            note_hidden: false,
+            notes: Vec::new(),
+            notes_expanded: false,
+            reasons: &[],
+            id_salt: (0, 0),
+            search: None,
+            search_lines: &[],
+            active_match: None,
+            active_nth: None,
+            scroll_to_match: false,
+            highlight_ident: None,
+            collapsed: false,
+            mechanical_banner: None,
+            can_split: false,
+            suggest_label: None,
+            suggest_editing: None,
+            focus_suggest: false,
+        };
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::pos2(0.0, 0.0),
+                egui::vec2(500.0, 200.0),
+            )),
+            ..Default::default()
+        };
+        // Frame 1: builds layout and populates visible rows.
+        let mut out1 = ctx.run_ui(raw.clone(), |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                let _ = super::diff_lines(ui, &lines, &rows, &c, &commented, (true, true));
+            });
+        });
+        out1.textures_delta.clear();
+
+        // Clear galley cache, then insert one sentinel entry to verify Frame 2 doesn't evict it.
+        let cache = super::galley_cache(&ctx);
+        {
+            let mut map = cache.0.lock().unwrap();
+            map.clear();
+        }
+        // Frame 2: layout is cached, so only visible rows (~10) are shaped, never 4500.
+        let mut out2 = ctx.run_ui(raw.clone(), |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                let _ = super::diff_lines(ui, &lines, &rows, &c, &commented, (true, true));
+            });
+        });
+        out2.textures_delta.clear();
+        let entries = cache.0.lock().unwrap().len();
+        assert!(
+            entries < 200,
+            "Frame 2 must only shape visible wrapped rows (got {entries} cached galleys)"
+        );
+
+        // Also verify split_lines with >2048 wrapped split rows caches RowLayout and avoids thrashing.
+        let split_lines_vec: Vec<DLine> = (0..2200)
+            .flat_map(|i| {
+                [
+                    DLine::new(Kind::Del, Some(i + 1), None, format!("old {i}")),
+                    DLine::new(Kind::Add, None, Some(i + 1), format!("new {i}")),
+                ]
+            })
+            .collect();
+        let split_pairs: Vec<crate::diff::Pair> =
+            (0..2200).map(|i| (Some(i * 2), Some(i * 2 + 1))).collect();
+        let split_commented = vec![false; split_lines_vec.len()];
+        let c_split = super::HunkCtx { split: true, ..c };
+        let mut out_s1 = ctx.run_ui(raw.clone(), |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                let _ = super::split_lines(
+                    ui,
+                    &split_lines_vec,
+                    &split_pairs,
+                    &c_split,
+                    &split_commented,
+                    (true, true),
+                );
+            });
+        });
+        out_s1.textures_delta.clear();
+        cache.0.lock().unwrap().clear();
+        let mut out_s2 = ctx.run_ui(raw, |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                let _ = super::split_lines(
+                    ui,
+                    &split_lines_vec,
+                    &split_pairs,
+                    &c_split,
+                    &split_commented,
+                    (true, true),
+                );
+            });
+        });
+        out_s2.textures_delta.clear();
+        let split_entries = cache.0.lock().unwrap().len();
+        assert!(
+            split_entries < 200,
+            "Frame 2 split_lines must only shape visible wrapped rows (got {split_entries} cached galleys)"
+        );
+    }
+
+    #[test]
+    fn tab_expansion_does_not_diverge_search_matches_from_recompute() {
+        let opts = crate::search::SearchOpts::default();
+        let raw = "\tfoo\tbar";
+        // Searching for 4 spaces must NOT match a literal tab, matching Search::recompute.
+        let spaces = crate::search::CompiledSearch::compile("    ", opts)
+            .unwrap()
+            .unwrap();
+        assert!(super::search_ranges_in_galley(raw, &spaces).is_empty());
+
+        // Searching for "\tbar" matches raw range 4..8 -> expanded galley range 7..14.
+        let tab_bar = crate::search::CompiledSearch::compile("\tbar", opts)
+            .unwrap()
+            .unwrap();
+        assert_eq!(super::search_ranges_in_galley(raw, &tab_bar), vec![(7, 14)]);
+    }
+
+    #[test]
+    fn right_click_on_gutter_or_empty_filler_does_not_open_empty_context_menu() {
+        let ctx = egui::Context::default();
+        let pal = crate::ui::gui::theme::Palette::GRAPHITE;
+        let mono = egui::FontId::monospace(13.0);
+        let lines = vec![DLine::new(Kind::Add, None, Some(1), "added".into())];
+        let pairs = vec![(None, Some(0))];
+        let commented = vec![false];
+        let c = super::HunkCtx {
+            pal: &pal,
+            hl: None,
+            selected: false,
+            row_h: 20.0,
+            char_w: 8.0,
+            digits: 3,
+            widest: 10.0,
+            content_w: 500.0,
+            mono: &mono,
+            label: None,
+            file_reason: false,
+            focus_note: false,
+            split: true,
+            split_ratio: 0.5,
+            wrap: false,
+            sync_scroll: false,
+            hscroll_cmd: None,
+            gap: false,
+            picked: None,
+            cursor: None,
+            scroll_to_cursor: false,
+            focus_comment: None,
+            pinned_h: 0.0,
+            pin_y: 0.0,
+            note_hidden: false,
+            notes: Vec::new(),
+            notes_expanded: false,
+            reasons: &[],
+            id_salt: (0, 0),
+            search: None,
+            search_lines: &[],
+            active_match: None,
+            active_nth: None,
+            scroll_to_match: false,
+            highlight_ident: None,
+            collapsed: false,
+            mechanical_banner: None,
+            can_split: false,
+            suggest_label: None,
+            suggest_editing: None,
+            focus_suggest: false,
+        };
+        let mut left_filler_pos = egui::pos2(120.0, 10.0);
+        let mut out1 = ctx.run_ui(egui::RawInput::default(), |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                let top = ui.cursor().min;
+                left_filler_pos = egui::pos2(top.x + 120.0, top.y + 10.0);
+                let _ = super::split_lines(ui, &lines, &pairs, &c, &commented, (true, true));
+            });
+        });
+        out1.textures_delta.clear();
+
+        let mut raw = egui::RawInput::default();
+        raw.events.push(egui::Event::PointerMoved(left_filler_pos));
+        raw.events.push(egui::Event::PointerButton {
+            pos: left_filler_pos,
+            button: egui::PointerButton::Secondary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        });
+        raw.events.push(egui::Event::PointerButton {
+            pos: left_filler_pos,
+            button: egui::PointerButton::Secondary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+        let mut out2 = ctx.run_ui(raw.clone(), |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                let _ = super::split_lines(ui, &lines, &pairs, &c, &commented, (true, true));
+            });
+        });
+        out2.textures_delta.clear();
+        assert!(
+            !egui::Popup::is_any_open(&ctx),
+            "right-clicking empty split filler must not open an empty context menu"
+        );
     }
 }

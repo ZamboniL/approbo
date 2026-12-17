@@ -44,7 +44,7 @@ const PLUS: [u8; 5] = [0b000, 0b010, 0b111, 0b010, 0b000];
 /// Remembers the count last put on the icon, so the window is only told when it changes.
 #[derive(Default)]
 pub(super) struct Badge {
-    shown: usize,
+    shown: Option<usize>,
 }
 
 impl Badge {
@@ -53,10 +53,10 @@ impl Badge {
     /// The icon is replaced, never removed: some taskbars (WSLg's) keep showing the
     /// last icon they were given when the window drops its own.
     pub(super) fn sync(&mut self, ctx: &egui::Context, pending: usize) {
-        if pending == self.shown {
+        if self.shown == Some(pending) {
             return;
         }
-        self.shown = pending;
+        self.shown = Some(pending);
         ctx.send_viewport_cmd(egui::ViewportCommand::Icon(Some(Arc::new(icon(pending)))));
     }
 }
@@ -201,5 +201,52 @@ mod tests {
         let none = icon(0);
         assert_eq!(none.rgba[center..center + 4], BASE);
         assert_ne!(none.rgba, one.rgba);
+    }
+
+    #[test]
+    fn sync_emits_initial_icon_when_pending_is_zero_and_dedups_repeats() {
+        let ctx = egui::Context::default();
+        let mut badge = Badge::default();
+
+        let count_icon_cmds = |out: &egui::FullOutput| -> usize {
+            out.viewport_output
+                .get(&egui::ViewportId::ROOT)
+                .map_or(0, |v| {
+                    v.commands
+                        .iter()
+                        .filter(|c| matches!(c, egui::ViewportCommand::Icon(Some(_))))
+                        .count()
+                })
+        };
+
+        let mut out1 = ctx.run_ui(egui::RawInput::default(), |ui| {
+            badge.sync(ui.ctx(), 0);
+        });
+        out1.textures_delta.clear();
+        assert_eq!(
+            count_icon_cmds(&out1),
+            1,
+            "first sync with 0 pending files must still set the initial icon"
+        );
+
+        let mut out2 = ctx.run_ui(egui::RawInput::default(), |ui| {
+            badge.sync(ui.ctx(), 0);
+        });
+        out2.textures_delta.clear();
+        assert_eq!(
+            count_icon_cmds(&out2),
+            0,
+            "repeated sync with 0 pending files must not re-send the icon"
+        );
+
+        let mut out3 = ctx.run_ui(egui::RawInput::default(), |ui| {
+            badge.sync(ui.ctx(), 2);
+        });
+        out3.textures_delta.clear();
+        assert_eq!(
+            count_icon_cmds(&out3),
+            1,
+            "changing pending count from 0 to 2 must emit a new icon"
+        );
     }
 }

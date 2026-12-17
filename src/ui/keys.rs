@@ -779,10 +779,12 @@ impl CommandPalette {
         filter_palette(&self.query, self.gui)
     }
 
+    #[cfg_attr(not(feature = "tui"), allow(dead_code))]
     pub fn selected(&self) -> usize {
         self.selected
     }
 
+    #[cfg_attr(not(feature = "tui"), allow(dead_code))]
     pub fn move_by(&mut self, delta: isize) {
         self.selected = crate::nav::wrap_move(self.selected, delta, self.matches().len());
     }
@@ -793,6 +795,7 @@ impl CommandPalette {
     }
 
     /// The command of the selected entry, if anything matches.
+    #[cfg_attr(not(feature = "tui"), allow(dead_code))]
     pub fn picked(&self) -> Option<Command> {
         let matches = self.matches();
         matches

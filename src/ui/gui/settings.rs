@@ -188,13 +188,21 @@ impl SettingsModal {
     }
 }
 
+/// Live Diff Layout choice from Settings cards.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum LayoutChoice {
+    Unified,
+    Split,
+    Auto,
+}
+
 /// Immediate side-effects requested by widgets inside the Settings modal.
 #[derive(Default)]
 struct LiveChanges {
     set_theme: Option<ThemePref>,
     set_syntax_theme: Option<String>,
     set_light_syntax_theme: Option<String>,
-    set_split: Option<bool>,
+    set_layout: Option<LayoutChoice>,
     toggle_wrap: bool,
     toggle_sync_scroll: bool,
     toggle_whitespace: bool,
@@ -323,20 +331,18 @@ impl App {
         if saved_now {
             self.apply_review_settings(ctx, &modal.draft);
         }
+        if let Some(pref) = changes.set_theme {
+            self.set_theme_pref(ctx, pref);
+        }
         if modal.error.is_none() {
-            if let Some(pref) = changes.set_theme {
-                self.set_theme_pref(ctx, pref);
-            }
             if let Some(st) = changes.set_syntax_theme {
                 self.set_syntax_theme(ctx, st);
             }
             if let Some(lt) = changes.set_light_syntax_theme {
                 self.set_light_syntax_theme(ctx, lt);
             }
-            if let Some(split) = changes.set_split
-                && self.r.split != split
-            {
-                self.r.toggle_split();
+            if let Some(layout) = changes.set_layout {
+                self.apply_layout_choice(layout);
             }
         }
         if changes.toggle_wrap {
@@ -346,8 +352,10 @@ impl App {
             self.sync_scroll = !self.sync_scroll;
         }
         if changes.toggle_whitespace {
+            self.commit_suggest_edit();
             self.r.toggle_ignore_ws();
             self.expanded_gaps.clear();
+            self.search.recompute(&self.r.files);
             super::code::clear_galley_cache(ctx);
         }
         if changes.toggle_tree {
@@ -375,6 +383,29 @@ impl App {
         }
     }
 
+    /// Apply a Diff Layout card selection from Settings immediately to the open review.
+    fn apply_layout_choice(&mut self, choice: LayoutChoice) {
+        match choice {
+            LayoutChoice::Unified => {
+                if self.r.split {
+                    self.r.toggle_split();
+                } else {
+                    self.r.auto_split = false;
+                }
+            }
+            LayoutChoice::Split => {
+                if !self.r.split {
+                    self.r.toggle_split();
+                } else {
+                    self.r.auto_split = false;
+                }
+            }
+            LayoutChoice::Auto => {
+                self.r.auto_split = true;
+            }
+        }
+    }
+
     /// Sync live `ReviewConfig` fields from updated `Settings` into the open review.
     fn apply_review_settings(&mut self, ctx: &egui::Context, s: &Settings) {
         self.r.cfg.risk_order = s.order != "path";
@@ -382,6 +413,7 @@ impl App {
         self.r.cfg.diff_algorithm = alg;
         if self.r.set_diff_algorithm(alg) {
             self.expanded_gaps.clear();
+            self.search.recompute(&self.r.files);
             super::code::clear_galley_cache(ctx);
         }
         self.r.cfg.rules_file = if s.rules_file.trim().is_empty() {
@@ -707,11 +739,11 @@ fn draw_general(
             let selected = modal.draft.layout == val;
             if choice_card(&mut cols[i], icon, title, desc, selected, pal).clicked() {
                 modal.draft.layout = val.to_owned();
-                if val == "unified" {
-                    changes.set_split = Some(false);
-                } else if val == "split" {
-                    changes.set_split = Some(true);
-                }
+                changes.set_layout = Some(match val {
+                    "unified" => LayoutChoice::Unified,
+                    "split" => LayoutChoice::Split,
+                    _ => LayoutChoice::Auto,
+                });
             }
         }
     });
@@ -848,20 +880,23 @@ fn draw_general(
             UpdatePhase::Available(_) | UpdatePhase::Failed { info: Some(_), .. }
         );
         setting_row(ui, "Software update", &status_text, pal, true, |ui| {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
-                if can_update && primary_button(ui, "Update now", pal).clicked() {
-                    changes.install_update = true;
-                }
-                let check_label = if matches!(update_phase, UpdatePhase::Checking) {
-                    "Checking…"
-                } else {
-                    "Check for updates"
-                };
-                if small_action_button(ui, check_label, !busy, pal).clicked() {
-                    changes.check_updates = true;
-                }
-            });
+            ui.with_layout(
+                egui::Layout::right_to_left(Align::Center).with_main_wrap(true),
+                |ui| {
+                    ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+                    let check_label = if matches!(update_phase, UpdatePhase::Checking) {
+                        "Checking…"
+                    } else {
+                        "Check for updates"
+                    };
+                    if small_action_button(ui, check_label, !busy, pal).clicked() {
+                        changes.check_updates = true;
+                    }
+                    if can_update && primary_button(ui, "Update now", pal).clicked() {
+                        changes.install_update = true;
+                    }
+                },
+            );
         });
     });
 }
@@ -1288,21 +1323,37 @@ fn draw_languages(ui: &mut egui::Ui, modal: &mut SettingsModal, pal: &Palette) {
                     let mut remove_idx = None;
                     for (idx, (glob, lang)) in modal.draft.languages.iter().enumerate() {
                         ui.horizontal(|ui| {
-                            ui.label(
-                                RichText::new(glob)
-                                    .font(FontId::monospace(12.0))
-                                    .color(pal.text),
-                            );
-                            ui.label(
-                                RichText::new("→")
-                                    .font(FontId::proportional(12.0))
-                                    .color(pal.faint),
-                            );
-                            ui.label(RichText::new(lang).font(mono_medium(12.0)).color(pal.blue));
                             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                                 if small_remove_button(ui, pal).clicked() {
                                     remove_idx = Some(idx);
                                 }
+                                ui.with_layout(egui::Layout::left_to_right(Align::Center), |ui| {
+                                    let avail = ui.available_width();
+                                    ui.scope(|ui| {
+                                        ui.set_max_width((avail * 0.55).max(50.0));
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(glob)
+                                                    .font(FontId::monospace(12.0))
+                                                    .color(pal.text),
+                                            )
+                                            .truncate(),
+                                        );
+                                    });
+                                    ui.label(
+                                        RichText::new("→")
+                                            .font(FontId::proportional(12.0))
+                                            .color(pal.faint),
+                                    );
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(lang)
+                                                .font(mono_medium(12.0))
+                                                .color(pal.blue),
+                                        )
+                                        .truncate(),
+                                    );
+                                });
                             });
                         });
                     }
@@ -1405,27 +1456,36 @@ fn draw_search_results(
     let mut shown = false;
 
     if matches_any(&[
+        "diff",
         "layout",
         "unified",
         "split",
         "auto",
+        "automatic",
+        "default",
         "interface",
         "mode",
         "gui",
         "tui",
         "window",
         "terminal",
+        "external",
         "editor",
+        "tools",
         "tmux",
         "popup",
         "inbox",
         "hook",
         "hooks",
         "route",
+        "software",
         "update",
+        "updates",
         "upgrade",
         "release",
         "version",
+        "check",
+        "checks",
     ]) {
         shown = true;
         draw_general(ui, modal, pal, update_phase, changes);
@@ -1440,12 +1500,17 @@ fn draw_search_results(
         "syntax",
         "highlight",
         "appearance",
+        "word",
         "wrap",
         "sync",
+        "horizontal",
         "scroll",
+        "ignore",
         "whitespace",
+        "directory",
         "tree",
         "rail",
+        "session",
     ]) {
         shown = true;
         draw_appearance(
@@ -1461,6 +1526,8 @@ fn draw_search_results(
         );
     }
     if matches_any(&[
+        "workflow",
+        "file",
         "order",
         "risk",
         "path",
@@ -1471,6 +1538,7 @@ fn draw_search_results(
         "myers",
         "commit",
         "approved",
+        "project",
         "rules",
         "claude.md",
         "gate",
@@ -1478,6 +1546,8 @@ fn draw_search_results(
         "flag",
         "stop",
         "noise",
+        "built-in",
+        "extra",
         "lockfile",
         "glob",
         "review",
@@ -1485,11 +1555,20 @@ fn draw_search_results(
         shown = true;
         draw_review(ui, modal, pal);
     }
-    if matches_any(&["check", "command", "test", "reason", "chip", "quick"]) {
+    if matches_any(&[
+        "check", "command", "test", "reason", "chip", "quick", "saved", "review",
+    ]) {
         shown = true;
         draw_checks_and_reasons(ui, modal, pal);
     }
-    if matches_any(&["language", "grammar", "association", "extension", "glob"]) {
+    if matches_any(&[
+        "file",
+        "language",
+        "grammar",
+        "association",
+        "extension",
+        "glob",
+    ]) {
         shown = true;
         draw_languages(ui, modal, pal);
     }
@@ -1567,9 +1646,29 @@ fn setting_row(
             .show(ui, |ui| {
                 let full_w = ui.available_width();
                 let start = ui.cursor().min;
-                let left_w = (full_w - 240.0).max(160.0);
+                // Measure the right-hand control first inside a bounded right region
+                // so wide controls never overflow leftward onto title/description text.
+                let max_right_w = (full_w - 140.0).max(120.0).min(full_w);
+                let pad_id = ui.scope_id().with("ctrl_top_pad");
+                let top_pad = ui.ctx().data(|d| d.get_temp::<f32>(pad_id)).unwrap_or(0.0);
 
-                // 1. Lay out the left title + description first so we know the exact row height.
+                let right_bounds = Rect::from_min_max(
+                    pos2(
+                        (start.x + full_w - max_right_w).max(start.x),
+                        start.y + top_pad,
+                    ),
+                    pos2(start.x + full_w, start.y + top_pad + 400.0),
+                );
+                let mut right_ui = ui.new_child(
+                    egui::UiBuilder::new()
+                        .max_rect(right_bounds)
+                        .layout(egui::Layout::right_to_left(Align::Min)),
+                );
+                control(&mut right_ui);
+                let ctrl_rect = right_ui.min_rect();
+                let ctrl_h = ctrl_rect.height().max(28.0);
+                let left_w = (ctrl_rect.left() - start.x - 12.0).max(120.0);
+
                 let left_resp = ui.allocate_ui_with_layout(
                     vec2(left_w, 0.0),
                     egui::Layout::top_down(Align::Min),
@@ -1587,25 +1686,13 @@ fn setting_row(
                         );
                     },
                 );
-                let row_h = left_resp.response.rect.height().max(30.0);
-                let row_rect = Rect::from_min_size(start, vec2(full_w, row_h));
-                // Ensure the parent advances by at least `row_h`.
-                if row_h > left_resp.response.rect.height() {
-                    ui.add_space(row_h - left_resp.response.rect.height());
+                let left_h = left_resp.response.rect.height();
+                let row_h = left_h.max(ctrl_h).max(30.0);
+                let next_pad = ((left_h - ctrl_h) / 2.0).max(0.0);
+                ui.ctx().data_mut(|d| d.insert_temp(pad_id, next_pad));
+                if row_h > left_h {
+                    ui.add_space(row_h - left_h);
                 }
-
-                // 2. Place the right-hand control (28px tall) vertically centered within the row.
-                let cy = row_rect.center().y;
-                let right_rect = Rect::from_min_max(
-                    pos2(start.x + left_w + 12.0, cy - 14.0),
-                    pos2(row_rect.right(), cy + 14.0),
-                );
-                let mut right_ui = ui.new_child(
-                    egui::UiBuilder::new()
-                        .max_rect(right_rect)
-                        .layout(egui::Layout::right_to_left(Align::Center)),
-                );
-                control(&mut right_ui);
             });
     });
 }
@@ -1928,10 +2015,11 @@ fn theme_picker_drawer(
 }
 
 fn dropdown_button(ui: &mut egui::Ui, label: &str, open: bool, pal: &Palette) -> egui::Response {
+    let max_w = ui.available_width().max(80.0);
     let g = ui
         .painter()
         .layout_no_wrap(label.to_owned(), FontId::proportional(12.0), pal.text);
-    let w = (g.size().x + 34.0).max(136.0);
+    let w = (g.size().x + 34.0).clamp(136.0_f32.min(max_w), max_w);
     let (rect, resp) = ui.allocate_exact_size(vec2(w, 28.0), Sense::click());
     let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
     if ui.is_rect_visible(rect) {
@@ -1952,7 +2040,11 @@ fn dropdown_button(ui: &mut egui::Ui, label: &str, open: bool, pal: &Palette) ->
             Stroke::new(1.0, stroke),
             egui::StrokeKind::Inside,
         );
-        ui.painter().galley(
+        let text_clip = Rect::from_min_max(
+            pos2(rect.left() + 10.0, rect.top()),
+            pos2((rect.right() - 22.0).max(rect.left() + 10.0), rect.bottom()),
+        );
+        ui.painter().with_clip_rect(text_clip).galley(
             pos2(rect.left() + 10.0, rect.center().y - g.size().y / 2.0),
             g,
             pal.text,
@@ -2043,16 +2135,23 @@ fn list_editor(
                 let mut remove_idx = None;
                 for (i, item) in items.iter().enumerate() {
                     ui.horizontal(|ui| {
-                        let font = if mono {
-                            FontId::monospace(12.0)
-                        } else {
-                            FontId::proportional(12.5)
-                        };
-                        ui.label(RichText::new(item).font(font).color(pal.text));
                         ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                             if small_remove_button(ui, pal).clicked() {
                                 remove_idx = Some(i);
                             }
+                            ui.with_layout(egui::Layout::left_to_right(Align::Center), |ui| {
+                                let font = if mono {
+                                    FontId::monospace(12.0)
+                                } else {
+                                    FontId::proportional(12.5)
+                                };
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(item).font(font).color(pal.text),
+                                    )
+                                    .truncate(),
+                                );
+                            });
                         });
                     });
                 }
@@ -2245,6 +2344,245 @@ mod tests {
             assert!(
                 rendered_inbox,
                 "settings search for {query:?} should render General section"
+            );
+        }
+    }
+
+    #[test]
+    fn window_theme_cards_remain_active_when_config_toml_has_error() {
+        let dir = crate::testutil::repo("gui-theme-on-config-err");
+        let mut app = App::new_test(
+            dir.to_path_buf(),
+            crate::review::Review::new(vec![], false, crate::git::Source::Worktree),
+        );
+        app.theme_pref = ThemePref::Graphite;
+        app.theme = super::super::ThemeKind::Graphite;
+        let mut modal = SettingsModal::open(None);
+        modal.error = Some("config.toml parse error".into());
+        app.settings = Some(modal);
+
+        let ctx = egui::Context::default();
+        let pal = Palette::GRAPHITE;
+        // Find the "Stone Light" choice card and click it even while modal.error is Some.
+        let mut out1 = ctx.run_ui(egui::RawInput::default(), |ui| {
+            app.settings_overlay(ui.ctx(), &pal);
+        });
+        out1.textures_delta.clear();
+
+        // Simulate clicking "Appearance" nav item so Window Theme cards are rendered.
+        app.settings.as_mut().unwrap().section = Section::Appearance;
+        let mut out2 = ctx.run_ui(egui::RawInput::default(), |ui| {
+            app.settings_overlay(ui.ctx(), &pal);
+        });
+        out2.textures_delta.clear();
+
+        let mut stone_pos = egui::Pos2::ZERO;
+        fn find_stone(s: &egui::Shape, pos: &mut egui::Pos2) {
+            match s {
+                egui::Shape::Text(t) if t.galley.text() == "Stone Light" => {
+                    *pos = t.visual_bounding_rect().center();
+                }
+                egui::Shape::Vec(v) => {
+                    for x in v {
+                        find_stone(x, pos);
+                    }
+                }
+                _ => {}
+            }
+        }
+        for cs in &out2.shapes {
+            find_stone(&cs.shape, &mut stone_pos);
+        }
+        assert_ne!(stone_pos, egui::Pos2::ZERO);
+
+        for pressed in [true, false] {
+            let mut raw = egui::RawInput::default();
+            raw.events.push(egui::Event::PointerMoved(stone_pos));
+            raw.events.push(egui::Event::PointerButton {
+                pos: stone_pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            });
+            let mut out = ctx.run_ui(raw, |ui| {
+                app.settings_overlay(ui.ctx(), &pal);
+            });
+            out.textures_delta.clear();
+        }
+        assert_eq!(app.theme_pref, ThemePref::StoneLight);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn diff_layout_cards_update_auto_split_even_when_split_already_matches() {
+        let dir = crate::testutil::repo("gui-layout-auto-split");
+        let mut app = App::new_test(
+            dir.to_path_buf(),
+            crate::review::Review::new(vec![], false, crate::git::Source::Worktree),
+        );
+        app.r.split = false;
+        app.r.auto_split = false;
+
+        app.apply_layout_choice(LayoutChoice::Auto);
+        assert!(app.r.auto_split, "Auto card must enable auto_split");
+
+        // Fixed Unified card must clear auto_split even though split is already false.
+        app.apply_layout_choice(LayoutChoice::Unified);
+        assert!(!app.r.auto_split, "Unified card must clear auto_split");
+        assert!(!app.r.split);
+
+        // Switch to Split + auto_split = true, then apply Split -> must clear auto_split.
+        app.r.split = true;
+        app.r.auto_split = true;
+        app.apply_layout_choice(LayoutChoice::Split);
+        assert!(!app.r.auto_split, "Split card must clear auto_split");
+        assert!(app.r.split);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn narrow_setting_row_controls_do_not_overlap_title_or_desc() {
+        let ctx = egui::Context::default();
+        let pal = Palette::GRAPHITE;
+        let mut title_right = 0.0_f32;
+        let mut ctrl_left = f32::INFINITY;
+        let raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(420.0, 300.0))),
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(raw, |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                ui.set_max_width(364.0);
+                setting_row(
+                    ui,
+                    "Software update",
+                    "New version v9.9.9 available to install.",
+                    &pal,
+                    false,
+                    |ui| {
+                        ui.with_layout(
+                            egui::Layout::right_to_left(Align::Center).with_main_wrap(true),
+                            |ui| {
+                                ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+                                let _ = small_action_button(ui, "Check for updates", true, &pal);
+                                let _ = primary_button(ui, "Update now", &pal);
+                            },
+                        );
+                    },
+                );
+            });
+        });
+        out.textures_delta.clear();
+        fn walk(s: &egui::Shape, title_right: &mut f32, ctrl_left: &mut f32) {
+            match s {
+                egui::Shape::Text(t) => {
+                    let txt = t.galley.text();
+                    let r = t.visual_bounding_rect();
+                    if txt.contains("Software update") || txt.contains("New version") {
+                        *title_right = title_right.max(r.right());
+                    } else if txt.contains("Update now") || txt.contains("Check for updates") {
+                        *ctrl_left = ctrl_left.min(r.left());
+                    }
+                }
+                egui::Shape::Vec(v) => {
+                    for x in v {
+                        walk(x, title_right, ctrl_left);
+                    }
+                }
+                _ => {}
+            }
+        }
+        for cs in &out.shapes {
+            walk(&cs.shape, &mut title_right, &mut ctrl_left);
+        }
+        assert!(
+            title_right < ctrl_left,
+            "control overflowed leftward onto title/desc: title_right={title_right}, ctrl_left={ctrl_left}"
+        );
+    }
+
+    #[test]
+    fn list_editor_and_languages_keep_remove_button_inside_row_for_long_items() {
+        let ctx = egui::Context::default();
+        let pal = Palette::GRAPHITE;
+        let mut items = vec!["long/glob/pattern/".repeat(5)];
+        let mut draft = String::new();
+        let mut modal = SettingsModal::open(None);
+        modal.draft.languages = vec![(
+            "very_long_glob_pattern_".repeat(4),
+            "very_long_language_name_".repeat(3),
+        )];
+        let raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(400.0, 500.0))),
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(raw, |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                ui.set_max_width(360.0);
+                list_editor(
+                    ui, "Items", "Desc", &mut items, &mut draft, "hint", true, &pal,
+                );
+                draw_languages(ui, &mut modal, &pal);
+            });
+        });
+        out.textures_delta.clear();
+
+        let mut remove_buttons = 0;
+        fn walk_x(s: &egui::Shape, count: &mut usize) {
+            match s {
+                egui::Shape::Text(t) if t.galley.text() == "\u{e1b2}" => {
+                    *count += 1;
+                    assert!(
+                        t.visual_bounding_rect().right() <= 400.0,
+                        "remove button pushed off-screen: {:?}",
+                        t.visual_bounding_rect()
+                    );
+                }
+                egui::Shape::Vec(v) => {
+                    for x in v {
+                        walk_x(x, count);
+                    }
+                }
+                _ => {}
+            }
+        }
+        for cs in &out.shapes {
+            walk_x(&cs.shape, &mut remove_buttons);
+        }
+        assert_eq!(remove_buttons, 2);
+    }
+
+    #[test]
+    fn settings_search_matches_visible_title_words() {
+        let ctx = egui::Context::default();
+        let pal = Palette::GRAPHITE;
+        for query in ["diff", "automatic", "file", "directory", "word"] {
+            let mut modal = SettingsModal::open(None);
+            let mut changes = LiveChanges::default();
+            let mut rendered = false;
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    let before = ui.cursor().top();
+                    draw_search_results(
+                        ui,
+                        &mut modal,
+                        &pal,
+                        query,
+                        ThemePref::System,
+                        false,
+                        false,
+                        false,
+                        false,
+                        &UpdatePhase::Idle,
+                        &mut changes,
+                    );
+                    rendered = ui.cursor().top() > before + 80.0;
+                });
+            });
+            out.textures_delta.clear();
+            assert!(
+                rendered,
+                "settings search for visible title word {query:?} must render matching section"
             );
         }
     }

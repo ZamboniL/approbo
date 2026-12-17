@@ -7,7 +7,7 @@ use super::code::{HScrollCmd, RulerMark, paint_hscroll_fades, rows_ui};
 use super::icons::{self, Icon};
 use super::theme::{Palette, mono_light, mono_medium, sans_semibold};
 use super::widgets::{
-    decision_bar, icon_button, measure_width, note_box, note_box_id, reason_chips, text_link,
+    decision_bar, icon_button, measure_width, note_box_id, reason_chips, text_link,
 };
 use crate::diff::{self, Decision, FileHl, Hunk};
 use eframe::egui::{self, Align, FontId, Rect, RichText, Sense, Stroke, pos2, vec2};
@@ -258,22 +258,31 @@ pub(super) fn hunk_ui(
                         .show(ui, |ui| {
                             ui.set_width(c.content_w - 26.0);
                             ui.horizontal(|ui| {
-                                ui.label(
-                                    RichText::new(banner)
-                                        .font(FontId::proportional(12.0))
-                                        .color(pal.muted),
-                                );
                                 ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                                     ui.label(
                                         RichText::new(action_text)
                                             .font(FontId::proportional(11.0))
                                             .color(pal.faint),
                                     );
+                                    ui.with_layout(
+                                        egui::Layout::left_to_right(Align::Center),
+                                        |ui| {
+                                            ui.add(
+                                                egui::Label::new(
+                                                    RichText::new(banner)
+                                                        .font(FontId::proportional(12.0))
+                                                        .color(pal.muted),
+                                                )
+                                                .truncate(),
+                                            );
+                                        },
+                                    );
                                 });
                             });
                         })
                         .response
-                        .interact(Sense::click());
+                        .interact(Sense::click())
+                        .on_hover_cursor(egui::CursorIcon::PointingHand);
                     if resp.clicked() {
                         out.toggle_fold = true;
                         out.clicked = true;
@@ -286,8 +295,7 @@ pub(super) fn hunk_ui(
                 if c_rows.split || c_rows.wrap {
                     hunk_rows(ui, h, &c_rows, &mut out);
                 } else {
-                    let prev_id =
-                        egui::Id::unique(("unified_hscroll_prev", c.id_salt.0, c.id_salt.1));
+                    let prev_id = unified_hscroll_prev_id(c.id_salt);
                     let prev = ui.ctx().data(|d| d.get_temp::<f32>(prev_id)).unwrap_or(0.0);
                     let mut area = egui::ScrollArea::horizontal()
                         .id_salt(("hunk_x", c.id_salt.0, c.id_salt.1))
@@ -527,77 +535,93 @@ fn context_strip(
     pal: &Palette,
 ) -> bool {
     let mut toggled = false;
-    let resp = egui::Frame::new()
-        .fill(pal.subtle)
-        .stroke(Stroke::new(1.0, pal.border_soft))
-        .corner_radius(6)
-        .inner_margin(egui::Margin::symmetric(12, 7))
-        .show(ui, |ui| {
-            ui.set_width(width - 24.0);
-            if expanded {
-                ui.spacing_mut().item_spacing.y = 5.0;
-                for (i, n) in notes.iter().enumerate() {
-                    let note = |ui: &mut egui::Ui| {
-                        ui.spacing_mut().item_spacing.x = 6.0;
-                        icons::label(ui, n.icon, n.color);
-                        let lbl = ui.add(
-                            egui::Label::new(RichText::new(&n.text).size(12.0).color(n.color))
-                                .wrap()
-                                .selectable(true),
-                        );
-                        if let Some(t) = &n.tip {
-                            lbl.on_hover_text(RichText::new(t).monospace().size(11.5));
-                        }
-                    };
-                    if i > 0 {
-                        ui.horizontal(note);
-                        continue;
-                    }
-                    // `less` goes in first, from the right, so the first note wraps
-                    // before it instead of running under it.
-                    ui.with_layout(egui::Layout::right_to_left(Align::Min), |ui| {
-                        if text_link(ui, "less", pal.faint, pal.text).clicked() {
-                            toggled = true;
-                        }
-                        ui.add_space(6.0);
-                        ui.with_layout(egui::Layout::left_to_right(Align::Min), note);
-                    });
-                }
+    let resp = ui
+        .scope_builder(
+            egui::UiBuilder::new().sense(if expanded {
+                Sense::hover()
             } else {
-                let first = &notes[0];
-                let more_count = notes.len().saturating_sub(1);
-                let toggle_label = if more_count > 0 {
-                    format!("+{more_count} more")
-                } else {
-                    "more".into()
-                };
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 6.0;
-                    icons::label(ui, first.icon, first.color);
-                    let text_room = (ui.available_width() - 56.0).max(80.0);
-                    ui.scope(|ui| {
-                        ui.set_max_width(text_room);
-                        let lbl = ui.add(
-                            egui::Label::new(
-                                RichText::new(&first.text).size(12.0).color(first.color),
-                            )
-                            .truncate(),
-                        );
-                        if let Some(t) = &first.tip {
-                            lbl.on_hover_text(RichText::new(t).monospace().size(11.5));
+                Sense::click()
+            }),
+            |ui| {
+                egui::Frame::new()
+                    .fill(pal.subtle)
+                    .stroke(Stroke::new(1.0, pal.border_soft))
+                    .corner_radius(6)
+                    .inner_margin(egui::Margin::symmetric(12, 7))
+                    .show(ui, |ui| {
+                        ui.set_width(width - 24.0);
+                        if expanded {
+                            ui.spacing_mut().item_spacing.y = 5.0;
+                            for (i, n) in notes.iter().enumerate() {
+                                let note = |ui: &mut egui::Ui| {
+                                    ui.spacing_mut().item_spacing.x = 6.0;
+                                    icons::label(ui, n.icon, n.color);
+                                    let lbl = ui.add(
+                                        egui::Label::new(
+                                            RichText::new(&n.text).size(12.0).color(n.color),
+                                        )
+                                        .wrap()
+                                        .selectable(true),
+                                    );
+                                    if let Some(t) = &n.tip {
+                                        lbl.on_hover_text(RichText::new(t).monospace().size(11.5));
+                                    }
+                                };
+                                if i > 0 {
+                                    ui.horizontal(note);
+                                    continue;
+                                }
+                                // `less` goes in first, from the right, so the first note wraps
+                                // before it instead of running under it.
+                                ui.with_layout(egui::Layout::right_to_left(Align::Min), |ui| {
+                                    if text_link(ui, "less", pal.faint, pal.text).clicked() {
+                                        toggled = true;
+                                    }
+                                    ui.add_space(6.0);
+                                    ui.with_layout(egui::Layout::left_to_right(Align::Min), note);
+                                });
+                            }
+                        } else {
+                            let first = &notes[0];
+                            let more_count = notes.len().saturating_sub(1);
+                            let toggle_label = if more_count > 0 {
+                                format!("+{more_count} more")
+                            } else {
+                                "more".into()
+                            };
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 6.0;
+                                icons::label(ui, first.icon, first.color);
+                                let text_room = (ui.available_width() - 56.0).max(80.0);
+                                ui.scope(|ui| {
+                                    ui.set_max_width(text_room);
+                                    let lbl = ui.add(
+                                        egui::Label::new(
+                                            RichText::new(&first.text)
+                                                .size(12.0)
+                                                .color(first.color),
+                                        )
+                                        .truncate()
+                                        .selectable(false)
+                                        .sense(Sense::hover()),
+                                    );
+                                    if let Some(t) = &first.tip {
+                                        lbl.on_hover_text(RichText::new(t).monospace().size(11.5));
+                                    }
+                                });
+                                ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                                    if text_link(ui, &toggle_label, pal.faint, pal.text).clicked() {
+                                        toggled = true;
+                                    }
+                                });
+                            });
                         }
                     });
-                    ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                        if text_link(ui, &toggle_label, pal.faint, pal.text).clicked() {
-                            toggled = true;
-                        }
-                    });
-                });
-            }
-        })
+            },
+        )
         .response;
 
-    if !expanded && resp.interact(Sense::click()).clicked() {
+    if !expanded && resp.clicked() {
         toggled = true;
     }
     toggled
@@ -895,8 +919,15 @@ fn comment_ui(ui: &mut egui::Ui, h: &mut Hunk, ci: usize, c: &HunkCtx) -> bool {
                         icon_button(ui, Icon::Trash, "Delete this comment", false, pal).clicked();
                 });
             });
-            let r = note_box(
+            let cm = &h.comments[ci];
+            let dup = h.comments[..ci]
+                .iter()
+                .filter(|x| (x.first, x.last) == (cm.first, cm.last))
+                .count();
+            let id = comment_edit_id(c.id_salt, cm.first, cm.last, dup);
+            let r = note_box_id(
                 ui,
+                id,
                 &mut h.comments[ci].text,
                 "Sent to the agent with these lines",
                 pal.amber_bd,
@@ -914,6 +945,18 @@ fn comment_ui(ui: &mut egui::Ui, h: &mut Hunk, ci: usize, c: &HunkCtx) -> bool {
     ui.painter()
         .hline(x, rect_after, Stroke::new(1.0, pal.amber_bd));
     delete
+}
+
+/// Stable ID for a line-comment editor so deleting an earlier comment does not
+/// shift `TextEditState` onto the following comment.
+fn comment_edit_id(id_salt: (usize, usize), first: usize, last: usize, dup: usize) -> egui::Id {
+    egui::Id::unique(("comment_edit", id_salt.0, id_salt.1, first, last, dup))
+}
+
+/// Not keyed by `cache_gen`: highlighting finishing would scroll every hunk back to
+/// the left edge.
+fn unified_hscroll_prev_id(id_salt: (usize, usize)) -> egui::Id {
+    egui::Id::unique(("unified_hscroll_prev", id_salt.0, id_salt.1))
 }
 
 /// Small fold triangle for a file heading (`▸` / `▾`).
@@ -948,7 +991,8 @@ pub(super) fn fold_arrow(ui: &mut egui::Ui, collapsed: bool, pal: &Palette) -> e
 
 #[cfg(test)]
 mod tests {
-    use super::hunk_context;
+    use super::*;
+    use eframe::egui;
 
     #[test]
     fn hunk_context_extracts_tail_and_preserves_placeholders() {
@@ -1061,5 +1105,346 @@ mod tests {
             "suggest editor must not overflow narrow layout: got width {}",
             frame_rect.width()
         );
+    }
+
+    #[test]
+    fn collapsed_context_strip_does_not_steal_hover_or_tooltip_from_inner_widgets() {
+        let ctx = egui::Context::default();
+        ctx.global_style_mut(|s| s.interaction.tooltip_delay = 0.0);
+        let pal = Palette::GRAPHITE;
+        let notes = vec![CardNote {
+            icon: Icon::Message,
+            color: pal.muted,
+            text: "This is a context note with a tooltip".into(),
+            tip: Some("Full tooltip details".into()),
+        }];
+
+        let mut lbl_pos = egui::Pos2::ZERO;
+        let mut link_pos = egui::Pos2::ZERO;
+        let run_strip = |raw: egui::RawInput,
+                         lbl_pos: &mut egui::Pos2,
+                         link_pos: &mut egui::Pos2|
+         -> (bool, egui::FullOutput) {
+            let mut toggled = false;
+            let mut out = ctx.run_ui(raw, |ui| {
+                ui.style_mut().interaction.tooltip_delay = 0.0;
+                egui::CentralPanel::default().show(ui, |ui| {
+                    toggled = context_strip(ui, &notes, false, 400.0, &pal);
+                });
+            });
+            out.textures_delta.clear();
+            fn find_texts(
+                shape: &egui::Shape,
+                lbl_pos: &mut egui::Pos2,
+                link_pos: &mut egui::Pos2,
+            ) {
+                match shape {
+                    egui::Shape::Text(t) => {
+                        let s = t.galley.text();
+                        if s.contains("context note") {
+                            *lbl_pos = t.visual_bounding_rect().center();
+                        } else if s == "more" {
+                            *link_pos = t.visual_bounding_rect().center();
+                        }
+                    }
+                    egui::Shape::Vec(v) => {
+                        for s in v {
+                            find_texts(s, lbl_pos, link_pos);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            for cs in &out.shapes {
+                find_texts(&cs.shape, lbl_pos, link_pos);
+            }
+            (toggled, out)
+        };
+
+        let _ = run_strip(egui::RawInput::default(), &mut lbl_pos, &mut link_pos);
+
+        // Hover over the inner label: tooltip must render ("Full tooltip details") and cursor shouldn't block it.
+        let mut raw_hover_lbl = egui::RawInput {
+            time: Some(1.0),
+            ..Default::default()
+        };
+        raw_hover_lbl
+            .events
+            .push(egui::Event::PointerMoved(lbl_pos));
+        let _ = run_strip(raw_hover_lbl.clone(), &mut lbl_pos, &mut link_pos);
+        raw_hover_lbl.time = Some(2.0);
+        let (_, out_lbl) = run_strip(raw_hover_lbl, &mut lbl_pos, &mut link_pos);
+        let has_tooltip = out_lbl.shapes.iter().any(|cs| {
+            fn has_tip(s: &egui::Shape) -> bool {
+                match s {
+                    egui::Shape::Text(t) => t.galley.text().contains("Full tooltip details"),
+                    egui::Shape::Vec(v) => v.iter().any(has_tip),
+                    _ => false,
+                }
+            }
+            has_tip(&cs.shape)
+        });
+        assert!(
+            has_tooltip,
+            "hovering collapsed context strip label must show tooltip"
+        );
+
+        // Hover over the "more" link: cursor icon must become PointingHand.
+        let mut raw_hover_link = egui::RawInput::default();
+        raw_hover_link
+            .events
+            .push(egui::Event::PointerMoved(link_pos));
+        let (_, out_link) = run_strip(raw_hover_link, &mut lbl_pos, &mut link_pos);
+        assert_eq!(
+            out_link.platform_output.cursor_icon,
+            egui::CursorIcon::PointingHand,
+            "hovering 'more' link in collapsed context strip must show PointingHand"
+        );
+    }
+
+    #[test]
+    fn mechanical_banner_truncates_and_uses_pointing_hand() {
+        let ctx = egui::Context::default();
+        ctx.global_style_mut(|s| s.interaction.tooltip_delay = 0.0);
+        let pal = Palette::GRAPHITE;
+        let mono = egui::FontId::monospace(13.0);
+        let mut h = crate::diff::Hunk {
+            old: 0..1,
+            new: 0..1,
+            ctx_old: 0..1,
+            ctx_new: 0..1,
+            header: "@@ -1 +1 @@".into(),
+            lines: vec![crate::diff::DLine::new(
+                crate::diff::Kind::Ctx,
+                Some(1),
+                Some(1),
+                "x".into(),
+            )],
+            decision: crate::diff::Decision::Pending,
+            note: String::new(),
+            comments: Vec::new(),
+            suggestions: Vec::new(),
+            mechanical: None,
+        };
+        let c = HunkCtx {
+            pal: &pal,
+            hl: None,
+            selected: false,
+            row_h: 20.0,
+            char_w: 8.0,
+            digits: 3,
+            widest: 10.0,
+            content_w: 320.0,
+            mono: &mono,
+            label: None,
+            file_reason: false,
+            focus_note: false,
+            split: false,
+            split_ratio: 0.5,
+            wrap: false,
+            sync_scroll: false,
+            hscroll_cmd: None,
+            gap: false,
+            picked: None,
+            cursor: None,
+            scroll_to_cursor: false,
+            focus_comment: None,
+            pinned_h: 0.0,
+            pin_y: 0.0,
+            note_hidden: false,
+            notes: Vec::new(),
+            notes_expanded: false,
+            reasons: &[],
+            id_salt: (0, 0),
+            search: None,
+            search_lines: &[],
+            active_match: None,
+            active_nth: None,
+            scroll_to_match: false,
+            highlight_ident: None,
+            collapsed: true,
+            mechanical_banner: Some("Very long mechanical banner text ".repeat(5)),
+            can_split: false,
+            suggest_label: None,
+            suggest_editing: None,
+            focus_suggest: false,
+        };
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::pos2(0.0, 0.0),
+                egui::vec2(360.0, 200.0),
+            )),
+            ..Default::default()
+        };
+        let mut banner_center = egui::Pos2::ZERO;
+        let mut out1 = ctx.run_ui(raw, |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                let ho = hunk_ui(ui, &mut h, None, c.clone());
+                banner_center = egui::pos2(ho.rect.center().x, ho.head.bottom() + 12.0);
+            });
+        });
+        out1.textures_delta.clear();
+
+        let mut raw_hover = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::pos2(0.0, 0.0),
+                egui::vec2(360.0, 200.0),
+            )),
+            ..Default::default()
+        };
+        raw_hover
+            .events
+            .push(egui::Event::PointerMoved(banner_center));
+        let mut out2 = ctx.run_ui(raw_hover, |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                let _ = hunk_ui(ui, &mut h, None, c.clone());
+            });
+        });
+        out2.textures_delta.clear();
+        assert_eq!(
+            out2.platform_output.cursor_icon,
+            egui::CursorIcon::PointingHand
+        );
+
+        let mut saw_action = false;
+        fn walk(s: &egui::Shape, saw_action: &mut bool) {
+            match s {
+                egui::Shape::Text(t) => {
+                    if t.galley.text().contains("Click or press M") {
+                        *saw_action = true;
+                        assert!(
+                            t.visual_bounding_rect().right() <= 360.0,
+                            "mechanical action text pushed off-row: {:?}",
+                            t.visual_bounding_rect()
+                        );
+                    }
+                }
+                egui::Shape::Vec(v) => {
+                    for x in v {
+                        walk(x, saw_action);
+                    }
+                }
+                _ => {}
+            }
+        }
+        for cs in &out2.shapes {
+            walk(&cs.shape, &mut saw_action);
+        }
+        assert!(saw_action);
+    }
+
+    #[test]
+    fn comment_ui_keeps_stable_text_edit_state_when_earlier_comment_is_deleted() {
+        let ctx = egui::Context::default();
+        ctx.global_style_mut(|s| s.interaction.tooltip_delay = 0.0);
+        let pal = Palette::GRAPHITE;
+        let mono = egui::FontId::monospace(13.0);
+        let mut h = crate::diff::Hunk {
+            old: 0..4,
+            new: 0..4,
+            ctx_old: 0..4,
+            ctx_new: 0..4,
+            header: "@@ -1,4 +1,4 @@".into(),
+            lines: (0..4)
+                .map(|i| {
+                    crate::diff::DLine::new(
+                        crate::diff::Kind::Ctx,
+                        Some(i + 1),
+                        Some(i + 1),
+                        format!("l{i}"),
+                    )
+                })
+                .collect(),
+            decision: crate::diff::Decision::Pending,
+            note: String::new(),
+            comments: vec![
+                crate::diff::LineComment {
+                    first: 0,
+                    last: 0,
+                    text: "first".into(),
+                },
+                crate::diff::LineComment {
+                    first: 2,
+                    last: 2,
+                    text: "second".into(),
+                },
+            ],
+            suggestions: Vec::new(),
+            mechanical: None,
+        };
+        let c = HunkCtx {
+            pal: &pal,
+            hl: None,
+            selected: false,
+            row_h: 20.0,
+            char_w: 8.0,
+            digits: 3,
+            widest: 10.0,
+            content_w: 500.0,
+            mono: &mono,
+            label: None,
+            file_reason: false,
+            focus_note: false,
+            split: false,
+            split_ratio: 0.5,
+            wrap: false,
+            sync_scroll: false,
+            hscroll_cmd: None,
+            gap: false,
+            picked: None,
+            cursor: None,
+            scroll_to_cursor: false,
+            focus_comment: Some(1),
+            pinned_h: 0.0,
+            pin_y: 0.0,
+            note_hidden: false,
+            notes: Vec::new(),
+            notes_expanded: false,
+            reasons: &[],
+            id_salt: (0, 0),
+            search: None,
+            search_lines: &[],
+            active_match: None,
+            active_nth: None,
+            scroll_to_match: false,
+            highlight_ident: None,
+            collapsed: false,
+            mechanical_banner: None,
+            can_split: false,
+            suggest_label: None,
+            suggest_editing: None,
+            focus_suggest: false,
+        };
+        let mut out1 = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let _ = comment_ui(ui, &mut h, 0, &c);
+            let _ = comment_ui(ui, &mut h, 1, &c);
+        });
+        out1.textures_delta.clear();
+        let second_id = comment_edit_id(c.id_salt, 2, 2, 0);
+        assert!(ctx.memory(|m| m.has_focus(second_id)));
+
+        // Delete the first comment: the second comment shifts to ci = 0 and must keep focus.
+        h.comments.remove(0);
+        let c2 = HunkCtx {
+            focus_comment: None,
+            ..c
+        };
+        let mut out2 = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let _ = comment_ui(ui, &mut h, 0, &c2);
+        });
+        out2.textures_delta.clear();
+        assert!(
+            ctx.memory(|m| m.has_focus(second_id)),
+            "deleting comment 0 must preserve comment 1's TextEditState/focus"
+        );
+    }
+
+    #[test]
+    fn unified_hscroll_prev_id_survives_cache_clears() {
+        let ctx = egui::Context::default();
+        let id1 = unified_hscroll_prev_id((0, 0));
+        super::super::code::clear_galley_cache(&ctx);
+        assert_eq!(id1, unified_hscroll_prev_id((0, 0)));
+        assert_ne!(id1, unified_hscroll_prev_id((0, 1)));
     }
 }

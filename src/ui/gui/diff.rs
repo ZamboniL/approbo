@@ -312,14 +312,6 @@ impl App {
                             .font(sans_semibold(10.5))
                             .color(pal.blue),
                     );
-                    if let Some(s) = &active {
-                        ui.add_space(6.0);
-                        ui.label(
-                            RichText::new(&s.title)
-                                .font(sans_semibold(12.5))
-                                .color(pal.text),
-                        );
-                    }
                     ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                         if text_link(ui, "Next ›", pal.blue, pal.text)
                             .on_hover_text("Next tour step — press )")
@@ -333,6 +325,19 @@ impl App {
                             .clicked()
                         {
                             step_dir = Some(false);
+                        }
+                        if let Some(s) = &active {
+                            ui.with_layout(egui::Layout::left_to_right(Align::Center), |ui| {
+                                ui.add_space(6.0);
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(&s.title)
+                                            .font(sans_semibold(12.5))
+                                            .color(pal.text),
+                                    )
+                                    .truncate(),
+                                );
+                            });
                         }
                     });
                 });
@@ -657,45 +662,50 @@ impl App {
                         edited = true;
                     }
 
-                    if let Some(e) = &err {
-                        ui.label(
-                            RichText::new(format!("Regex error: {e}"))
-                                .font(mono_light(11.0))
-                                .color(pal.red),
-                        );
-                    } else {
-                        let count_text = if self.search.query.is_empty() {
-                            String::new()
-                        } else if match_count == 0 {
-                            "No matches".into()
-                        } else {
-                            format!("{} / {match_count}", self.search.current() + 1)
-                        };
-                        if !count_text.is_empty() {
-                            let col = if match_count == 0 { pal.red } else { pal.muted };
-                            ui.label(RichText::new(count_text).font(mono_light(11.5)).color(col));
-                        }
-                    }
-
-                    if match_count > 0 {
-                        if text_link(ui, "Prev", pal.muted, pal.text)
-                            .on_hover_text("Previous match  (Shift+Enter)")
-                            .clicked()
-                        {
-                            step = -1;
-                        }
-                        if text_link(ui, "Next", pal.muted, pal.text)
-                            .on_hover_text("Next match  (Enter)")
-                            .clicked()
-                        {
-                            step = 1;
-                        }
-                    }
-
                     ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                         if text_link(ui, "Close (Esc)", pal.faint, pal.text).clicked() {
                             close = true;
                         }
+                        ui.with_layout(egui::Layout::left_to_right(Align::Center), |ui| {
+                            if let Some(e) = &err {
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(format!("Regex error: {e}"))
+                                            .font(mono_light(11.0))
+                                            .color(pal.red),
+                                    )
+                                    .truncate(),
+                                );
+                            } else {
+                                let count_text = if self.search.query.is_empty() {
+                                    String::new()
+                                } else if match_count == 0 {
+                                    "No matches".into()
+                                } else {
+                                    format!("{} / {match_count}", self.search.current() + 1)
+                                };
+                                if !count_text.is_empty() {
+                                    let col = if match_count == 0 { pal.red } else { pal.muted };
+                                    ui.label(
+                                        RichText::new(count_text).font(mono_light(11.5)).color(col),
+                                    );
+                                }
+                                if match_count > 0 {
+                                    if text_link(ui, "Prev", pal.muted, pal.text)
+                                        .on_hover_text("Previous match  (Shift+Enter)")
+                                        .clicked()
+                                    {
+                                        step = -1;
+                                    }
+                                    if text_link(ui, "Next", pal.muted, pal.text)
+                                        .on_hover_text("Next match  (Enter)")
+                                        .clicked()
+                                    {
+                                        step = 1;
+                                    }
+                                }
+                            }
+                        });
                     });
                 });
             });
@@ -893,7 +903,7 @@ fn file_section(
     let top = ui.clip_rect().top();
     let will_pin_file = !sec.collapsed && head_row.top() < top + 14.0;
     let show_file_note = f.file_mode.is_some() && !sec.file_note_hidden;
-    let fn_h_id = egui::Id::unique(("file_note_h", fi));
+    let fn_h_id = file_note_height_id(fi, &f.path);
     let cached_fn_h = ui
         .ctx()
         .data(|d| d.get_temp::<f32>(fn_h_id))
@@ -1192,6 +1202,17 @@ fn path_job(p: &egui::Painter, path: &str, room: f32, pal: &Palette) -> (LayoutJ
     (job, cut)
 }
 
+// Keyed by path so a reload that reorders files can't hand one file's note state to
+// another. Not by `cache_gen`: that changes whenever a file finishes highlighting,
+// which would drop the note box's focus and undo history while the reviewer types.
+fn file_note_height_id(fi: usize, path: &str) -> egui::Id {
+    egui::Id::unique(("file_note_h", fi, path))
+}
+
+fn file_note_edit_id(fi: usize, path: &str) -> egui::Id {
+    egui::Id::unique(("file_note_edit", fi, path))
+}
+
 /// The whole-file note box, for a file rejected or commented on as a whole.
 fn file_note(
     ui: &mut egui::Ui,
@@ -1237,7 +1258,7 @@ fn file_note(
                     }
                 });
             });
-            let id = egui::Id::unique(("file_note_edit", fi));
+            let id = file_note_edit_id(fi, &f.path);
             let r = note_box_id(ui, id, &mut f.note, hint, pal.border, pal, 2);
             if focus {
                 r.request_focus();
@@ -1285,19 +1306,7 @@ fn file_hunks(
         "Modified".into()
     };
     let show_split_header = view.split && !one_sided && !f.binary && !f.hunks.is_empty();
-    // The gap before hunk `idx`, or after the last one, unless it's empty.
-    let gap_at = |idx: usize| {
-        let full = gaps.and_then(|g| g.get(idx)).is_some();
-        let total = gap_totals.get(idx).copied().unwrap_or(0);
-        (full || total > 0).then_some(Gap {
-            fi,
-            idx,
-            total,
-            // The gap after the last hunk always counts one above it.
-            has_above: idx > 0 || idx == total_hunks,
-            has_below: idx < total_hunks,
-        })
-    };
+    let gap_at = |idx: usize| gap_spec(fi, idx, total_hunks, gaps, &gap_totals);
     let FileDiff {
         hunks, hl, path, ..
     } = f;
@@ -1371,11 +1380,13 @@ fn file_hunks(
         }
         let selected = view.sel == Some((fi, hi));
         let here = view.lines.filter(|l| (l.fi, l.hi) == (fi, hi));
-        let scroll_to_cursor = here.is_some() && selected && dm.focus.scroll_to_sel;
         let hunk_active = view
             .active_match
             .filter(|&((mf, mh, _), _)| (mf, mh) == (fi, hi));
         let hunk_active_match = hunk_active.map(|((_, _, ml), _)| ml);
+        let scroll_to_match = view.scroll_to_match && hunk_active_match.is_some();
+        let scroll_to_cursor =
+            here.is_some() && selected && dm.focus.scroll_to_sel && !scroll_to_match;
         let focus_comment = match dm.focus.line {
             Some((f2, h2, ci)) if (f2, h2) == (fi, hi) => {
                 dm.focus.line = None;
@@ -1421,7 +1432,7 @@ fn file_hunks(
             search_lines,
             active_match: hunk_active_match,
             active_nth: hunk_active.and_then(|(_, nth)| nth),
-            scroll_to_match: view.scroll_to_match && hunk_active_match.is_some(),
+            scroll_to_match,
             collapsed: sec.collapsed_hunks.contains(&(fi, hi)),
             mechanical_banner: h.mechanical.as_ref().map(|m| m.banner(path)),
             can_split: crate::diff::can_split_hunk(h),
@@ -1555,9 +1566,28 @@ fn file_gap(
     }
 }
 
+/// Descriptor for the gap before hunk `idx` (or after the last one), unless it's empty.
+fn gap_spec(
+    fi: usize,
+    idx: usize,
+    total_hunks: usize,
+    gaps: Option<&Vec<Vec<DLine>>>,
+    gap_totals: &[usize],
+) -> Option<Gap> {
+    let full = gaps.and_then(|g| g.get(idx)).is_some_and(|g| !g.is_empty());
+    let total = gap_totals.get(idx).copied().unwrap_or(0);
+    (full || total > 0).then_some(Gap {
+        fi,
+        idx,
+        total,
+        has_above: idx > 0,
+        has_below: idx < total_hunks,
+    })
+}
+
 /// The unchanged lines between two hunks, or before the first or after the last:
 /// gap `idx` of file `fi`, `total` lines long, with a hunk above and below it or not.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Gap {
     fi: usize,
     idx: usize,
@@ -1911,5 +1941,168 @@ mod tests {
             },
         );
         assert_eq!(cached_widest(&ctx, 0, &f, None, &expanded), 40.0);
+    }
+
+    #[test]
+    fn empty_full_file_gaps_are_omitted_and_gap0_with_zero_hunks_has_no_above() {
+        let gaps = vec![vec![], vec![]];
+        assert_eq!(super::gap_spec(0, 0, 1, Some(&gaps), &[]), None);
+        assert_eq!(super::gap_spec(0, 1, 1, Some(&gaps), &[]), None);
+
+        // When total_hunks == 0 and gap 0 has lines, neither has_above nor has_below is true.
+        let g = super::gap_spec(0, 0, 0, None, &[5]).unwrap();
+        assert!(!g.has_above);
+        assert!(!g.has_below);
+    }
+
+    #[test]
+    fn file_note_ids_are_per_path_and_survive_cache_clears() {
+        let ctx = eframe::egui::Context::default();
+        let a0 = super::file_note_height_id(0, "a.rs");
+        assert_ne!(a0, super::file_note_height_id(0, "b.rs"));
+        let ea0 = super::file_note_edit_id(0, "a.rs");
+        assert_ne!(ea0, super::file_note_edit_id(0, "b.rs"));
+
+        // Highlighting finishing clears the galley cache; a note being typed keeps its Id.
+        super::super::code::clear_galley_cache(&ctx);
+        assert_eq!(a0, super::file_note_height_id(0, "a.rs"));
+        assert_eq!(ea0, super::file_note_edit_id(0, "a.rs"));
+    }
+
+    #[test]
+    fn tour_banner_and_search_bar_truncate_long_text_without_pushing_controls_off_row() {
+        let dir = crate::testutil::repo("gui-diff-truncate");
+        let ctx = eframe::egui::Context::default();
+        ctx.global_style_mut(|s| s.animation_time = 0.0);
+        let pal = super::Palette::GRAPHITE;
+        let mut r = crate::review::Review::new(vec![], false, crate::git::Source::Worktree);
+        r.notes.tour = vec![crate::notes::PlacedTourStep {
+            number: 1,
+            title: "Very long guided tour step title ".repeat(6),
+            description: String::new(),
+            file: 0,
+            hunk: Some(0),
+        }];
+        let mut app = super::super::App::new_test(dir.to_path_buf(), r);
+        app.search.open(&[]);
+        app.search.opts.regex = true;
+        app.search.query = "[".repeat(40);
+        app.search.recompute(&[]);
+
+        let raw = eframe::egui::RawInput {
+            screen_rect: Some(eframe::egui::Rect::from_min_size(
+                eframe::egui::pos2(0.0, 0.0),
+                eframe::egui::vec2(520.0, 400.0),
+            )),
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(raw, |ui| {
+            app.tour_bar(ui, &pal);
+            app.search_bar(ui, &pal);
+        });
+        out.textures_delta.clear();
+
+        let mut saw_next = false;
+        let mut saw_close = false;
+        fn walk(shape: &eframe::egui::Shape, saw_next: &mut bool, saw_close: &mut bool) {
+            match shape {
+                eframe::egui::Shape::Text(t) => {
+                    let s = t.galley.text();
+                    let r = t.visual_bounding_rect();
+                    if s.contains("Next") {
+                        *saw_next = true;
+                        assert!(r.right() <= 520.0, "tour Next pushed off-row: {r:?}");
+                    }
+                    if s.contains("Close (Esc)") {
+                        *saw_close = true;
+                        assert!(r.right() <= 520.0, "search Close pushed off-row: {r:?}");
+                    }
+                }
+                eframe::egui::Shape::Vec(v) => {
+                    for s in v {
+                        walk(s, saw_next, saw_close);
+                    }
+                }
+                _ => {}
+            }
+        }
+        for cs in &out.shapes {
+            walk(&cs.shape, &mut saw_next, &mut saw_close);
+        }
+        assert!(saw_next && saw_close);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn line_mode_scroll_to_cursor_does_not_override_same_hunk_line_jump() {
+        let dir = crate::testutil::repo("gui-line-jump-priority");
+        let old = (1..=40).map(|i| format!("old {i}\n")).collect::<String>();
+        let mut new_lines: Vec<String> = (1..=40).map(|i| format!("new {i}\n")).collect();
+        new_lines[35] = "needle line 36\n".into();
+        let new = new_lines.concat();
+        let f = crate::diff::build_file(crate::diff::Versions {
+            path: "a.rs".into(),
+            old_path: None,
+            status: crate::git::Status::Modified,
+            mode: crate::git::Mode::Regular,
+            old_mode: None,
+            old: old.into_bytes(),
+            new: Some(new.into_bytes()),
+        })
+        .unwrap();
+        let mut r = crate::review::Review::new(vec![f], false, crate::git::Source::Worktree);
+        r.select_hunk(0, 0);
+        // Enable line mode with cursor near top of hunk (0, 0).
+        let _ = r.toggle_lines();
+        assert!(r.lines.unwrap().cursor < 10);
+
+        // Search for "needle" on line 35 of the same hunk (0, 0) and jump to it.
+        let mut app = super::super::App::new_test(dir.to_path_buf(), r);
+        app.search.open(&app.r.files);
+        app.search.query = "needle".into();
+        app.search.recompute(&app.r.files);
+        assert!(app.search.go(&mut app.r));
+        app.follow_jump();
+        let jump_line = app.focus.scroll_to_line.expect("jump_line should be set");
+        assert!(jump_line.2 > 10);
+
+        let ctx = eframe::egui::Context::default();
+        ctx.global_style_mut(|s| {
+            s.animation_time = 0.0;
+            s.scroll_animation = eframe::egui::style::ScrollAnimation::none();
+        });
+        let pal = super::Palette::GRAPHITE;
+        let raw1 = eframe::egui::RawInput {
+            screen_rect: Some(eframe::egui::Rect::from_min_size(
+                eframe::egui::pos2(0.0, 0.0),
+                eframe::egui::vec2(800.0, 240.0),
+            )),
+            time: Some(0.0),
+            ..Default::default()
+        };
+        let raw2 = eframe::egui::RawInput {
+            time: Some(2.0),
+            ..raw1.clone()
+        };
+        let mut out = ctx.run_ui(raw1, |ui| {
+            app.diff_view(ui, &pal);
+        });
+        out.textures_delta.clear();
+        let mut out2 = ctx.run_ui(raw2, |ui| {
+            app.diff_view(ui, &pal);
+        });
+        out2.textures_delta.clear();
+
+        // Scroll offset must have scrolled down toward line 35 (far past line 0 cursor).
+        assert!(
+            app.diff_scroll.offset > 150.0,
+            "diff_view must scroll to search jump line rather than line-mode cursor 0 (offset={})",
+            app.diff_scroll.offset
+        );
+        assert!(
+            app.focus.scroll_to_line.is_none(),
+            "line jump should clear once it reached its row"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
