@@ -92,6 +92,10 @@ pub fn repo(name: &str) -> TestDir {
         git(&dir, &["config", "core.autocrlf", "false"]);
         git(&dir, &["config", "gc.auto", "0"]);
         git(&dir, &["config", "maintenance.auto", "false"]);
+        // verdict's own git calls (the hook's commit) run without the test
+        // identity flags, and CI runners have no global identity.
+        git(&dir, &["config", "user.name", "t"]);
+        git(&dir, &["config", "user.email", "t@t"]);
         dir
     });
     let dir = temp_dir(name);

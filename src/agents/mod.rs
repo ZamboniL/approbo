@@ -714,11 +714,6 @@ fn binary_name(bin: &str, windows: bool) -> Option<&str> {
 /// anything else the shell would act on (`;`, `&`, `|`, `<`, `>`, `$`, backticks,
 /// parentheses, globs, a newline, a `~`, or cmd/PowerShell `%`, `^`, `@` on
 /// Windows) gives `None`.
-#[cfg(test)]
-fn split_plain(command: &str) -> Option<Vec<String>> {
-    split_plain_for(command, cfg!(windows))
-}
-
 fn split_plain_for(command: &str, windows: bool) -> Option<Vec<String>> {
     let mut words = Vec::new();
     let mut word = String::new();
@@ -1008,6 +1003,9 @@ mod tests {
 
     #[test]
     fn splits_only_plain_commands() {
+        // POSIX shell rules; the Windows ones are tested in
+        // `relayed_preserves_windows_backslashes_and_rejects_cmd_metachars`.
+        let split_plain = |command: &str| split_plain_for(command, false);
         assert_eq!(
             split_plain(r#"verdict note 'a b' "c \"d\" \$e" f\ g """#).unwrap(),
             ["verdict", "note", "a b", r#"c "d" $e"#, "f g", ""]

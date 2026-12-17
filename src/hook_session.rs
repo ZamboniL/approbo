@@ -348,7 +348,7 @@ pub fn normalize_path(path: &Path) -> PathBuf {
 /// final component. Canonicalizes the parent directory (resolving symlinks and
 /// `..` in ancestors) and appends the final filename as-is so symlinks stay
 /// symlinks when inspected with `symlink_metadata`.
-fn normalize_file_path(path: &Path) -> PathBuf {
+pub fn normalize_file_path(path: &Path) -> PathBuf {
     if let (Some(parent), Some(name)) = (path.parent(), path.file_name()) {
         let parent = if parent.as_os_str().is_empty() {
             Path::new(".")
@@ -2254,19 +2254,23 @@ mod tests {
         testutil::git(&fake_home, &["add", "."]);
         testutil::git(&fake_home, &["commit", "-qm", "init"]);
 
+        // The `_with_home` functions take an already normalized home, as
+        // `normalized_home()` gives them (on Windows the temp path can be an 8.3 short name).
+        let home = normalize_path(&fake_home);
+
         // Part A: note_repo_with_home skips .claude and .git paths.
         let mut st = SessionState::default();
-        st.note_repo_with_home(&claude_dir, Some(&fake_home));
-        st.note_repo_with_home(&fake_home.join(".git"), Some(&fake_home));
+        st.note_repo_with_home(&claude_dir, Some(&home));
+        st.note_repo_with_home(&fake_home.join(".git"), Some(&home));
         assert!(st.repos.is_empty(), "ignored path should not note repo");
 
         // Part B: post_bash_with_home skips files inside ~/.claude even if $HOME is tracked.
         let id = unique_session_id("ignore-home");
         prompt_submit(&id, "claude", &project, None, "edit project");
-        pre_bash_with_home(&id, &project, "echo hi", Some(&fake_home));
+        pre_bash_with_home(&id, &project, "echo hi", Some(&home));
         std::fs::write(claude_dir.join("todos.json"), "{}\n").unwrap();
         std::fs::write(project.join("keep.txt"), "v1\n").unwrap();
-        post_bash_with_home(&id, Some(&fake_home));
+        post_bash_with_home(&id, Some(&home));
 
         let state = load(&id).unwrap();
         let claude_key = path_key(&normalize_file_path(&claude_dir.join("todos.json")));

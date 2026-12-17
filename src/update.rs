@@ -1761,6 +1761,11 @@ mod tests {
         assert_eq!(first.version, "99.0.0");
         let second = rx.recv_timeout(Duration::from_secs(2)).unwrap();
         assert_eq!(second.version, "99.1.0");
+        // The thread sends before it wakes the UI, so the wake may land just after.
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while !woken.load(Ordering::SeqCst) && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
         assert!(woken.load(Ordering::SeqCst));
 
         // Same version from background check is NOT delivered a second time.

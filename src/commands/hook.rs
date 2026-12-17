@@ -510,8 +510,11 @@ fn try_commit_files(
         let root = dir
             .and_then(git::toplevel)
             .map(|r| hook_session::normalize_path(&r));
+        // The root is canonical, so the file must be too: on Windows a temp path can
+        // be an 8.3 short name (`RUNNER~1`) that git reports in its long form.
+        let file = hook_session::normalize_file_path(f);
         match root.and_then(|r| {
-            let rel = f
+            let rel = file
                 .strip_prefix(&r)
                 .ok()?
                 .to_string_lossy()

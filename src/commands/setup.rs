@@ -1385,9 +1385,12 @@ mod tests {
         let skill = skill_path(claude(), &agent_dir).unwrap();
         crate::store::write_atomic(&skill, "old skill").unwrap();
 
+        // git reports the repo in its canonical form, which on Windows can differ from
+        // the temp path (8.3 short names, `/` separators).
+        let canonical = |p: &Path| crate::hook_session::normalize_path(p);
         let target_stale = stale_for(Some(&repo))
             .into_iter()
-            .find(|s| s.file == settings)
+            .find(|s| canonical(&s.file) == canonical(&settings))
             .expect("target repo settings should be reported stale");
         assert!(target_stale.project);
         assert!(target_stale.skill);
