@@ -171,15 +171,42 @@ fn git_trimmed(repo: &Path, args: &[&str]) -> Option<String> {
     (!s.is_empty()).then_some(s)
 }
 
+fn pick_base_ref(for_each_ref_out: &str, current_branch: &str) -> Option<String> {
+    const CANDIDATES: [(&str, &str); 4] = [
+        ("origin/main", "refs/remotes/origin/main"),
+        ("main", "refs/heads/main"),
+        ("origin/master", "refs/remotes/origin/master"),
+        ("master", "refs/heads/master"),
+    ];
+    let present: std::collections::HashSet<&str> = for_each_ref_out.lines().collect();
+    for (name, full_ref) in CANDIDATES {
+        if name != current_branch && present.contains(full_ref) {
+            return Some(name.to_owned());
+        }
+    }
+    None
+}
+
 fn detect_base_ref(repo: &Path, current_branch: &str) -> Option<String> {
-    let candidates = ["origin/main", "main", "origin/master", "master", "@{u}"];
-    for cand in candidates {
-        if cand == current_branch {
-            continue;
-        }
-        if git::run(repo, &["rev-parse", "--verify", "--quiet", cand]).is_ok() {
-            return Some(cand.to_owned());
-        }
+    let out = git::run(
+        repo,
+        &[
+            "for-each-ref",
+            "--format=%(refname)",
+            "refs/remotes/origin/main",
+            "refs/heads/main",
+            "refs/remotes/origin/master",
+            "refs/heads/master",
+        ],
+    )
+    .ok()?;
+    if let Some(found) = pick_base_ref(&String::from_utf8_lossy(&out), current_branch) {
+        return Some(found);
+    }
+    if current_branch != "HEAD"
+        && git::run(repo, &["rev-parse", "--verify", "--quiet", "@{u}"]).is_ok()
+    {
+        return Some("@{u}".to_owned());
     }
     None
 }
@@ -443,6 +470,66 @@ detached
         assert_eq!(snap.branch_commits.len(), 1);
         assert_eq!(snap.branch_commits[0].subject, "feature commit");
         assert_eq!(snap.recent_commits.len(), 2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn detect_base_ref_batches_candidates_and_preserves_priority() {
+        // Unordered `for-each-ref` output still resolves in strict priority order,
+        // skipping `current_branch`.
+        let refs_out = "\
+refs/heads/main
+refs/heads/master
+refs/remotes/origin/master
+refs/remotes/origin/main
+";
+        assert_eq!(
+            pick_base_ref(refs_out, "feat").as_deref(),
+            Some("origin/main")
+        );
+        assert_eq!(
+            pick_base_ref("refs/heads/main\nrefs/remotes/origin/master\n", "main",).as_deref(),
+            Some("origin/master")
+        );
+        assert_eq!(pick_base_ref("refs/heads/main\n", "main"), None);
+
+        // End-to-end against a repository with candidate refs and `@{u}` fallback.
+        let dir = crate::testutil::repo("git-history-detect-base");
+        std::fs::write(dir.join("a.txt"), "one\n").unwrap();
+        crate::testutil::git(&dir, &["add", "a.txt"]);
+        crate::testutil::git(&dir, &["commit", "-qm", "c1"]);
+
+        crate::testutil::git(&dir, &["branch", "-M", "master"]);
+        crate::testutil::git(&dir, &["branch", "main"]);
+        crate::testutil::git(&dir, &["branch", "other"]);
+        let head = git_trimmed(&dir, &["rev-parse", "HEAD"]).unwrap();
+        crate::testutil::git(&dir, &["update-ref", "refs/remotes/origin/main", &head]);
+        crate::testutil::git(&dir, &["update-ref", "refs/remotes/origin/master", &head]);
+        crate::testutil::git(&dir, &["checkout", "-qb", "feat"]);
+
+        assert_eq!(
+            detect_base_ref(&dir, "feat").as_deref(),
+            Some("origin/main")
+        );
+
+        crate::testutil::git(&dir, &["update-ref", "-d", "refs/remotes/origin/main"]);
+        assert_eq!(detect_base_ref(&dir, "feat").as_deref(), Some("main"));
+        assert_eq!(
+            detect_base_ref(&dir, "main").as_deref(),
+            Some("origin/master")
+        );
+
+        crate::testutil::git(&dir, &["update-ref", "-d", "refs/remotes/origin/master"]);
+        assert_eq!(detect_base_ref(&dir, "main").as_deref(), Some("master"));
+
+        // Removing all standard candidates falls back to `@{u}` for the current branch.
+        crate::testutil::git(&dir, &["branch", "-D", "main"]);
+        crate::testutil::git(&dir, &["branch", "-D", "master"]);
+        assert_eq!(detect_base_ref(&dir, "feat"), None);
+        crate::testutil::git(&dir, &["branch", "--set-upstream-to=other", "feat"]);
+        assert_eq!(detect_base_ref(&dir, "feat").as_deref(), Some("@{u}"));
+        assert_eq!(detect_base_ref(&dir, "HEAD"), None);
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -109,8 +109,37 @@ fn items_at(repo: &Path, commit: &str, paths: &[&str]) -> git::Result<HashMap<St
     git::items(repo, Rev::Tree(commit), paths)
 }
 
+/// Acquire an exclusive advisory lock on `.git/verdict/approved.lock` so
+/// concurrent `load`, `record`, and `reset` calls serialize read-modify-writes
+/// on `approved.json`.
+fn lock(repo: &Path) -> git::Result<std::fs::File> {
+    let dir = file(repo, "")?;
+    std::fs::create_dir_all(&dir).map_err(git::Error::io(&dir.display().to_string()))?;
+    let lock_path = dir.join("approved.lock");
+    let label = lock_path.display().to_string();
+    let f = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&lock_path)
+        .map_err(git::Error::io(&label))?;
+    loop {
+        match f.lock() {
+            Ok(()) => return Ok(f),
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(git::Error::io(&label)(e)),
+        }
+    }
+}
+
 /// HEAD, with the approvals that still hold against it.
 pub fn load(repo: &Path) -> git::Result<Base> {
+    let _lock = lock(repo)?;
+    load_locked(repo)
+}
+
+fn load_locked(repo: &Path) -> git::Result<Base> {
     let head = head(repo)?;
     if let Ok(dir) = file(repo, "") {
         migrate(repo, &head);
@@ -142,7 +171,11 @@ fn holding(
     let at = items_at(repo, commit, &paths)?;
     let oids: Vec<&str> = all
         .values()
-        .filter(|a| !a.deleted())
+        .filter(|a| {
+            !a.deleted()
+                && !a.oid.is_empty()
+                && !a.oid.chars().any(|c| c.is_whitespace() || c == '\0')
+        })
         .map(|a| a.oid.as_str())
         .collect();
     let stored = git::present(repo, &oids)?;
@@ -155,7 +188,8 @@ fn holding(
 /// Forget every saved approval, so the review shows all of `git diff HEAD` again.
 /// Returns how many files had one.
 pub fn reset(repo: &Path) -> git::Result<usize> {
-    let n = load(repo)?.approved.len();
+    let _lock = lock(repo)?;
+    let n = load_locked(repo)?.approved.len();
     write(repo, "approved.json", &BTreeMap::<String, Approval>::new())?;
     Ok(n)
 }
@@ -163,7 +197,8 @@ pub fn reset(repo: &Path) -> git::Result<usize> {
 /// Record approved versions of files: a path with its mode and blob, or `None` for
 /// an approved deletion.
 pub fn record(repo: &Path, versions: Vec<(String, Option<(Mode, String)>)>) -> git::Result<()> {
-    let b = load(repo)?;
+    let _lock = lock(repo)?;
+    let b = load_locked(repo)?;
     let paths: Vec<&str> = versions.iter().map(|v| v.0.as_str()).collect();
     let at = items_at(repo, &b.commit, &paths)?;
     let mut approved = b.approved;
@@ -671,6 +706,145 @@ pub(crate) mod tests {
         )
         .unwrap();
         assert_eq!(approved_paths(&dir), ["a.txt".to_owned()].into());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn approved_lock_serializes_access() {
+        let dir = testutil::repo("base-lock-serializes");
+        std::fs::write(dir.join("a.txt"), "one\n").unwrap();
+        commit(&dir, "c1");
+        std::fs::write(dir.join("a.txt"), "two\n").unwrap();
+        let oid = git::hash_object(&dir, b"two\n").unwrap();
+
+        let lock_file = lock(&dir).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let dir_clone = dir.clone();
+        let oid_clone = oid.clone();
+        let handle = std::thread::spawn(move || {
+            record(
+                &dir_clone,
+                vec![("a.txt".to_owned(), Some((Mode::Regular, oid_clone)))],
+            )
+            .unwrap();
+            tx.send(()).unwrap();
+        });
+
+        assert!(
+            matches!(
+                rx.recv_timeout(std::time::Duration::from_millis(80)),
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+            ),
+            "record must block while approved.lock is held"
+        );
+        drop(lock_file);
+        rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+        handle.join().unwrap();
+
+        assert_eq!(approved_paths(&dir), ["a.txt".to_owned()].into());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn concurrent_record_and_load_do_not_lose_approvals() {
+        let dir = testutil::repo("base-concurrent-rmw");
+        std::fs::write(dir.join("base.txt"), "base\n").unwrap();
+        commit(&dir, "c1");
+
+        let mut per_thread: Vec<Vec<(String, String)>> = Vec::new();
+        let mut expected = HashSet::new();
+        for t in 0..8 {
+            let mut batch = Vec::new();
+            for j in 0..3 {
+                let name = format!("f_{t}_{j}.txt");
+                let content = format!("content {t} {j}\n");
+                std::fs::write(dir.join(&name), &content).unwrap();
+                let oid = git::hash_object(&dir, content.as_bytes()).unwrap();
+                expected.insert(name.clone());
+                batch.push((name, oid));
+            }
+            per_thread.push(batch);
+        }
+
+        let done = std::sync::atomic::AtomicBool::new(false);
+        std::thread::scope(|s| {
+            let dir_ref = &dir;
+            let done_ref = &done;
+            let poller = s.spawn(move || {
+                while !done_ref.load(std::sync::atomic::Ordering::Relaxed) {
+                    load(dir_ref).unwrap();
+                }
+            });
+            let writers: Vec<_> = per_thread
+                .into_iter()
+                .map(|batch| {
+                    s.spawn(move || {
+                        for (name, oid) in batch {
+                            record(dir_ref, vec![(name, Some((Mode::Regular, oid)))]).unwrap();
+                        }
+                    })
+                })
+                .collect();
+            for w in writers {
+                w.join().unwrap();
+            }
+            done.store(true, std::sync::atomic::Ordering::Relaxed);
+            poller.join().unwrap();
+        });
+
+        assert_eq!(approved_paths(&dir), expected);
+        assert!(changed(&dir).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn invalid_non_blob_and_whitespace_approvals_are_dropped() {
+        let dir = testutil::repo("base-invalid-oids");
+        std::fs::write(dir.join("a.txt"), "one\n").unwrap();
+        std::fs::write(dir.join("b.txt"), "one\n").unwrap();
+        std::fs::write(dir.join("c.txt"), "one\n").unwrap();
+        commit(&dir, "c1");
+        std::fs::write(dir.join("a.txt"), "two\n").unwrap();
+        std::fs::write(dir.join("b.txt"), "two\n").unwrap();
+        std::fs::write(dir.join("c.txt"), "two\n").unwrap();
+
+        let commit_oid = head(&dir).unwrap();
+        let base_items = items_at(&dir, &commit_oid, &["a.txt", "b.txt", "c.txt"]).unwrap();
+        let valid_blob = git::hash_object(&dir, b"two\n").unwrap();
+
+        let mut approved = BTreeMap::new();
+        approved.insert(
+            "a.txt".to_owned(),
+            Approval {
+                base: base_items["a.txt"].oid.clone(),
+                base_mode: "100644".into(),
+                oid: valid_blob.clone(),
+                mode: "100644".into(),
+            },
+        );
+        approved.insert(
+            "b.txt".to_owned(),
+            Approval {
+                base: base_items["b.txt"].oid.clone(),
+                base_mode: "100644".into(),
+                oid: commit_oid,
+                mode: "100644".into(),
+            },
+        );
+        approved.insert(
+            "c.txt".to_owned(),
+            Approval {
+                base: base_items["c.txt"].oid.clone(),
+                base_mode: "100644".into(),
+                oid: format!("{valid_blob}\n{valid_blob}"),
+                mode: "100644".into(),
+            },
+        );
+        load(&dir).unwrap();
+        write(&dir, "approved.json", &approved).unwrap();
+
+        assert_eq!(approved_paths(&dir), ["a.txt".to_owned()].into());
+        assert_eq!(changed(&dir), ["b.txt", "c.txt"]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

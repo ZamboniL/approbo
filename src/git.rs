@@ -339,20 +339,31 @@ pub fn items(repo: &Path, rev: Rev, paths: &[&str]) -> Result<HashMap<String, It
     Ok(found)
 }
 
-/// Which of `oids` the object database holds, in one git call.
+/// Which of `oids` the object database holds as blobs, in one git call.
 pub fn present(repo: &Path, oids: &[&str]) -> Result<std::collections::HashSet<String>> {
     if oids.is_empty() {
         return Ok(Default::default());
     }
+    if let Some(bad) = oids
+        .iter()
+        .find(|o| o.is_empty() || o.chars().any(|c| c.is_whitespace() || c == '\0'))
+    {
+        return Err(Error::Invalid(format!("invalid object id: {bad:?}")));
+    }
     let input = oids.join("\n") + "\n";
     let out = run_stdin(repo, &["cat-file", "--batch-check"], input.as_bytes())?;
-    // "<oid> <type> <size>", or "<oid> missing".
+    // "<oid> <type> <size>", "<oid> missing", or "<oid> ambiguous".
     Ok(String::from_utf8_lossy(&out)
         .lines()
         .filter_map(|l| {
             let mut f = l.split(' ');
-            let oid = f.next()?;
-            (f.next()? != "missing").then(|| oid.to_owned())
+            let (Some(oid), Some("blob"), Some(size), None) =
+                (f.next(), f.next(), f.next(), f.next())
+            else {
+                return None;
+            };
+            size.parse::<u64>().ok()?;
+            Some(oid.to_owned())
         })
         .collect())
 }
@@ -528,6 +539,9 @@ impl Source {
 pub fn parse_range(repo: &Path, spec: &str) -> Result<Source> {
     let commit = |r: &str| -> Result<String> {
         let r = if r.is_empty() { "HEAD" } else { r };
+        if r.starts_with('-') {
+            return Err(Error::Invalid(format!("{r}: not a commit")));
+        }
         let out = run(
             repo,
             &[
@@ -908,6 +922,82 @@ mod tests {
                 .is_empty()
         );
         assert_eq!(std::fs::read(&index).unwrap(), before);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn present_rejects_ambiguous_non_blob_and_whitespace_oids() {
+        let dir = testutil::repo("git-present-validation");
+        std::fs::write(dir.join("a.txt"), "hello\n").unwrap();
+        git(&dir, &["add", "a.txt"]);
+        git(&dir, &["commit", "-qm", "c1"]);
+
+        let commit_oid = String::from_utf8(run(&dir, &["rev-parse", "HEAD"]).unwrap())
+            .unwrap()
+            .trim()
+            .to_owned();
+        let tree_oid = String::from_utf8(run(&dir, &["rev-parse", "HEAD^{tree}"]).unwrap())
+            .unwrap()
+            .trim()
+            .to_owned();
+        let blob_oid = String::from_utf8(run(&dir, &["rev-parse", "HEAD:a.txt"]).unwrap())
+            .unwrap()
+            .trim()
+            .to_owned();
+
+        // Valid blob is accepted; commit, tree, and missing OIDs are excluded.
+        let missing = "0".repeat(40);
+        let found = present(&dir, &[&blob_oid, &commit_oid, &tree_oid, &missing]).unwrap();
+        assert_eq!(found, [&blob_oid].into_iter().cloned().collect());
+
+        // Ambiguous short prefix is excluded (by pigeonhole principle, >=17 blobs share a 1-hex prefix).
+        let mut blobs = Vec::new();
+        for i in 0..20 {
+            blobs.push(hash_object(&dir, format!("blob-{i}\n").as_bytes()).unwrap());
+        }
+        let ambiguous_prefix = (0..16)
+            .map(|n| format!("{n:x}"))
+            .find(|p| blobs.iter().filter(|b| b.starts_with(p)).count() >= 2)
+            .unwrap();
+        assert!(present(&dir, &[&ambiguous_prefix]).unwrap().is_empty());
+
+        // Whitespace, newlines, NUL, and empty OIDs are rejected with an error.
+        let with_newline = format!("{blob_oid}\n{blob_oid}");
+        let with_space = format!("{blob_oid} ");
+        for bad in ["", with_newline.as_str(), with_space.as_str(), "abc\0def"] {
+            assert!(
+                matches!(present(&dir, &[bad]), Err(Error::Invalid(_))),
+                "expected Invalid error for {bad:?}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn parse_range_rejects_leading_dash_endpoints() {
+        let dir = testutil::repo("git-parse-range-dash");
+        std::fs::write(dir.join("a.txt"), "one\n").unwrap();
+        git(&dir, &["add", "a.txt"]);
+        git(&dir, &["commit", "-qm", "c1"]);
+        std::fs::write(dir.join("a.txt"), "two\n").unwrap();
+        git(&dir, &["add", "a.txt"]);
+        git(&dir, &["commit", "-qm", "c2"]);
+
+        for bad in [
+            "--default=HEAD..HEAD",
+            "HEAD..--stat",
+            "-n..HEAD",
+            "--all...HEAD",
+            "HEAD...--verify",
+        ] {
+            assert!(
+                matches!(parse_range(&dir, bad), Err(Error::Invalid(_))),
+                "expected Invalid error for {bad}"
+            );
+        }
+
+        assert!(parse_range(&dir, "HEAD~1..HEAD").is_ok());
+        assert!(parse_range(&dir, "..HEAD").is_ok());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
