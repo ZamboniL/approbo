@@ -86,8 +86,11 @@ impl App {
         if rows.len() > h && h > 0 {
             let pct = (self.scroll * 100) / rows.len().saturating_sub(h).max(1);
             let label = format!(" {}% ", pct.min(100));
-            let x = area.right().saturating_sub(label.len() as u16);
-            buf.set_string(x, area.bottom() - 1, label, fg(pal::DIM).bg(pal::PANEL));
+            let w = super::cells(label.len());
+            if area.width >= w {
+                let x = area.right() - w;
+                buf.set_string(x, area.bottom() - 1, label, fg(pal::DIM).bg(pal::PANEL));
+            }
         }
         self.rows_cache = rows;
     }
@@ -388,13 +391,19 @@ impl App {
         right: Option<&DLine>,
         c: Code,
     ) {
+        if rect.width == 0 {
+            return;
+        }
         let at = |x: u16, width: u16| Rect {
             x: rect.x + x,
             width,
             ..rect
         };
-        Line::from(bar).render(at(0, 1.min(rect.width)), buf);
-        let inner = rect.width.saturating_sub(2);
+        Line::from(bar).render(at(0, 1), buf);
+        if rect.width == 1 {
+            return;
+        }
+        let inner = rect.width - 2;
         let lw = self.split_left_width(inner);
         Line::from(Span::styled("│", fg(pal::SEL))).render(at(1 + lw, 1), buf);
         let halves = [
@@ -502,18 +511,42 @@ impl App {
                 let st = if current { st.bg(pal::ACCENT) } else { st };
                 (text.replace('\t', "    "), st)
             });
+        use unicode_width::UnicodeWidthChar;
         let mut skip = hscroll;
+        let mut skipping = hscroll > 0;
         for (text, st) in segs {
-            let n = text.chars().count();
-            if skip >= n {
-                skip -= n;
+            if !skipping {
+                spans.push(Span::styled(text, st));
                 continue;
             }
-            spans.push(Span::styled(
-                text.chars().skip(skip).collect::<String>(),
-                st,
-            ));
-            skip = 0;
+            let mut out = String::new();
+            for ch in text.chars() {
+                if !skipping {
+                    out.push(ch);
+                    continue;
+                }
+                let cw = ch.width().unwrap_or(0);
+                if cw == 0 {
+                    // Combining / zero-width chars before the first kept visible char
+                    // belong to skipped cells and must not attach to following text.
+                    continue;
+                }
+                if skip == 0 {
+                    out.push(ch);
+                    skipping = false;
+                } else if skip >= cw {
+                    skip -= cw;
+                } else {
+                    for _ in 0..(cw - skip) {
+                        out.push(' ');
+                    }
+                    skip = 0;
+                    skipping = false;
+                }
+            }
+            if !out.is_empty() {
+                spans.push(Span::styled(out, st));
+            }
         }
         spans
     }
@@ -842,5 +875,133 @@ mod tests {
         assert_eq!(buf2[(1, 0)].symbol(), " ");
         assert_eq!(buf2[(2 + lw, 0)].symbol(), "●");
         assert_eq!(buf2[(2 + lw, 0)].fg, pal::AMBER);
+    }
+
+    #[test]
+    fn code_spans_scrolls_by_display_cells_for_wide_and_combining_chars() {
+        let app = super::super::input::tests::test_app();
+        let code = Code {
+            hl: None,
+            digits: 3,
+            ident: None,
+            current: None,
+        };
+        let wide = DLine::new(Kind::Add, None, Some(1), "あいう foo".into());
+        let text = |spans: Vec<Span<'_>>| -> String {
+            spans
+                .into_iter()
+                .skip(1)
+                .map(|s| s.content.into_owned())
+                .collect()
+        };
+        // Each CJK char is 2 cells wide: hscroll=2 skips 'あ', hscroll=1 pads half of 'あ'.
+        assert_eq!(text(app.code_spans(&wide, code, 2)), "いう foo");
+        assert_eq!(text(app.code_spans(&wide, code, 1)), " いう foo");
+        // "あいう " takes 7 display cells, so hscroll=7 lands at "foo".
+        assert_eq!(text(app.code_spans(&wide, code, 7)), "foo");
+
+        // Combining mark after 'e' has 0 cells: hscroll=1 skips both 'e' and '\u{0301}'.
+        let combining = DLine::new(Kind::Add, None, Some(2), "e\u{0301} bar".into());
+        assert_eq!(text(app.code_spans(&combining, code, 1)), " bar");
+        assert_eq!(text(app.code_spans(&combining, code, 2)), "bar");
+    }
+
+    #[test]
+    fn scroll_pct_does_not_write_left_of_area_when_narrow() {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+
+        let sentinel = Rect::new(0, 0, 10, 3);
+        let cases = [(0usize, 3u16), (usize::MAX, 5u16)];
+
+        for (scroll, width) in cases {
+            let mut app = super::super::input::tests::test_app();
+            app.r.take_moved();
+            app.scroll = scroll;
+            let mut term = Terminal::new(TestBackend::new(20, 3)).unwrap();
+            let narrow = Rect::new(10, 0, width, 3);
+            term.draw(|f| {
+                for y in 0..3 {
+                    f.buffer_mut()
+                        .set_string(sentinel.x, y, "XXXXXXXXXX", Style::default());
+                }
+                app.diff_view(f, narrow);
+            })
+            .unwrap();
+            if scroll > 0 {
+                // `test_app` has > 3 rows, so clamping to `rows.len() - 1` keeps `scroll >= 3`
+                // and forces `pct == 100` (" 100% ", 6 cells > width 5).
+                assert!(app.scroll >= 3);
+            }
+            let buf = term.backend().buffer();
+            for y in 0..3 {
+                for x in 0..narrow.x {
+                    assert_eq!(
+                        buf[(x, y)].symbol(),
+                        "X",
+                        "diff_view overwrote left of narrow area at ({x}, {y}) for width={width}, scroll={scroll}"
+                    );
+                }
+            }
+            let bottom = narrow.bottom() - 1;
+            for x in narrow.x..narrow.right() {
+                let cell = &buf[(x, bottom)];
+                assert_ne!(
+                    cell.symbol(),
+                    "%",
+                    "overflowing scroll percentage written inside narrow area at ({x}, {bottom}) for width={width}, scroll={scroll}"
+                );
+                assert_ne!(
+                    cell.bg,
+                    pal::PANEL,
+                    "scroll percentage background written inside narrow area at ({x}, {bottom}) for width={width}, scroll={scroll}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn render_split_does_not_draw_divider_outside_narrow_rect() {
+        use ratatui::buffer::Buffer;
+
+        let app = super::super::input::tests::test_app();
+        let l = DLine::new(Kind::Ctx, Some(1), Some(1), "abc".into());
+        let code = Code {
+            hl: None,
+            digits: 3,
+            ident: None,
+            current: None,
+        };
+
+        for width in [0u16, 1u16] {
+            let mut buf = Buffer::empty(Rect::new(0, 0, 6, 1));
+            buf.set_string(0, 0, "ZZZZZZ", Style::default());
+            app.render_split(
+                &mut buf,
+                Rect::new(2, 0, width, 1),
+                Span::raw(" "),
+                Some(&l),
+                Some(&l),
+                code,
+            );
+            assert_ne!(
+                buf[(3, 0)].symbol(),
+                "│",
+                "divider written outside rect of width {width}"
+            );
+            assert_eq!(buf[(3, 0)].symbol(), "Z");
+        }
+
+        // Also ensure a rect at the right edge of the buffer does not panic.
+        let mut edge = Buffer::empty(Rect::new(0, 0, 1, 1));
+        app.render_split(
+            &mut edge,
+            Rect::new(0, 0, 1, 1),
+            Span::raw("▌"),
+            Some(&l),
+            Some(&l),
+            code,
+        );
+        assert_eq!(edge[(0, 0)].symbol(), "▌");
     }
 }

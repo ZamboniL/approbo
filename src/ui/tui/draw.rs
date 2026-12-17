@@ -46,7 +46,7 @@ impl App {
             .r
             .files
             .iter()
-            .map(|f| f.path.chars().count())
+            .map(|f| f.path.width())
             .max()
             .unwrap_or(0);
         let list_w = cells(longest)
@@ -275,9 +275,8 @@ impl App {
                     } else {
                         pal::DIM
                     };
-                    let lead_w = indent.len() + 2 + usize::from(*has_risk) * 2;
-                    let room = (list_area.width as usize)
-                        .saturating_sub(lead_w + prog.chars().count() + 1);
+                    let lead_w = indent.width() + 2 + usize::from(*has_risk) * 2;
+                    let room = (list_area.width as usize).saturating_sub(lead_w + prog.width() + 1);
                     let mut spans = vec![Span::raw(indent)];
                     if *has_risk {
                         spans.push(Span::styled(
@@ -337,7 +336,7 @@ impl App {
                         &file.path
                     };
                     let room = (list_area.width as usize)
-                        .saturating_sub(4 + indent.len() + prog.chars().count());
+                        .saturating_sub(4 + indent.width() + prog.width());
                     f.render_widget(
                         Line::from(vec![
                             Span::raw(indent),
@@ -387,25 +386,12 @@ impl App {
                 );
             }
             State::FilterPath => {
-                let prompt = " Filter path/glob: ";
-                f.render_widget(
-                    Line::from(vec![
-                        Span::styled(
-                            prompt,
-                            Style::new().fg(pal::ACCENT).add_modifier(Modifier::BOLD),
-                        ),
-                        Span::styled(&self.rail.filter.path_query, fg(pal::TEXT)),
-                    ]),
+                query_row(
+                    f,
                     status,
+                    " Filter path/glob: ",
+                    &self.rail.filter.path_query,
                 );
-                f.set_cursor_position(Position {
-                    x: status
-                        .x
-                        .saturating_add(cells(prompt.width()))
-                        .saturating_add(cells(self.rail.filter.path_query.width()))
-                        .min(status.right().saturating_sub(1)),
-                    y: status.y,
-                });
                 f.render_widget(
                     hint(" Enter apply · Esc clear · supports substrings and globs (e.g. *.rs, src/**)"),
                     keys,
@@ -515,23 +501,6 @@ impl App {
 
     /// The in-diff search bar (`/` or `Ctrl+F`) with Aa / \b / .* mode badges and match count.
     fn search_bar(&self, f: &mut Frame, area: Rect) {
-        let mut spans = vec![
-            Span::styled(
-                " / ",
-                Style::new().fg(pal::ACCENT).add_modifier(Modifier::BOLD),
-            ),
-            Span::styled(&self.search.query, fg(pal::TEXT)),
-        ];
-        f.render_widget(Line::from(spans.clone()), area);
-        f.set_cursor_position(Position {
-            x: area
-                .x
-                .saturating_add(3)
-                .saturating_add(cells(self.search.query.width()))
-                .min(area.right().saturating_sub(1)),
-            y: area.y,
-        });
-
         let badge = |label: &'static str, on: bool| {
             if on {
                 Span::styled(
@@ -563,8 +532,18 @@ impl App {
                 ));
             }
         }
-        spans.clear();
-        f.render_widget(Line::from(right).right_aligned(), area);
+        let right_line = Line::from(right);
+        let right_w = cells(right_line.width());
+        let query_area = if area.width > right_w.saturating_add(8) {
+            Rect {
+                width: area.width - right_w,
+                ..area
+            }
+        } else {
+            area
+        };
+        query_row(f, query_area, " / ", &self.search.query);
+        f.render_widget(right_line.right_aligned(), area);
     }
 
     /// A message, else active search summary, else the general message to the agent.
@@ -860,24 +839,7 @@ fn command_palette_box(f: &mut Frame, area: Rect, cp: &CommandPalette) {
 
     let [input_row, list_area] =
         Layout::vertical([Constraint::Length(1), Constraint::Min(1)]).areas(inner);
-    f.render_widget(
-        Line::from(vec![
-            Span::styled(
-                " > ",
-                Style::new().fg(pal::ACCENT).add_modifier(Modifier::BOLD),
-            ),
-            Span::styled(&cp.query, fg(pal::TEXT)),
-        ]),
-        input_row,
-    );
-    f.set_cursor_position(Position {
-        x: input_row
-            .x
-            .saturating_add(3)
-            .saturating_add(cells(cp.query.width()))
-            .min(input_row.right().saturating_sub(1)),
-        y: input_row.y,
-    });
+    query_row(f, input_row, " > ", &cp.query);
 
     let filtered = cp.matches();
     if filtered.is_empty() {
@@ -904,10 +866,8 @@ fn command_palette_box(f: &mut Frame, area: Rect, cp: &CommandPalette) {
             f.buffer_mut()
                 .set_style(row_rect, Style::new().bg(pal::SEL));
         }
-        let max_w = row_rect.width.saturating_sub(2) as usize;
-        let key_w = entry.shortcut.chars().count();
-        let cat = format!(" {:<9}", entry.category);
-        let title_room = max_w.saturating_sub(cat.len() + key_w + 2);
+        let (cat, title_room) =
+            palette_cat_and_room(row_rect.width, entry.category, entry.shortcut);
         let title = truncate_left(entry.title, title_room);
         f.render_widget(
             Line::from(vec![
@@ -927,6 +887,14 @@ fn command_palette_box(f: &mut Frame, area: Rect, cp: &CommandPalette) {
             );
         }
     }
+}
+
+fn palette_cat_and_room(row_width: u16, category: &str, shortcut: &str) -> (String, usize) {
+    let max_w = row_width.saturating_sub(2) as usize;
+    let key_w = shortcut.width();
+    let cat = format!(" {category:<9}");
+    let room = max_w.saturating_sub(cat.width() + key_w + 2);
+    (cat, room)
 }
 
 fn quick_open_box(f: &mut Frame, area: Rect, qo: &QuickOpen) {
@@ -975,7 +943,7 @@ fn quick_open_box(f: &mut Frame, area: Rect, qo: &QuickOpen) {
             ..
         } => {
             let stats = format!(" +{added} -{removed}");
-            let room = max_w.saturating_sub(stats.len());
+            let room = max_w.saturating_sub(stats.width());
             Line::from(vec![
                 Span::styled(format!(" {}", truncate_left(path, room)), fg(pal::TEXT)),
                 Span::styled(format!(" +{added}"), fg(pal::GREEN)),
@@ -993,14 +961,16 @@ fn quick_open_box(f: &mut Frame, area: Rect, qo: &QuickOpen) {
                 Some(n) => format!(" {path}:{n}"),
                 None => format!(" {path}"),
             };
+            let kind_col = format!(" {kind:<6} ");
+            let used = kind_col.width() + name.width() + 1;
             Line::from(vec![
-                Span::styled(format!(" {kind:<6} "), fg(pal::ACCENT)),
+                Span::styled(kind_col, fg(pal::ACCENT)),
                 Span::styled(
                     name.as_str(),
                     Style::new().fg(pal::TEXT).add_modifier(Modifier::BOLD),
                 ),
                 Span::styled(
-                    truncate_left(&loc, max_w.saturating_sub(name.len() + 9)),
+                    truncate_left(&loc, max_w.saturating_sub(used)),
                     fg(pal::DIM),
                 ),
             ])
@@ -1008,23 +978,43 @@ fn quick_open_box(f: &mut Frame, area: Rect, qo: &QuickOpen) {
     });
 }
 
-/// The text typed into a box, after `prompt`, with the terminal's cursor at its end.
+/// The text typed into a box, after `prompt`, scrolled horizontally in display
+/// cells so the tail stays visible and the cursor sits right after it.
 fn query_row(f: &mut Frame, row: Rect, prompt: &'static str, query: &str) {
+    if row.width == 0 {
+        return;
+    }
+    let pw = prompt.width();
+    let room = usize::from(row.width).saturating_sub(pw + 1);
+    let mut start = query.len();
+    let mut used = 0usize;
+    for (idx, ch) in query.char_indices().rev() {
+        let cw = ch.width().unwrap_or(0);
+        if cw == 0 {
+            continue;
+        }
+        if used + cw > room {
+            break;
+        }
+        used += cw;
+        start = idx;
+    }
+    let visible = &query[start..];
     f.render_widget(
         Line::from(vec![
             Span::styled(
                 prompt,
                 Style::new().fg(pal::ACCENT).add_modifier(Modifier::BOLD),
             ),
-            Span::styled(query, fg(pal::TEXT)),
+            Span::styled(visible, fg(pal::TEXT)),
         ]),
         row,
     );
     f.set_cursor_position(Position {
         x: row
             .x
-            .saturating_add(cells(prompt.width()))
-            .saturating_add(cells(query.width()))
+            .saturating_add(cells(pw))
+            .saturating_add(cells(used))
             .min(row.right().saturating_sub(1)),
         y: row.y,
     });
@@ -1424,7 +1414,7 @@ mod tests {
             reason: None,
         };
         let app = App {
-            repo: dir,
+            repo: dir.to_path_buf(),
             r,
             mode: Mode::Manual,
             state: State::Normal,
@@ -1558,5 +1548,139 @@ mod tests {
             .collect::<Vec<_>>()
             .join("\n");
         assert!(all2.contains("repo-11"), "clamped row missing: {all2}");
+    }
+
+    #[test]
+    fn width_budgets_use_cell_width_not_byte_or_char_len() {
+        use crate::diff::{FileDiff, compute_hunks, split_lines};
+        use crate::git::Status;
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+
+        // 1. Wide file path: 12 chars ("あ" * 9 + ".rs") = 21 cells, so list_w = 21 + 10 = 31,
+        // whereas char count would have given 12 + 10 = 22.
+        let mut app = super::super::input::tests::test_app();
+        app.r.files[0].path = format!("{}.rs", "あ".repeat(9));
+        app.rail.tree = true; // show rail even with 1 file
+        let mut term = Terminal::new(TestBackend::new(120, 20)).unwrap();
+        term.draw(|f| app.draw(f)).unwrap();
+        assert_eq!(app.list_area.width, 31);
+
+        // 2. QuickOpen symbol with multi-byte accented name (10 bytes, 5 cells):
+        // location budget should reflect 5 cells, not 10 bytes.
+        let sym_name = "é".repeat(5);
+        let old = "a\n";
+        let new = format!("fn {sym_name}() {{}}\n");
+        let o = split_lines(old);
+        let n = split_lines(&new);
+        let fdiff = FileDiff {
+            path: "src/module_long_name.rs".into(),
+            old_path: None,
+            status: Status::Modified,
+            mode: crate::git::Mode::Regular,
+            binary: false,
+            new_exists: true,
+            old_bytes: old.into(),
+            new_bytes: new.into(),
+            hunks: compute_hunks(&o, &n),
+            hl: None,
+            file_mode: None,
+            old_mode: None,
+            note: String::new(),
+            split_ops: Vec::new(),
+            old: o,
+            new: n,
+        };
+        let files = vec![fdiff];
+        let mut qo = QuickOpen::new(&files);
+        qo.query = format!("@{sym_name}");
+        qo.edited();
+        // Modal width on 38-col screen is 36 -> list_area width 34 -> max_w = 32.
+        // kind_col (" fn     ") = 8, sym_name = 5, +1 = 14 -> room = 18 (" src/module_long_name.rs:1" truncated to 18).
+        // Using byte len (10) would give room = 13, cutting off "module_" too early.
+        let mut term_qo = Terminal::new(TestBackend::new(38, 12)).unwrap();
+        term_qo
+            .draw(|f| quick_open_box(f, Rect::new(0, 0, 38, 12), &qo))
+            .unwrap();
+        let buf = term_qo.backend().buffer();
+        let rendered: String = (0..12)
+            .map(|y| (0..38).map(|x| buf[(x, y)].symbol()).collect::<String>())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            rendered.contains("…le_long_name.rs:1"),
+            "symbol loc over-truncated by byte len: {rendered}"
+        );
+
+        // 3. Command palette width budget uses cell width for category and shortcut.
+        // "あ" * 9 is 9 chars (18 cells) + 1 leading space = 19 cells (vs 28 bytes);
+        // shortcut "全" is 1 char (2 cells).
+        let (cat, room) = palette_cat_and_room(40, &"あ".repeat(9), "全");
+        assert_eq!(cat.width(), 19);
+        assert_eq!(room, 38 - (19 + 2 + 2));
+    }
+
+    #[test]
+    fn single_line_modal_query_inputs_scroll_horizontally() {
+        use ratatui::Terminal;
+        use ratatui::backend::{Backend, TestBackend};
+
+        // Direct query_row: ASCII tail and wide-char tail keep end in view and cursor after last char.
+        let mut term = Terminal::new(TestBackend::new(24, 1)).unwrap();
+        term.draw(|f| {
+            query_row(
+                f,
+                Rect::new(0, 0, 24, 1),
+                " Filter path/glob: ",
+                "src/very/long/path/target_end",
+            )
+        })
+        .unwrap();
+        let buf = term.backend().buffer().clone();
+        let row_s: String = (0..24).map(|x| buf[(x, 0)].symbol()).collect();
+        let cursor = term.backend_mut().get_cursor_position().unwrap();
+        assert!(row_s.ends_with("end "), "tail clipped: {row_s:?}");
+        assert_eq!(cursor.x, 23);
+
+        // Wide characters in query_row: cursor lands right after final wide char.
+        let wide_q = format!("{}終", "あ".repeat(20));
+        term.draw(|f| query_row(f, Rect::new(0, 0, 24, 1), " > ", &wide_q))
+            .unwrap();
+        let buf_w = term.backend().buffer().clone();
+        let end_x = (0..24u16).find(|&x| buf_w[(x, 0)].symbol() == "終");
+        let cursor_w = term.backend_mut().get_cursor_position().unwrap();
+        assert!(end_x.is_some(), "wide tail missing");
+        assert_eq!(cursor_w.x, end_x.unwrap() + 2);
+
+        // State::FilterPath, CommandPalette, and Search all scroll long queries via bottom_bar / boxes.
+        let mut app = super::super::input::tests::test_app();
+        app.state = State::FilterPath;
+        app.rail.filter.path_query = "src/deep/nested/directory/final_glob.rs".into();
+        let mut term_bb = Terminal::new(TestBackend::new(40, 2)).unwrap();
+        term_bb
+            .draw(|f| app.bottom_bar(f, Rect::new(0, 0, 40, 2)))
+            .unwrap();
+        let bb_buf = term_bb.backend().buffer().clone();
+        let bb_row: String = (0..40).map(|x| bb_buf[(x, 0)].symbol()).collect();
+        assert!(
+            bb_row.contains("final_glob.rs"),
+            "FilterPath clipped: {bb_row:?}"
+        );
+
+        let mut cp = CommandPalette::new(false, "");
+        cp.query = "very_long_command_query_suffix".into();
+        let mut term_cp = Terminal::new(TestBackend::new(30, 12)).unwrap();
+        term_cp
+            .draw(|f| command_palette_box(f, Rect::new(0, 0, 30, 12), &cp))
+            .unwrap();
+        let cp_buf = term_cp.backend().buffer().clone();
+        let cp_all: String = (0..12)
+            .map(|y| (0..30).map(|x| cp_buf[(x, y)].symbol()).collect::<String>())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            cp_all.contains("query_suffix"),
+            "CommandPalette clipped: {cp_all}"
+        );
     }
 }

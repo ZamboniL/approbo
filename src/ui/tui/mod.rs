@@ -518,6 +518,8 @@ impl App {
                 self.rows_key = None;
                 self.visible.clear();
                 self.line_drag = None;
+                self.pending_inbox_reload = false;
+                self.pending_inbox_hook = false;
                 self.search.recompute(&self.r.files);
                 if let Some(msg) = msg {
                     self.info(msg);
@@ -795,6 +797,8 @@ impl App {
                 self.rows_key = None;
                 self.visible.clear();
                 self.line_drag = None;
+                self.pending_inbox_reload = false;
+                self.pending_inbox_hook = false;
                 self.search.recompute(&self.r.files);
                 self.state = State::Normal;
                 true
@@ -820,6 +824,8 @@ impl App {
         self.rows_key = None;
         self.visible.clear();
         self.line_drag = None;
+        self.pending_inbox_reload = false;
+        self.pending_inbox_hook = false;
         self.search.recompute(&self.r.files);
     }
 
@@ -855,7 +861,11 @@ impl App {
                 Ok(s) => {
                     self.drafts.discard();
                     let ui_cfg = crate::ui::ui_config();
-                    let (notice, next) = self.inbox.as_mut().unwrap().complete_submit(&s, &ui_cfg);
+                    let (notice, next) = self
+                        .inbox
+                        .as_mut()
+                        .unwrap()
+                        .complete_submit(&s, self.mode, &ui_cfg);
                     self.finish_inbox_submit(notice, next);
                 }
                 Err(e) => self.error(format!("could not apply: {e}")),
@@ -957,5 +967,47 @@ mod tests {
             msg.contains("nonexistent-session-id"),
             "unexpected error flash: {msg:?}"
         );
+    }
+
+    #[test]
+    fn switch_inbox_session_and_load_empty_inbox_clear_pending_flags() {
+        struct SessionCleanup {
+            id: String,
+            repo: PathBuf,
+        }
+        impl Drop for SessionCleanup {
+            fn drop(&mut self) {
+                crate::hook_session::remove(&self.id);
+                let _ = std::fs::remove_dir_all(&self.repo);
+            }
+        }
+
+        let id = format!("tui-switch-clear-{}", std::process::id());
+        let repo = crate::testutil::repo("tui-switch-clear");
+        let _cleanup = SessionCleanup {
+            id: id.clone(),
+            repo: repo.to_path_buf(),
+        };
+        std::fs::write(repo.join("a.txt"), "one\n").unwrap();
+        crate::testutil::git(&repo, &["add", "."]);
+        crate::testutil::git(&repo, &["commit", "-qm", "init"]);
+        crate::hook_session::prompt_submit(&id, "claude", &repo, None, "edit a");
+        let a_path = repo.join("a.txt");
+        crate::hook_session::pre_edit(&id, &repo, &a_path.to_string_lossy());
+        std::fs::write(&a_path, "two\n").unwrap();
+
+        let mut app = input::tests::test_app();
+        app.inbox = Some(crate::inbox::Inbox::open(false));
+        app.pending_inbox_reload = true;
+        app.pending_inbox_hook = true;
+        assert!(app.switch_inbox_session(&id));
+        assert!(!app.pending_inbox_reload);
+        assert!(!app.pending_inbox_hook);
+
+        app.pending_inbox_reload = true;
+        app.pending_inbox_hook = true;
+        app.load_empty_inbox();
+        assert!(!app.pending_inbox_reload);
+        assert!(!app.pending_inbox_hook);
     }
 }

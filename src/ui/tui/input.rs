@@ -38,7 +38,8 @@ impl App {
         if cmd == Some(Command::Submit) {
             match std::mem::replace(&mut self.state, State::Normal) {
                 State::Input(inp) => {
-                    self.set_text(inp.target, inp.buf.iter().collect());
+                    let text: String = inp.buf.iter().collect();
+                    self.set_text(inp.target, text.trim_end().to_owned());
                 }
                 State::SuggestEdit(ed) => {
                     self.r.apply_suggest_edit(&ed.target, ed.text());
@@ -350,6 +351,7 @@ impl App {
             return Action::None;
         };
         let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
+        let alt = k.modifiers.contains(KeyModifiers::ALT);
         match k.code {
             KeyCode::Esc => {
                 self.state = State::Normal;
@@ -372,7 +374,7 @@ impl App {
             KeyCode::Down => ed.down(),
             KeyCode::Home => ed.home(),
             KeyCode::End => ed.end(),
-            KeyCode::Char(c) if !ctrl => ed.insert_char(c),
+            KeyCode::Char(c) if !ctrl && !alt => ed.insert_char(c),
             _ => {}
         }
         Action::None
@@ -421,7 +423,20 @@ impl App {
                         *v = v.saturating_sub(4);
                     }
                 };
-                if self.r.split && inside(self.main_area) {
+                let hovered_split = if inside(self.main_area) {
+                    let row = (y - self.main_area.y) as usize;
+                    self.visible
+                        .get(row)
+                        .map(|(fi, _, _)| self.r.is_file_split(*fi))
+                        .unwrap_or_else(|| {
+                            self.r
+                                .cur_file()
+                                .map_or(self.r.split, |fi| self.r.is_file_split(fi))
+                        })
+                } else {
+                    false
+                };
+                if hovered_split {
                     let col = x - self.main_area.x;
                     let lw = self.split_left_width(self.main_area.width.saturating_sub(2));
                     if col <= lw + 1 {
@@ -632,6 +647,7 @@ impl Input {
     /// Readline-style editing: typing, newlines, moving, deleting.
     fn edit(&mut self, k: KeyEvent) {
         let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
+        let alt = k.modifiers.contains(KeyModifiers::ALT);
         match k.code {
             KeyCode::Enter => self.insert('\n'),
             KeyCode::Char('j') if ctrl => self.insert('\n'),
@@ -653,7 +669,7 @@ impl Input {
                 self.buf.drain(i..self.cur);
                 self.cur = i;
             }
-            KeyCode::Char(c) if !ctrl => self.insert(c),
+            KeyCode::Char(c) if !ctrl && !alt => self.insert(c),
             KeyCode::Backspace if self.cur > 0 => {
                 self.cur -= 1;
                 self.buf.remove(self.cur);
@@ -676,6 +692,7 @@ impl App {
             return Action::None;
         };
         let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
+        let alt = k.modifiers.contains(KeyModifiers::ALT);
         match k.code {
             KeyCode::Esc => self.state = State::Normal,
             KeyCode::Up => qo.move_by(-1),
@@ -690,7 +707,7 @@ impl App {
                 qo.query.pop();
                 qo.edited();
             }
-            KeyCode::Char(c) if !ctrl => {
+            KeyCode::Char(c) if !ctrl && !alt => {
                 qo.query.push(c);
                 qo.edited();
                 if let Some(q) = qo.palette_query() {
@@ -707,6 +724,7 @@ impl App {
             return Action::None;
         };
         let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
+        let alt = k.modifiers.contains(KeyModifiers::ALT);
         match k.code {
             KeyCode::Esc => self.state = State::Normal,
             KeyCode::Up => cp.move_by(-1),
@@ -728,7 +746,7 @@ impl App {
                 cp.query.pop();
                 cp.edited();
             }
-            KeyCode::Char(c) if !ctrl => {
+            KeyCode::Char(c) if !ctrl && !alt => {
                 cp.query.push(c);
                 cp.edited();
             }
@@ -796,6 +814,7 @@ impl App {
 
     fn filter_path_key(&mut self, k: KeyEvent) -> Action {
         let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
+        let alt = k.modifiers.contains(KeyModifiers::ALT);
         match k.code {
             KeyCode::Esc => {
                 self.rail.filter.path_query.clear();
@@ -810,7 +829,7 @@ impl App {
             KeyCode::Backspace => {
                 self.rail.filter.path_query.pop();
             }
-            KeyCode::Char(c) if !ctrl => {
+            KeyCode::Char(c) if !ctrl && !alt => {
                 self.rail.filter.path_query.push(c);
             }
             _ => {}
@@ -842,6 +861,7 @@ impl App {
 
     fn peek_key(&mut self, k: KeyEvent) -> Action {
         let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
+        let alt = k.modifiers.contains(KeyModifiers::ALT);
         let State::Peek(peek) = &mut self.state else {
             return Action::None;
         };
@@ -858,7 +878,7 @@ impl App {
                     picker.query.pop();
                     picker.edited();
                 }
-                KeyCode::Char(c) if !ctrl => {
+                KeyCode::Char(c) if !ctrl && !alt => {
                     picker.query.push(c);
                     picker.edited();
                 }
@@ -1239,5 +1259,133 @@ pub(super) mod tests {
             KeyModifiers::NONE,
         )));
         assert!(matches!(app.state, State::Inbox(1)));
+    }
+
+    #[test]
+    fn horizontal_mouse_scroll_in_split_mode_checks_one_sided_files() {
+        let mut app = test_app();
+        // File 0: two-sided split file; File 1: purely added one-sided file.
+        let added = "line1\nline2\n";
+        let o = Vec::new();
+        let n = split_lines(added);
+        app.r.files.push(FileDiff {
+            path: "new.rs".into(),
+            old_path: None,
+            status: Status::Untracked,
+            mode: crate::git::Mode::Regular,
+            binary: false,
+            new_exists: true,
+            old_bytes: Vec::new(),
+            new_bytes: added.into(),
+            hunks: compute_hunks(&o, &n),
+            hl: None,
+            file_mode: None,
+            old_mode: None,
+            note: String::new(),
+            split_ops: Vec::new(),
+            old: o,
+            new: n,
+        });
+        app.r.split = true;
+        app.main_area = Rect::new(0, 0, 80, 10);
+        // Row 0 belongs to split file 0, row 1 belongs to one-sided file 1.
+        app.visible = vec![
+            (0, Some(0), (Some(0), Some(0))),
+            (1, Some(0), (None, Some(0))),
+        ];
+
+        // Scrolling on the right half over the split file updates only `hscroll_right`.
+        app.mouse(MouseEventKind::ScrollRight, 60, 0, false);
+        assert_eq!(app.hscroll_left, 0);
+        assert_eq!(app.hscroll_right, 4);
+
+        // Scrolling on the right half over the one-sided file updates both `hscroll_left`
+        // (used by `render_dline`) and `hscroll_right`.
+        app.mouse(MouseEventKind::ScrollRight, 60, 1, false);
+        assert_eq!(app.hscroll_left, 4);
+        assert_eq!(app.hscroll_right, 8);
+    }
+
+    #[test]
+    fn ctrl_s_submit_trims_trailing_whitespace_on_input() {
+        let mut app = test_app();
+        app.open_input(Target::General);
+        let State::Input(inp) = &mut app.state else {
+            panic!("expected State::Input");
+        };
+        inp.buf = "needs fix  \n ".chars().collect();
+        inp.cur = inp.buf.len();
+
+        app.handle(Event::Key(KeyEvent::new(
+            KeyCode::Char('s'),
+            KeyModifiers::CONTROL,
+        )));
+        assert!(matches!(app.state, State::Normal));
+        assert_eq!(app.r.general, "needs fix");
+    }
+
+    #[test]
+    fn modal_text_inputs_ignore_alt_char() {
+        use crate::nav::PeekPicker;
+        use crate::review::SuggestTarget;
+
+        let mut app = test_app();
+        let alt_x = Event::Key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::ALT));
+
+        app.open_input(Target::General);
+        app.handle(alt_x.clone());
+        let State::Input(inp) = &app.state else {
+            panic!("expected State::Input");
+        };
+        assert!(inp.buf.is_empty(), "Input accepted Alt+x: {:?}", inp.buf);
+
+        app.state = State::SuggestEdit(SuggestEditor::new(SuggestTarget {
+            fi: 0,
+            hi: 0,
+            range: Some((0, 0)),
+            original: "a".into(),
+            prefill: "a".into(),
+            existing: None,
+        }));
+        app.handle(alt_x.clone());
+        let State::SuggestEdit(ed) = &app.state else {
+            panic!("expected State::SuggestEdit");
+        };
+        assert_eq!(ed.text(), "a", "SuggestEdit accepted Alt+x");
+
+        app.state = State::QuickOpen(QuickOpen::new(&app.r.files));
+        app.handle(alt_x.clone());
+        let State::QuickOpen(qo) = &app.state else {
+            panic!("expected State::QuickOpen");
+        };
+        assert!(qo.query.is_empty(), "QuickOpen accepted Alt+x");
+
+        app.state = State::CommandPalette(CommandPalette::new(false, ""));
+        app.handle(alt_x.clone());
+        let State::CommandPalette(cp) = &app.state else {
+            panic!("expected State::CommandPalette");
+        };
+        assert!(cp.query.is_empty(), "CommandPalette accepted Alt+x");
+
+        app.state = State::FilterPath;
+        app.handle(alt_x.clone());
+        assert!(
+            app.rail.filter.path_query.is_empty(),
+            "FilterPath accepted Alt+x"
+        );
+
+        app.state = State::Search;
+        app.handle(alt_x.clone());
+        assert!(app.search.query.is_empty(), "Search accepted Alt+x");
+
+        app.state = State::Peek(Peek::Pick(PeekPicker {
+            candidates: vec!["alpha".into()],
+            ..Default::default()
+        }));
+        app.handle(alt_x);
+        let State::Peek(Peek::Pick(picker)) = &app.state else {
+            panic!("expected State::Peek(Pick)");
+        };
+        assert!(picker.query.is_empty(), "PeekPicker accepted Alt+x");
     }
 }

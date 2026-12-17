@@ -11,6 +11,11 @@ use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
 use std::fs::File;
 use std::io::IsTerminal;
+use std::sync::Once;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+static PANIC_HOOK_ONCE: Once = Once::new();
+static KBD_ENHANCED: AtomicBool = AtomicBool::new(false);
 
 pub(super) type Term = Terminal<CrosstermBackend<File>>;
 
@@ -69,6 +74,7 @@ impl Tty {
                 PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES)
             )?;
             self.kbd = true;
+            KBD_ENHANCED.store(true, Ordering::SeqCst);
         }
         // A fresh Terminal redraws everything on the next frame. (Terminal::clear would
         // ask the terminal for the cursor position, again through stdout.)
@@ -78,6 +84,7 @@ impl Tty {
 
     /// Put the terminal back the way it was.
     pub fn leave(&mut self) {
+        self.kbd = self.kbd && KBD_ENHANCED.swap(false, Ordering::SeqCst);
         leave_writer(self.term.backend_mut(), &mut self.kbd);
         let _ = terminal::disable_raw_mode();
         if let Some(cp) = self.codepage.take() {
@@ -106,21 +113,27 @@ impl Drop for Tty {
     }
 }
 
+fn restore_on_panic(out: &mut impl std::io::Write, kbd_flag: &AtomicBool) {
+    let mut kbd = kbd_flag.swap(false, Ordering::SeqCst);
+    leave_writer(out, &mut kbd);
+}
+
+fn install_panic_hook_once(once: &Once, register: impl FnOnce()) {
+    once.call_once(register);
+}
+
 /// Restore the terminal before a panic message is printed, or it's lost.
 pub(super) fn install_panic_hook() {
-    let prev = std::panic::take_hook();
-    std::panic::set_hook(Box::new(move |info| {
-        if let Ok(mut tty) = terminal_file(true) {
-            let _ = execute!(
-                tty,
-                DisableMouseCapture,
-                terminal::LeaveAlternateScreen,
-                cursor::Show
-            );
-        }
-        let _ = terminal::disable_raw_mode();
-        prev(info);
-    }));
+    install_panic_hook_once(&PANIC_HOOK_ONCE, || {
+        let prev = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            if let Ok(mut tty) = terminal_file(true) {
+                restore_on_panic(&mut tty, &KBD_ENHANCED);
+            }
+            let _ = terminal::disable_raw_mode();
+            prev(info);
+        }));
+    });
 }
 
 /// Result of running an external editor while the TUI is suspended.
@@ -323,6 +336,52 @@ mod tests {
             assert!(
                 !second_s.contains(pop_s),
                 "PopKeyboardEnhancementFlags emitted twice: {second_s:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn install_panic_hook_does_not_nest_on_repeated_calls() {
+        let once = Once::new();
+        let mut installs = 0usize;
+        for _ in 0..3 {
+            install_panic_hook_once(&once, || installs += 1);
+        }
+        assert_eq!(installs, 1);
+
+        install_panic_hook();
+        install_panic_hook();
+        assert!(PANIC_HOOK_ONCE.is_completed());
+    }
+
+    #[test]
+    fn restore_on_panic_emits_pop_keyboard_enhancement_once_when_active() {
+        let mut pop_seq = Vec::new();
+        let pop_s = match execute!(&mut pop_seq, PopKeyboardEnhancementFlags) {
+            Ok(()) => Some(String::from_utf8(pop_seq).unwrap()),
+            Err(e) if e.kind() == std::io::ErrorKind::Unsupported => None,
+            Err(e) => panic!("unexpected PopKeyboardEnhancementFlags error: {e}"),
+        };
+
+        let kbd_flag = AtomicBool::new(true);
+        let mut first = Vec::new();
+        restore_on_panic(&mut first, &kbd_flag);
+        assert!(!kbd_flag.load(Ordering::SeqCst));
+        if let Some(ref pop_s) = pop_s {
+            let first_s = String::from_utf8_lossy(&first);
+            assert!(
+                first_s.contains(pop_s),
+                "expected PopKeyboardEnhancementFlags ({pop_s:?}) on panic restore: {first_s:?}"
+            );
+        }
+
+        let mut second = Vec::new();
+        restore_on_panic(&mut second, &kbd_flag);
+        if let Some(ref pop_s) = pop_s {
+            let second_s = String::from_utf8_lossy(&second);
+            assert!(
+                !second_s.contains(pop_s),
+                "PopKeyboardEnhancementFlags emitted twice on panic restore: {second_s:?}"
             );
         }
     }
