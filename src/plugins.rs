@@ -17,7 +17,8 @@
 use crate::agents::{self, Agent};
 use crate::packs::{self, Pack};
 use serde::Deserialize;
-use std::path::{Path, PathBuf};
+use std::collections::HashSet;
+use std::path::{Component, Path, PathBuf};
 
 /// The `plugin.toml` format this build reads.
 const VERSION: u32 = 1;
@@ -68,14 +69,34 @@ pub fn load(dir: &Path) -> Plugins {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return out;
     };
-    let mut folders: Vec<PathBuf> = entries
-        .filter_map(|e| e.ok().map(|e| e.path()))
-        .filter(|p| p.is_dir())
-        .collect();
+    let mut folders: Vec<PathBuf> = Vec::new();
+    let mut symlinks: Vec<PathBuf> = Vec::new();
+    for entry in entries.flatten() {
+        let Ok(ft) = entry.file_type() else {
+            continue;
+        };
+        if ft.is_symlink() {
+            symlinks.push(entry.path());
+        } else if ft.is_dir() {
+            folders.push(entry.path());
+        }
+    }
+    symlinks.sort();
+    for s in symlinks {
+        out.warnings.push(format!(
+            "{}: symlinked plugin directory, skipped",
+            s.display()
+        ));
+    }
     folders.sort();
     for folder in folders {
         let manifest = folder.join(MANIFEST);
-        if !manifest.is_file() {
+        let Ok(meta) = std::fs::symlink_metadata(&manifest) else {
+            out.warnings
+                .push(format!("{}: no {MANIFEST}, skipped", folder.display()));
+            continue;
+        };
+        if meta.file_type().is_dir() {
             out.warnings
                 .push(format!("{}: no {MANIFEST}, skipped", folder.display()));
             continue;
@@ -100,7 +121,10 @@ pub fn load(dir: &Path) -> Plugins {
 
 fn load_one(folder: &Path, manifest: &Path) -> Result<Plugin, String> {
     let shown = manifest.display();
-    let text = std::fs::read_to_string(manifest).map_err(|e| format!("{shown}: {e}"))?;
+    let canon_folder =
+        std::fs::canonicalize(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
+    let canon_manifest = resolve_within_folder(manifest, &canon_folder)?;
+    let text = std::fs::read_to_string(&canon_manifest).map_err(|e| format!("{shown}: {e}"))?;
     let m: ManifestFile = toml::from_str(&text).map_err(|e| format!("{shown}: {e}"))?;
     if m.version != VERSION {
         return Err(format!(
@@ -108,14 +132,17 @@ fn load_one(folder: &Path, manifest: &Path) -> Result<Plugin, String> {
             m.version
         ));
     }
-    let files = collect_toml(folder, m.packs.as_deref(), "packs");
+    if m.name.trim().is_empty() {
+        return Err(format!("{shown}: plugin name cannot be empty"));
+    }
+    let files = collect_toml(folder, &canon_folder, m.packs.as_deref(), "packs")?;
     let mut packs = Vec::new();
     for f in files {
         let origin = f.display().to_string();
         let text = std::fs::read_to_string(&f).map_err(|e| format!("{origin}: {e}"))?;
         packs.push(packs::parse(&origin, &text)?);
     }
-    let agent_files = collect_toml(folder, m.agents.as_deref(), "agents");
+    let agent_files = collect_toml(folder, &canon_folder, m.agents.as_deref(), "agents")?;
     let mut agents = Vec::new();
     for f in agent_files {
         let origin = f.display().to_string();
@@ -131,20 +158,101 @@ fn load_one(folder: &Path, manifest: &Path) -> Result<Plugin, String> {
     })
 }
 
-fn collect_toml(folder: &Path, listed: Option<&[String]>, default_sub: &str) -> Vec<PathBuf> {
+fn resolve_within_folder(path: &Path, canon_folder: &Path) -> Result<PathBuf, String> {
+    let shown = path.display();
+    let _ = std::fs::symlink_metadata(path).map_err(|e| format!("{shown}: {e}"))?;
+    let canon = std::fs::canonicalize(path).map_err(|e| format!("{shown}: {e}"))?;
+    if !canon.starts_with(canon_folder) {
+        return Err(format!("{shown}: path escapes plugin folder"));
+    }
+    if !std::fs::metadata(&canon)
+        .map_err(|e| format!("{shown}: {e}"))?
+        .is_file()
+    {
+        return Err(format!("{shown}: not a regular file"));
+    }
+    Ok(canon)
+}
+
+fn collect_toml(
+    folder: &Path,
+    canon_folder: &Path,
+    listed: Option<&[String]>,
+    default_sub: &str,
+) -> Result<Vec<PathBuf>, String> {
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
     match listed {
-        Some(list) => list.iter().map(|f| folder.join(f)).collect(),
+        Some(list) => {
+            for raw in list {
+                let rel = Path::new(raw);
+                let mut has_component = false;
+                for comp in rel.components() {
+                    has_component = true;
+                    if !matches!(comp, Component::Normal(_)) {
+                        return Err(format!(
+                            "{}: invalid relative path `{raw}`",
+                            folder.display()
+                        ));
+                    }
+                }
+                if !has_component {
+                    return Err(format!(
+                        "{}: empty path entry in manifest",
+                        folder.display()
+                    ));
+                }
+                let joined = folder.join(rel);
+                let canon = resolve_within_folder(&joined, canon_folder)?;
+                if seen.insert(canon) {
+                    out.push(joined);
+                }
+            }
+        }
         None => {
-            let mut v: Vec<PathBuf> = std::fs::read_dir(folder.join(default_sub))
-                .into_iter()
-                .flatten()
-                .filter_map(|e| e.ok().map(|e| e.path()))
-                .filter(|p| p.extension().is_some_and(|e| e == "toml"))
-                .collect();
-            v.sort();
-            v
+            let sub = folder.join(default_sub);
+            match std::fs::symlink_metadata(&sub) {
+                Ok(_) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(out),
+                Err(e) => return Err(format!("{}: {e}", sub.display())),
+            }
+            let canon_sub =
+                std::fs::canonicalize(&sub).map_err(|e| format!("{}: {e}", sub.display()))?;
+            if !canon_sub.starts_with(canon_folder) {
+                return Err(format!("{}: path escapes plugin folder", sub.display()));
+            }
+            if !std::fs::metadata(&canon_sub)
+                .map_err(|e| format!("{}: {e}", sub.display()))?
+                .is_dir()
+            {
+                return Err(format!("{}: not a directory", sub.display()));
+            }
+            let entries = std::fs::read_dir(&sub).map_err(|e| format!("{}: {e}", sub.display()))?;
+            let mut candidates = Vec::new();
+            for entry in entries {
+                let entry = entry.map_err(|e| format!("{}: {e}", sub.display()))?;
+                let p = entry.path();
+                if p.extension().is_none_or(|e| e != "toml") {
+                    continue;
+                }
+                let ft = entry
+                    .file_type()
+                    .map_err(|e| format!("{}: {e}", p.display()))?;
+                if ft.is_dir() {
+                    continue;
+                }
+                let canon = resolve_within_folder(&p, canon_folder)?;
+                candidates.push((p, canon));
+            }
+            candidates.sort_by(|a, b| a.0.cmp(&b.0));
+            for (p, canon) in candidates {
+                if seen.insert(canon) {
+                    out.push(p);
+                }
+            }
         }
     }
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -241,6 +349,195 @@ mod tests {
         let w = p.warnings.join("\n");
         assert!(
             w.contains("b.toml") && w.contains("agent pack version 7"),
+            "{w}"
+        );
+    }
+
+    #[test]
+    fn rejects_path_traversal_and_invalid_relative_paths() {
+        let d = temp_dir("plugin-traversal");
+        let plugins_dir = d.join("plugins");
+        let outside_pack = d.join("outside/secret.toml");
+        write(&outside_pack, PACK);
+        let agent =
+            include_str!("agents/claude.toml").replace("name = \"claude\"", "name = \"secret\"");
+        write(&d.join("outside/agent.toml"), &agent);
+
+        write(
+            &plugins_dir.join("parent/plugin.toml"),
+            "version = 1\nname = \"parent\"\npacks = [\"../../outside/secret.toml\"]\n",
+        );
+        let abs_escaped = outside_pack.display().to_string().replace('\\', "\\\\");
+        write(
+            &plugins_dir.join("abs/plugin.toml"),
+            &format!("version = 1\nname = \"abs\"\npacks = [\"{abs_escaped}\"]\n"),
+        );
+        write(
+            &plugins_dir.join("curdir/plugin.toml"),
+            "version = 1\nname = \"curdir\"\npacks = [\"./my.toml\"]\n",
+        );
+        write(&plugins_dir.join("curdir/my.toml"), PACK);
+        write(
+            &plugins_dir.join("empty-entry/plugin.toml"),
+            "version = 1\nname = \"empty-entry\"\npacks = [\"\"]\n",
+        );
+        write(
+            &plugins_dir.join("agent-escape/plugin.toml"),
+            "version = 1\nname = \"agent-escape\"\nagents = [\"../../outside/agent.toml\"]\n",
+        );
+
+        let p = load(&plugins_dir);
+        assert!(
+            p.plugins.is_empty(),
+            "loaded unexpected plugins: {:?}",
+            p.plugins
+        );
+        let w = p.warnings.join("\n");
+        assert!(
+            w.contains("parent") && w.contains("invalid relative path"),
+            "{w}"
+        );
+        assert!(
+            w.contains("abs") && w.contains("invalid relative path"),
+            "{w}"
+        );
+        assert!(
+            w.contains("curdir") && w.contains("invalid relative path"),
+            "{w}"
+        );
+        assert!(
+            w.contains("empty-entry") && w.contains("empty path entry"),
+            "{w}"
+        );
+        assert!(
+            w.contains("agent-escape") && w.contains("invalid relative path"),
+            "{w}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejects_symlink_escapes_in_plugins() {
+        use std::os::unix::fs::symlink;
+
+        let d = temp_dir("plugin-symlinks");
+        let plugins_dir = d.join("plugins");
+        let outside = d.join("outside");
+        write(&outside.join("secret.toml"), PACK);
+        write(
+            &outside.join("ext-plugin/plugin.toml"),
+            "version = 1\nname = \"ext-plugin\"\n",
+        );
+        write(&outside.join("ext-plugin/packs/elixir.toml"), PACK);
+        write(
+            &outside.join("ext-manifest.toml"),
+            "version = 1\nname = \"ext-manifest\"\n",
+        );
+
+        std::fs::create_dir_all(&plugins_dir).unwrap();
+        // 1. Symlinked plugin folder escaping plugins_dir
+        symlink(outside.join("ext-plugin"), plugins_dir.join("linked-dir")).unwrap();
+
+        // 2. Symlinked manifest escaping plugin folder
+        std::fs::create_dir_all(plugins_dir.join("linked-manifest")).unwrap();
+        symlink(
+            outside.join("ext-manifest.toml"),
+            plugins_dir.join("linked-manifest/plugin.toml"),
+        )
+        .unwrap();
+
+        // 3. Symlinked explicit pack entry escaping plugin folder
+        write(
+            &plugins_dir.join("explicit-link/plugin.toml"),
+            "version = 1\nname = \"explicit-link\"\npacks = [\"sub/link.toml\"]\n",
+        );
+        std::fs::create_dir_all(plugins_dir.join("explicit-link/sub")).unwrap();
+        symlink(
+            outside.join("secret.toml"),
+            plugins_dir.join("explicit-link/sub/link.toml"),
+        )
+        .unwrap();
+
+        // 4. Symlinked packs/ directory escaping plugin folder
+        write(
+            &plugins_dir.join("packs-dir-link/plugin.toml"),
+            "version = 1\nname = \"packs-dir-link\"\n",
+        );
+        symlink(&outside, plugins_dir.join("packs-dir-link/packs")).unwrap();
+
+        // 5. Symlinked .toml inside packs/ escaping plugin folder
+        write(
+            &plugins_dir.join("packs-file-link/plugin.toml"),
+            "version = 1\nname = \"packs-file-link\"\n",
+        );
+        std::fs::create_dir_all(plugins_dir.join("packs-file-link/packs")).unwrap();
+        symlink(
+            outside.join("secret.toml"),
+            plugins_dir.join("packs-file-link/packs/secret.toml"),
+        )
+        .unwrap();
+
+        let p = load(&plugins_dir);
+        assert!(
+            p.plugins.is_empty(),
+            "loaded unexpected plugins: {:?}",
+            p.plugins
+        );
+        let w = p.warnings.join("\n");
+        assert!(
+            w.contains("linked-dir") && w.contains("symlinked plugin directory"),
+            "{w}"
+        );
+        assert!(
+            w.contains("linked-manifest") && w.contains("escapes plugin folder"),
+            "{w}"
+        );
+        assert!(
+            w.contains("explicit-link") && w.contains("escapes plugin folder"),
+            "{w}"
+        );
+        assert!(
+            w.contains("packs-dir-link") && w.contains("escapes plugin folder"),
+            "{w}"
+        );
+        assert!(
+            w.contains("packs-file-link") && w.contains("escapes plugin folder"),
+            "{w}"
+        );
+    }
+
+    #[test]
+    fn rejects_empty_plugin_names_and_deduplicates_manifest_entries() {
+        let d = temp_dir("plugin-empty-dup");
+        write(
+            &d.join("empty-name/plugin.toml"),
+            "version = 1\nname = \"\"\n",
+        );
+        write(
+            &d.join("blank-name/plugin.toml"),
+            "version = 1\nname = \"  \\t \"\n",
+        );
+        write(
+            &d.join("dups/plugin.toml"),
+            "version = 1\nname = \"dups\"\npacks = [\"a.toml\", \"a.toml\"]\nagents = [\"ag.toml\", \"ag.toml\"]\n",
+        );
+        write(&d.join("dups/a.toml"), PACK);
+        let agent =
+            include_str!("agents/claude.toml").replace("name = \"claude\"", "name = \"dupag\"");
+        write(&d.join("dups/ag.toml"), &agent);
+
+        let p = load(&d);
+        let names: Vec<_> = p.plugins.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(names, ["dups"]);
+        assert_eq!(p.plugins[0].packs.len(), 1);
+        assert_eq!(p.plugins[0].agents.len(), 1);
+        let w = p.warnings.join("\n");
+        assert!(
+            w.contains("empty-name") && w.contains("cannot be empty"),
+            "{w}"
+        );
+        assert!(
+            w.contains("blank-name") && w.contains("cannot be empty"),
             "{w}"
         );
     }

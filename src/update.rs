@@ -26,8 +26,11 @@ pub const REPO: &str = "ZamboniL/verdict";
 const CHECK_INTERVAL_SECS: u64 = 24 * 60 * 60;
 
 /// How long clicking "Later" snoozes the GUI bottom banner (24 hours).
-#[cfg(feature = "gui")]
+#[cfg(any(feature = "gui", test))]
 const SNOOZE_SECS: u64 = 24 * 60 * 60;
+
+/// Serializes read-modify-write operations on `update.json`.
+static CACHE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// The `[update]` table of `config.toml`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -170,24 +173,55 @@ fn cache_path() -> PathBuf {
     crate::highlight::config_dir().join("update.json")
 }
 
-fn read_cache() -> Option<UpdateCache> {
-    let text = std::fs::read_to_string(cache_path()).ok()?;
+fn lock_cache() -> std::sync::MutexGuard<'static, ()> {
+    CACHE_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn read_cache_unlocked(path: &Path) -> Option<UpdateCache> {
+    let text = std::fs::read_to_string(path).ok()?;
     serde_json::from_str(&text).ok()
 }
 
-fn write_cache(cache: &UpdateCache) {
-    let path = cache_path();
+fn write_cache_unlocked(path: &Path, cache: &UpdateCache) {
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
     if let Ok(json) = serde_json::to_string_pretty(cache) {
-        let _ = crate::store::write_atomic(&path, json + "\n");
+        let _ = crate::store::write_atomic(path, json + "\n");
     }
+}
+
+fn read_cache_at(path: &Path) -> Option<UpdateCache> {
+    let _guard = lock_cache();
+    read_cache_unlocked(path)
+}
+
+fn write_cache_at(path: &Path, cache: &UpdateCache) {
+    let _guard = lock_cache();
+    write_cache_unlocked(path, cache);
+}
+
+fn update_cache_at(path: &Path, f: impl FnOnce(Option<UpdateCache>) -> UpdateCache) {
+    let _guard = lock_cache();
+    let next = f(read_cache_unlocked(path));
+    write_cache_unlocked(path, &next);
+}
+
+fn read_cache() -> Option<UpdateCache> {
+    read_cache_at(&cache_path())
+}
+
+fn write_cache(cache: &UpdateCache) {
+    write_cache_at(&cache_path(), cache);
 }
 
 /// True if there is no cache or it is older than [`CHECK_INTERVAL_SECS`].
 pub fn cache_is_stale() -> bool {
-    let Some(c) = read_cache() else {
+    cache_is_stale_at(&cache_path())
+}
+
+fn cache_is_stale_at(path: &Path) -> bool {
+    let Some(c) = read_cache_at(path) else {
         return true;
     };
     now_secs().saturating_sub(c.checked_at) >= CHECK_INTERVAL_SECS
@@ -203,9 +237,8 @@ pub fn cached_available_for_cli() -> Option<ReleaseInfo> {
     }
 }
 
-/// Cached newer release, respecting the GUI "Later" snooze.
-pub fn cached_available() -> Option<ReleaseInfo> {
-    let c = read_cache()?;
+fn cached_available_at(path: &Path) -> Option<ReleaseInfo> {
+    let c = read_cache_at(path)?;
     if is_newer(CURRENT_VERSION, &c.latest) && now_secs() >= c.dismissed_until {
         Some(c.to_release_info())
     } else {
@@ -216,9 +249,16 @@ pub fn cached_available() -> Option<ReleaseInfo> {
 /// Snooze the bottom update banner for 24 hours ("Later").
 #[cfg(feature = "gui")]
 pub fn snooze_banner() {
-    let mut cache = read_cache().unwrap_or_default();
-    cache.dismissed_until = now_secs().saturating_add(SNOOZE_SECS);
-    write_cache(&cache);
+    snooze_banner_at(&cache_path());
+}
+
+#[cfg(any(feature = "gui", test))]
+fn snooze_banner_at(path: &Path) {
+    update_cache_at(path, |prev| {
+        let mut cache = prev.unwrap_or_default();
+        cache.dismissed_until = now_secs().saturating_add(SNOOZE_SECS);
+        cache
+    });
 }
 
 /// Print a one-line update notification to stderr if enabled and a newer release
@@ -242,8 +282,8 @@ pub fn maybe_print_cli_notice() {
 }
 
 /// Start an automatic background update check for GUI/TUI if enabled.
-/// Returns a receiver that yields at most one [`ReleaseInfo`] when an update is
-/// available and not snoozed.
+/// Returns a receiver that yields a cached [`ReleaseInfo`] (if available and
+/// not snoozed) and/or a fresher [`ReleaseInfo`] discovered in the background.
 pub fn maybe_check_background(
     wake: impl Fn() + Send + 'static,
 ) -> Option<mpsc::Receiver<ReleaseInfo>> {
@@ -251,55 +291,79 @@ pub fn maybe_check_background(
     if checks_disabled_by_env() || !load_config().check {
         return None;
     }
+    maybe_check_background_with(cache_path(), wake, check_latest)
+}
+
+fn maybe_check_background_with(
+    path: PathBuf,
+    wake: impl Fn() + Send + 'static,
+    check: impl FnOnce() -> Result<CheckOutcome, String> + Send + 'static,
+) -> Option<mpsc::Receiver<ReleaseInfo>> {
     let (tx, rx) = mpsc::channel();
-    if !cache_is_stale() {
-        if let Some(info) = cached_available() {
+    if !cache_is_stale_at(&path) {
+        if let Some(info) = cached_available_at(&path) {
             let _ = tx.send(info);
             return Some(rx);
         }
         return None;
     }
     // If we already have a cached available update (not snoozed), show it right
-    // away and still refresh in the background.
-    let sent_cached = if let Some(info) = cached_available() {
+    // away and still refresh in the background so a fresher release can replace it.
+    let sent_version = if let Some(info) = cached_available_at(&path) {
+        let ver = info.version.clone();
         let _ = tx.send(info);
-        true
+        Some(ver)
     } else {
-        false
+        None
     };
     std::thread::spawn(move || {
-        if let Ok(CheckOutcome::UpdateAvailable(info)) = check_latest()
-            && !sent_cached
-            && cached_available().is_some()
-        {
-            let _ = tx.send(info);
-            wake();
+        if let Ok(CheckOutcome::UpdateAvailable(info)) = check() {
+            let is_fresher = sent_version
+                .as_deref()
+                .is_none_or(|prev| is_newer(prev, &info.version));
+            if is_fresher && cached_available_at(&path).is_some() {
+                let _ = tx.send(info);
+                wake();
+            }
         }
     });
     Some(rx)
 }
 
-fn fetch_latest() -> Result<ReleaseInfo, String> {
-    let url = std::env::var("VERDICT_UPDATE_URL")
-        .unwrap_or_else(|_| format!("https://github.com/{REPO}/releases/latest"));
-    let body = http_get_text(&url)?;
-    let info = parse_release_json(&body, current_target())?;
+fn resolve_update_check_url(env_url: Option<&str>) -> (String, bool) {
+    match env_url {
+        Some(url) => {
+            let require_https = !url.starts_with("http://");
+            (url.to_owned(), require_https)
+        }
+        None => (format!("https://github.com/{REPO}/releases/latest"), true),
+    }
+}
 
-    let prev = read_cache();
-    let dismissed_until = match prev {
-        Some(p) if p.latest == info.version => p.dismissed_until,
-        _ => 0,
-    };
-    write_cache(&UpdateCache {
-        checked_at: now_secs(),
-        latest: info.version.clone(),
-        tag: info.tag.clone(),
-        release_url: info.release_url.clone(),
-        asset_url: info.asset_url.clone(),
-        sha256_url: info.sha256_url.clone(),
-        dismissed_until,
+fn record_fetched_release_at(path: &Path, info: &ReleaseInfo) {
+    update_cache_at(path, |prev| {
+        let dismissed_until = match prev {
+            Some(p) if p.latest == info.version => p.dismissed_until,
+            _ => 0,
+        };
+        UpdateCache {
+            checked_at: now_secs(),
+            latest: info.version.clone(),
+            tag: info.tag.clone(),
+            release_url: info.release_url.clone(),
+            asset_url: info.asset_url.clone(),
+            sha256_url: info.sha256_url.clone(),
+            dismissed_until,
+        }
     });
+}
 
+fn fetch_latest() -> Result<ReleaseInfo, String> {
+    let env_url = std::env::var("VERDICT_UPDATE_URL").ok();
+    let (url, require_https) = resolve_update_check_url(env_url.as_deref());
+    let body = http_get_text(&url, require_https)?;
+    let info = parse_release_json(&body, current_target())?;
+    record_fetched_release_at(&cache_path(), &info);
     Ok(info)
 }
 
@@ -343,12 +407,10 @@ pub fn install_release(info: &ReleaseInfo, on_progress: impl Fn(&str)) -> Result
     http_download(&asset_url, &archive_path)?;
 
     on_progress("Verifying SHA-256 checksum…");
-    let sha_text = http_get_text(&sha_url)?;
+    let sha_text = http_get_text(&sha_url, true)?;
     let expected = parse_sha256_file(&sha_text)
         .ok_or_else(|| "could not parse SHA-256 checksum file".to_owned())?;
-    let data = std::fs::read(&archive_path)
-        .map_err(|e| format!("could not read downloaded archive: {e}"))?;
-    let actual = sha256_hex(&data);
+    let actual = sha256_file(&archive_path)?;
     if actual != expected {
         return Err(format!(
             "SHA-256 checksum mismatch (expected {expected}, got {actual})"
@@ -394,9 +456,18 @@ pub fn cleanup_old_exe() {
     #[cfg(windows)]
     {
         if let Ok(exe) = std::env::current_exe() {
-            let old = old_exe_path(&exe);
-            let _ = std::fs::remove_file(old);
+            cleanup_old_exe_at(&exe);
         }
+    }
+}
+
+#[cfg(any(windows, test))]
+fn cleanup_old_exe_at(exe: &Path) {
+    let _ = std::fs::remove_file(old_exe_path(exe));
+    if let Ok(canon) = std::fs::canonicalize(exe)
+        && canon != exe
+    {
+        let _ = std::fs::remove_file(old_exe_path(&canon));
     }
 }
 
@@ -570,15 +641,20 @@ fn parse_release_json(body: &str, target: Option<&str>) -> Result<ReleaseInfo, S
     })
 }
 
-fn build_curl_get_cmd(url: &str) -> Result<Command, String> {
-    validate_url(url, false)?;
+fn build_curl_get_cmd(url: &str, require_https: bool) -> Result<Command, String> {
+    validate_url(url, require_https)?;
+    let proto = if require_https {
+        "=https"
+    } else {
+        "=http,https"
+    };
     let mut cmd = Command::new("curl");
     cmd.args([
         "-fsSL",
         "--proto",
-        "=http,https",
+        proto,
         "--proto-redir",
-        "=http,https",
+        proto,
         "--connect-timeout",
         "5",
         "--max-time",
@@ -593,8 +669,8 @@ fn build_curl_get_cmd(url: &str) -> Result<Command, String> {
     Ok(cmd)
 }
 
-fn http_get_text(url: &str) -> Result<String, String> {
-    let out = build_curl_get_cmd(url)?
+fn http_get_text(url: &str, require_https: bool) -> Result<String, String> {
+    let out = build_curl_get_cmd(url, require_https)?
         .stderr(Stdio::piped())
         .output()
         .map_err(|e| format!("could not run curl: {e}"))?;
@@ -610,14 +686,14 @@ fn http_get_text(url: &str) -> Result<String, String> {
 }
 
 fn build_curl_download_cmd(url: &str, dest: &Path) -> Result<Command, String> {
-    validate_url(url, false)?;
+    validate_url(url, true)?;
     let mut cmd = Command::new("curl");
     cmd.args([
         "-fsSL",
         "--proto",
-        "=http,https",
+        "=https",
         "--proto-redir",
-        "=http,https",
+        "=https",
         "--connect-timeout",
         "10",
         "--max-time",
@@ -714,14 +790,32 @@ fn extract_archive(archive: &Path, dest: &Path) -> Result<(), String> {
 }
 
 fn find_binary(dir: &Path, name: &str) -> Option<PathBuf> {
+    let canon_root = std::fs::canonicalize(dir).ok()?;
+    find_binary_in(dir, &canon_root, name, 0)
+}
+
+fn find_binary_in(dir: &Path, canon_root: &Path, name: &str, depth: usize) -> Option<PathBuf> {
+    const MAX_DEPTH: usize = 64;
+    if depth >= MAX_DEPTH {
+        return None;
+    }
     let entries = std::fs::read_dir(dir).ok()?;
     for entry in entries.flatten() {
-        let p = entry.path();
-        if p.is_file() && p.file_name().is_some_and(|n| n == name) {
-            return Some(p);
+        let Ok(ft) = entry.file_type() else {
+            continue;
+        };
+        if ft.is_symlink() {
+            continue;
         }
-        if p.is_dir()
-            && let Some(found) = find_binary(&p, name)
+        let p = entry.path();
+        if ft.is_file() && p.file_name().is_some_and(|n| n == name) {
+            if let Ok(canon) = std::fs::canonicalize(&p)
+                && canon.starts_with(canon_root)
+            {
+                return Some(p);
+            }
+        } else if ft.is_dir()
+            && let Some(found) = find_binary_in(&p, canon_root, name, depth + 1)
         {
             return Some(found);
         }
@@ -733,53 +827,67 @@ fn replace_executable(new_bin: &Path, target: &Path) -> Result<(), String> {
     let parent = target
         .parent()
         .ok_or_else(|| format!("invalid executable path: {}", target.display()))?;
+    let parent = if parent.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        parent
+    };
 
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let staged = parent.join(format!(".verdict-update-{}.tmp", std::process::id()));
-        std::fs::copy(new_bin, &staged).map_err(|e| {
+    let suffix = if cfg!(windows) { ".exe" } else { ".tmp" };
+    let mut staged = tempfile::Builder::new()
+        .prefix(".verdict-update-")
+        .suffix(suffix)
+        .tempfile_in(parent)
+        .map_err(|e| {
             format!(
                 "could not write to {} ({e}); try running with write permission to that directory",
                 parent.display()
             )
         })?;
-        if let Err(e) = std::fs::set_permissions(&staged, std::fs::Permissions::from_mode(0o755)) {
-            let _ = std::fs::remove_file(&staged);
-            return Err(format!("could not set executable permissions: {e}"));
-        }
-        if let Err(e) = std::fs::rename(&staged, target) {
-            let _ = std::fs::remove_file(&staged);
-            return Err(format!("could not replace {} ({e})", target.display()));
-        }
+
+    let mut src = std::fs::File::open(new_bin)
+        .map_err(|e| format!("could not open extracted binary {}: {e}", new_bin.display()))?;
+    std::io::copy(&mut src, staged.as_file_mut()).map_err(|e| {
+        format!(
+            "could not write to {} ({e}); try running with write permission to that directory",
+            parent.display()
+        )
+    })?;
+    staged
+        .as_file()
+        .sync_all()
+        .map_err(|e| format!("could not flush staged binary: {e}"))?;
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        staged
+            .as_file()
+            .set_permissions(std::fs::Permissions::from_mode(0o755))
+            .map_err(|e| format!("could not set executable permissions: {e}"))?;
+        staged
+            .persist(target)
+            .map_err(|e| format!("could not replace {} ({})", target.display(), e.error))?;
         Ok(())
     }
 
     #[cfg(windows)]
     {
-        let staged = parent.join(format!(".verdict-update-{}.exe", std::process::id()));
-        std::fs::copy(new_bin, &staged).map_err(|e| {
-            format!(
-                "could not write to {} ({e}); check write permission to that directory",
-                parent.display()
-            )
-        })?;
         let old = old_exe_path(target);
         let _ = std::fs::remove_file(&old);
         if let Err(e) = std::fs::rename(target, &old) {
-            let _ = std::fs::remove_file(&staged);
             return Err(format!(
                 "could not move running executable {} aside ({e})",
                 target.display()
             ));
         }
-        if let Err(e) = std::fs::rename(&staged, target) {
+        if let Err(e) = staged.persist(target) {
             // Try to restore the original executable on failure.
             let _ = std::fs::rename(&old, target);
-            let _ = std::fs::remove_file(&staged);
             return Err(format!(
-                "could not move new executable into {} ({e})",
-                target.display()
+                "could not move new executable into {} ({})",
+                target.display(),
+                e.error
             ));
         }
         Ok(())
@@ -890,8 +998,15 @@ fn parse_semver(s: &str) -> Option<Semver> {
     })
 }
 
-/// Pure-Rust SHA-256 (FIPS 180-4) returning a lowercase 64-char hex string.
-fn sha256_hex(data: &[u8]) -> String {
+/// Pure-Rust streaming SHA-256 (FIPS 180-4) returning a lowercase 64-char hex string.
+struct Sha256 {
+    h: [u32; 8],
+    buf: [u8; 64],
+    buf_len: usize,
+    total_len: u64,
+}
+
+impl Sha256 {
     const K: [u32; 64] = [
         0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4,
         0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe,
@@ -904,21 +1019,20 @@ fn sha256_hex(data: &[u8]) -> String {
         0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7,
         0xc67178f2,
     ];
-    let mut h: [u32; 8] = [
-        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
-        0x5be0cd19,
-    ];
 
-    let bit_len = (data.len() as u64).wrapping_mul(8);
-    let mut msg = Vec::with_capacity(data.len() + 72);
-    msg.extend_from_slice(data);
-    msg.push(0x80);
-    while (msg.len() % 64) != 56 {
-        msg.push(0);
+    fn new() -> Self {
+        Self {
+            h: [
+                0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
+                0x5be0cd19,
+            ],
+            buf: [0; 64],
+            buf_len: 0,
+            total_len: 0,
+        }
     }
-    msg.extend_from_slice(&bit_len.to_be_bytes());
 
-    for chunk in msg.as_chunks::<64>().0 {
+    fn compress(&mut self, chunk: &[u8; 64]) {
         let mut w = [0u32; 64];
         for i in 0..16 {
             w[i] = u32::from_be_bytes([
@@ -937,15 +1051,15 @@ fn sha256_hex(data: &[u8]) -> String {
                 .wrapping_add(s1);
         }
 
-        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh] = h;
-        for i in 0..64 {
+        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh] = self.h;
+        for (&k, &wi) in Self::K.iter().zip(&w) {
             let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
             let ch = (e & f) ^ ((!e) & g);
             let t1 = hh
                 .wrapping_add(s1)
                 .wrapping_add(ch)
-                .wrapping_add(K[i])
-                .wrapping_add(w[i]);
+                .wrapping_add(k)
+                .wrapping_add(wi);
             let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
             let maj = (a & b) ^ (a & c) ^ (b & c);
             let t2 = s0.wrapping_add(maj);
@@ -960,22 +1074,90 @@ fn sha256_hex(data: &[u8]) -> String {
             a = t1.wrapping_add(t2);
         }
 
-        h[0] = h[0].wrapping_add(a);
-        h[1] = h[1].wrapping_add(b);
-        h[2] = h[2].wrapping_add(c);
-        h[3] = h[3].wrapping_add(d);
-        h[4] = h[4].wrapping_add(e);
-        h[5] = h[5].wrapping_add(f);
-        h[6] = h[6].wrapping_add(g);
-        h[7] = h[7].wrapping_add(hh);
+        self.h[0] = self.h[0].wrapping_add(a);
+        self.h[1] = self.h[1].wrapping_add(b);
+        self.h[2] = self.h[2].wrapping_add(c);
+        self.h[3] = self.h[3].wrapping_add(d);
+        self.h[4] = self.h[4].wrapping_add(e);
+        self.h[5] = self.h[5].wrapping_add(f);
+        self.h[6] = self.h[6].wrapping_add(g);
+        self.h[7] = self.h[7].wrapping_add(hh);
     }
 
-    let mut out = String::with_capacity(64);
-    for word in h {
-        use std::fmt::Write;
-        let _ = write!(&mut out, "{word:08x}");
+    fn update(&mut self, mut data: &[u8]) {
+        self.total_len = self.total_len.wrapping_add(data.len() as u64);
+        if self.buf_len > 0 {
+            let take = (64 - self.buf_len).min(data.len());
+            self.buf[self.buf_len..self.buf_len + take].copy_from_slice(&data[..take]);
+            self.buf_len += take;
+            data = &data[take..];
+            if self.buf_len == 64 {
+                let block = self.buf;
+                self.compress(&block);
+                self.buf_len = 0;
+            }
+        }
+        while data.len() >= 64 {
+            let (block, rest) = data.split_at(64);
+            let block: &[u8; 64] = block.try_into().expect("64-byte slice");
+            self.compress(block);
+            data = rest;
+        }
+        if !data.is_empty() {
+            self.buf[..data.len()].copy_from_slice(data);
+            self.buf_len = data.len();
+        }
     }
-    out
+
+    fn finalize(mut self) -> String {
+        let bit_len = self.total_len.wrapping_mul(8);
+        self.buf[self.buf_len] = 0x80;
+        self.buf_len += 1;
+        if self.buf_len > 56 {
+            self.buf[self.buf_len..64].fill(0);
+            let block = self.buf;
+            self.compress(&block);
+            self.buf_len = 0;
+        }
+        self.buf[self.buf_len..56].fill(0);
+        self.buf[56..64].copy_from_slice(&bit_len.to_be_bytes());
+        let block = self.buf;
+        self.compress(&block);
+
+        let mut out = String::with_capacity(64);
+        for word in self.h {
+            use std::fmt::Write;
+            let _ = write!(&mut out, "{word:08x}");
+        }
+        out
+    }
+}
+
+fn sha256_file(path: &Path) -> Result<String, String> {
+    use std::io::BufRead;
+    let file =
+        std::fs::File::open(path).map_err(|e| format!("could not read downloaded archive: {e}"))?;
+    let mut reader = std::io::BufReader::new(file);
+    let mut hasher = Sha256::new();
+    loop {
+        let chunk = reader
+            .fill_buf()
+            .map_err(|e| format!("could not read downloaded archive: {e}"))?;
+        if chunk.is_empty() {
+            break;
+        }
+        hasher.update(chunk);
+        let len = chunk.len();
+        reader.consume(len);
+    }
+    Ok(hasher.finalize())
+}
+
+#[cfg(test)]
+fn sha256_hex(data: &[u8]) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(data);
+    hasher.finalize()
 }
 
 #[cfg(test)]
@@ -1282,8 +1464,12 @@ mod tests {
             "https://example.test/a\nb",
         ] {
             assert!(
-                build_curl_get_cmd(bad).is_err(),
-                "expected GET to reject {bad:?}"
+                build_curl_get_cmd(bad, true).is_err(),
+                "expected HTTPS GET to reject {bad:?}"
+            );
+            assert!(
+                build_curl_get_cmd(bad, false).is_err(),
+                "expected HTTP-allowed GET to reject {bad:?}"
             );
             assert!(
                 build_curl_download_cmd(bad, Path::new("out.bin")).is_err(),
@@ -1292,7 +1478,8 @@ mod tests {
         }
 
         let url = "http://127.0.0.1:8080/latest.json";
-        let get_args: Vec<_> = build_curl_get_cmd(url)
+        assert!(build_curl_get_cmd(url, true).is_err());
+        let get_args: Vec<_> = build_curl_get_cmd(url, false)
             .unwrap()
             .get_args()
             .map(|a| a.to_string_lossy().into_owned())
@@ -1320,5 +1507,345 @@ mod tests {
             dl_args.get(dl_args.len() - 2).map(String::as_str),
             Some("--")
         );
+        assert!(dl_args.windows(2).any(|w| w == ["--proto", "=https"]));
+        assert!(dl_args.windows(2).any(|w| w == ["--proto-redir", "=https"]));
+    }
+
+    #[test]
+    fn curl_enforces_https_and_allows_http_only_for_explicit_update_url() {
+        assert_eq!(
+            resolve_update_check_url(None),
+            (format!("https://github.com/{REPO}/releases/latest"), true)
+        );
+        assert_eq!(
+            resolve_update_check_url(Some("https://mirror.example/latest")),
+            ("https://mirror.example/latest".to_owned(), true)
+        );
+        assert_eq!(
+            resolve_update_check_url(Some("http://127.0.0.1:8080/latest.json")),
+            ("http://127.0.0.1:8080/latest.json".to_owned(), false)
+        );
+
+        // Checksum GET and archive download strictly require HTTPS and reject redirects to HTTP.
+        assert!(build_curl_get_cmd("http://example.test/a.sha256", true).is_err());
+        assert!(build_curl_download_cmd("http://example.test/a.tar.gz", Path::new("a")).is_err());
+
+        let sha_args: Vec<_> = build_curl_get_cmd("https://example.test/a.sha256", true)
+            .unwrap()
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert!(sha_args.windows(2).any(|w| w == ["--proto", "=https"]));
+        assert!(
+            sha_args
+                .windows(2)
+                .any(|w| w == ["--proto-redir", "=https"])
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn find_binary_skips_symlinks_and_breaks_cycles() {
+        use std::os::unix::fs::symlink;
+
+        let dir = crate::testutil::temp_dir("update-find-bin");
+        let extract = dir.join("extract");
+        let outside = dir.join("outside");
+        std::fs::create_dir_all(&extract).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("verdict"), "evil").unwrap();
+
+        // Directory symlink cycle + escaping file symlink named `verdict`.
+        symlink(&extract, extract.join("loop")).unwrap();
+        symlink(outside.join("verdict"), extract.join("verdict")).unwrap();
+
+        assert_eq!(find_binary(&extract, "verdict"), None);
+
+        // Real nested binary is still found.
+        let nested = extract.join("pkg/bin");
+        std::fs::create_dir_all(&nested).unwrap();
+        let real_bin = nested.join("verdict");
+        std::fs::write(&real_bin, "good").unwrap();
+        assert_eq!(find_binary(&extract, "verdict"), Some(real_bin));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn find_binary_respects_max_depth() {
+        let dir = crate::testutil::temp_dir("update-depth");
+
+        // Depth 64 (and 65) exceeds MAX_DEPTH (64), so recursion stops and returns None.
+        let too_deep_root = dir.join("too_deep");
+        let mut too_deep = too_deep_root.clone();
+        for _ in 0..64 {
+            too_deep.push("d");
+        }
+        std::fs::create_dir_all(&too_deep).unwrap();
+        std::fs::write(too_deep.join("verdict"), "too-deep").unwrap();
+        assert_eq!(find_binary(&too_deep_root, "verdict"), None);
+
+        let deeper = too_deep.join("d");
+        std::fs::create_dir_all(&deeper).unwrap();
+        std::fs::write(deeper.join("verdict"), "deeper").unwrap();
+        assert_eq!(find_binary(&too_deep_root, "verdict"), None);
+
+        // Depth 63 is within MAX_DEPTH (64), so the binary is found.
+        let within_root = dir.join("within_limit");
+        let mut within = within_root.clone();
+        for _ in 0..63 {
+            within.push("d");
+        }
+        std::fs::create_dir_all(&within).unwrap();
+        let bin_at_63 = within.join("verdict");
+        std::fs::write(&bin_at_63, "ok").unwrap();
+        assert_eq!(find_binary(&within_root, "verdict"), Some(bin_at_63));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn replace_executable_uses_exclusive_temp_and_ignores_predictable_staged_path() {
+        let dir = crate::testutil::temp_dir("update-replace");
+        let target = dir.join("verdict");
+        let new_bin = dir.join("new_verdict");
+        std::fs::write(&target, b"old-binary").unwrap();
+        std::fs::write(&new_bin, b"new-binary").unwrap();
+
+        // Pre-seed the old predictable staging path (and on Unix, a symlink).
+        let predictable = dir.join(format!(
+            ".verdict-update-{}.{}",
+            std::process::id(),
+            if cfg!(windows) { "exe" } else { "tmp" }
+        ));
+        let victim = dir.join("victim");
+        std::fs::write(&victim, b"DO NOT TOUCH").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&victim, &predictable).unwrap();
+        #[cfg(not(unix))]
+        std::fs::write(&predictable, b"DO NOT TOUCH").unwrap();
+
+        replace_executable(&new_bin, &target).unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), b"new-binary");
+        assert_eq!(std::fs::read(&victim).unwrap(), b"DO NOT TOUCH");
+        if cfg!(not(unix)) {
+            assert_eq!(std::fs::read(&predictable).unwrap(), b"DO NOT TOUCH");
+        }
+
+        // Failed replacement (missing source) leaves no `.verdict-update-*` temp files.
+        let missing = dir.join("does-not-exist");
+        assert!(replace_executable(&missing, &target).is_err());
+        let leftover_tmp = std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .filter(|e| {
+                let name = e.file_name().to_string_lossy().into_owned();
+                name.starts_with(".verdict-update-") && e.path() != predictable
+            })
+            .count();
+        assert_eq!(leftover_tmp, 0);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn update_cache_rmw_is_synchronized_between_snooze_and_fetch() {
+        let dir = crate::testutil::temp_dir("update-cache-rmw");
+        let path = dir.join("update.json");
+        let info = ReleaseInfo {
+            version: "99.0.0".to_owned(),
+            tag: "v99.0.0".to_owned(),
+            release_url: "https://example.test/releases/v99.0.0".to_owned(),
+            asset_url: Some("https://example.test/a.tar.gz".to_owned()),
+            sha256_url: Some("https://example.test/a.tar.gz.sha256".to_owned()),
+        };
+        record_fetched_release_at(&path, &info);
+
+        let p1 = path.clone();
+        let p2 = path.clone();
+        let info2 = info.clone();
+        let (entered_tx, entered_rx) = mpsc::channel();
+
+        // Thread 1 simulates `fetch_latest()`'s RMW: reads `prev.dismissed_until` (0),
+        // pauses, and writes the refreshed cache entry. Thread 2 calls `snooze_banner_at`
+        // concurrently. Without CACHE_LOCK serialization, Thread 1 overwrites Thread 2's snooze.
+        let t1 = std::thread::spawn(move || {
+            update_cache_at(&p1, |prev| {
+                let dismissed_until = match prev {
+                    Some(p) if p.latest == info2.version => p.dismissed_until,
+                    _ => 0,
+                };
+                let _ = entered_tx.send(());
+                std::thread::sleep(std::time::Duration::from_millis(30));
+                UpdateCache {
+                    checked_at: now_secs(),
+                    latest: info2.version,
+                    tag: info2.tag,
+                    release_url: info2.release_url,
+                    asset_url: info2.asset_url,
+                    sha256_url: info2.sha256_url,
+                    dismissed_until,
+                }
+            });
+        });
+        entered_rx.recv().unwrap();
+        let t2 = std::thread::spawn(move || {
+            snooze_banner_at(&p2);
+        });
+        t1.join().unwrap();
+        t2.join().unwrap();
+
+        let final_cache = read_cache_at(&path).unwrap();
+        assert!(
+            final_cache.dismissed_until > now_secs(),
+            "snooze must not be clobbered by concurrent fetch RMW"
+        );
+        assert_eq!(final_cache.latest, "99.0.0");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn maybe_check_background_delivers_fresher_release_after_cached() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::time::Duration;
+
+        let dir = crate::testutil::temp_dir("update-bg-fresher");
+        let path = dir.join("update.json");
+
+        let old = ReleaseInfo {
+            version: "99.0.0".to_owned(),
+            tag: "v99.0.0".to_owned(),
+            release_url: "https://example.test/v99.0.0".to_owned(),
+            asset_url: None,
+            sha256_url: None,
+        };
+        let newer = ReleaseInfo {
+            version: "99.1.0".to_owned(),
+            tag: "v99.1.0".to_owned(),
+            release_url: "https://example.test/v99.1.0".to_owned(),
+            asset_url: None,
+            sha256_url: None,
+        };
+
+        // Write stale cache (checked_at = 0) with 99.0.0.
+        write_cache_at(
+            &path,
+            &UpdateCache {
+                checked_at: 0,
+                latest: old.version.clone(),
+                tag: old.tag.clone(),
+                release_url: old.release_url.clone(),
+                asset_url: None,
+                sha256_url: None,
+                dismissed_until: 0,
+            },
+        );
+
+        let woken = Arc::new(AtomicBool::new(false));
+        let woken_clone = Arc::clone(&woken);
+        let p_bg = path.clone();
+        let newer_bg = newer.clone();
+        let rx = maybe_check_background_with(
+            path.clone(),
+            move || woken_clone.store(true, Ordering::SeqCst),
+            move || {
+                record_fetched_release_at(&p_bg, &newer_bg);
+                Ok(CheckOutcome::UpdateAvailable(newer_bg))
+            },
+        )
+        .unwrap();
+
+        let first = rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert_eq!(first.version, "99.0.0");
+        let second = rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert_eq!(second.version, "99.1.0");
+        assert!(woken.load(Ordering::SeqCst));
+
+        // Same version from background check is NOT delivered a second time.
+        write_cache_at(
+            &path,
+            &UpdateCache {
+                checked_at: 0,
+                latest: old.version.clone(),
+                tag: old.tag.clone(),
+                release_url: old.release_url.clone(),
+                asset_url: None,
+                sha256_url: None,
+                dismissed_until: 0,
+            },
+        );
+        let woken2 = Arc::new(AtomicBool::new(false));
+        let woken2_clone = Arc::clone(&woken2);
+        let p_bg2 = path.clone();
+        let old_bg = old.clone();
+        let rx2 = maybe_check_background_with(
+            path,
+            move || woken2_clone.store(true, Ordering::SeqCst),
+            move || {
+                record_fetched_release_at(&p_bg2, &old_bg);
+                Ok(CheckOutcome::UpdateAvailable(old_bg))
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            rx2.recv_timeout(Duration::from_secs(2)).unwrap().version,
+            "99.0.0"
+        );
+        assert!(rx2.recv_timeout(Duration::from_secs(2)).is_err());
+        assert!(!woken2.load(Ordering::SeqCst));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cleanup_old_exe_removes_canonical_old_exe() {
+        let dir = crate::testutil::temp_dir("update-cleanup-old");
+        let real_dir = dir.join("real");
+        std::fs::create_dir_all(&real_dir).unwrap();
+        let real_exe = real_dir.join("verdict.exe");
+        let real_old = old_exe_path(&real_exe);
+        std::fs::write(&real_exe, b"cur").unwrap();
+        std::fs::write(&real_old, b"old").unwrap();
+
+        #[cfg(unix)]
+        {
+            let link_dir = dir.join("bin");
+            std::fs::create_dir_all(&link_dir).unwrap();
+            let link_exe = link_dir.join("verdict");
+            std::os::unix::fs::symlink(&real_exe, &link_exe).unwrap();
+            cleanup_old_exe_at(&link_exe);
+            assert!(!real_old.exists(), "canonical .old exe should be removed");
+        }
+
+        #[cfg(not(unix))]
+        {
+            cleanup_old_exe_at(&real_exe);
+            assert!(!real_old.exists(), ".old exe should be removed");
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sha256_file_streams_and_matches_nist_and_multi_block_vectors() {
+        let dir = crate::testutil::temp_dir("update-sha256-stream");
+        let empty = dir.join("empty");
+        std::fs::write(&empty, b"").unwrap();
+        assert_eq!(
+            sha256_file(&empty).unwrap(),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+
+        // Multi-buffer payload (> 8 KiB BufReader buffer) + boundary lengths (55, 56, 64).
+        for len in [55usize, 56, 64, 8192 + 123, 100_000] {
+            let payload: Vec<u8> = (0..len).map(|i| (i % 251) as u8).collect();
+            let p = dir.join(format!("blob-{len}"));
+            std::fs::write(&p, &payload).unwrap();
+            assert_eq!(sha256_file(&p).unwrap(), sha256_hex(&payload));
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
