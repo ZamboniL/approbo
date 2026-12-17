@@ -26,7 +26,7 @@ const reason = 'Use the tracing crate instead of println.';
 		}
 	</ol>
 
-	<p class="loop-now" data-loop-now aria-hidden="true">Step 1 of 4 · The agent works</p>
+	<p class="loop-now" data-loop-now>Step 1 of 4 · The agent works</p>
 
 	<p class="loop-caption" data-loop-caption>
 		<span class="loop-caption-text" aria-live="polite" data-loop-caption-text>
@@ -531,6 +531,11 @@ const reason = 'Use the tracing crate instead of println.';
 		border-bottom: 0;
 	}
 
+	.v-body .wb-rail-list {
+		display: flex;
+		flex-direction: column;
+	}
+
 	.v-main {
 		padding: 0 14px 16px;
 	}
@@ -764,11 +769,20 @@ const reason = 'Use the tracing crate instead of println.';
 		}
 
 		.loop-progress-step {
+			position: relative;
 			padding-top: 0;
 		}
 
 		.loop-progress-step > span {
-			display: none;
+			position: absolute;
+			width: 1px;
+			height: 1px;
+			padding: 0;
+			margin: -1px;
+			overflow: hidden;
+			clip-path: inset(50%);
+			white-space: nowrap;
+			border: 0;
 		}
 
 		.loop-now {

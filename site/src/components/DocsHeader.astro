@@ -10,6 +10,10 @@ import ThemeToggle from './ThemeToggle.astro';
 const shouldRenderSearch =
 	config.pagefind || config.components.Search !== '@astrojs/starlight/components/Search.astro';
 const base = import.meta.env.BASE_URL.replace(/\/$/, '');
+const docsRoot = `${base}/docs/`;
+const currentPath = Astro.url.pathname.endsWith('/') ? Astro.url.pathname : `${Astro.url.pathname}/`;
+const isDocsIndex = currentPath === docsRoot;
+const isDocsSection = currentPath.startsWith(docsRoot);
 ---
 
 <div class="header">
@@ -22,7 +26,11 @@ const base = import.meta.env.BASE_URL.replace(/\/$/, '');
 	<div class="sl-hidden md:sl-flex print:hidden right-group">
 		<nav class="links" aria-label="Site">
 			<a href={`${base}/`}>Home</a>
-			<a href={`${base}/docs/`} aria-current="page">Docs</a>
+			<a
+				href={docsRoot}
+				class:list={[{ 'is-active': isDocsSection }]}
+				aria-current={isDocsIndex ? 'page' : undefined}
+			>Docs</a>
 			<a href="https://github.com/ZamboniL/verdict/releases">Releases</a>
 		</nav>
 		<div class="sl-flex social-icons"><SocialIcons /></div>
@@ -127,10 +135,12 @@ const base = import.meta.env.BASE_URL.replace(/\/$/, '');
 	}
 
 	.links a:hover,
+	.links a.is-active,
 	.links a[aria-current='page'] {
 		color: var(--fg);
 	}
 
+	.links a.is-active,
 	.links a[aria-current='page'] {
 		font-weight: 500;
 	}

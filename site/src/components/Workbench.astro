@@ -860,8 +860,22 @@ import heroShot from '../assets/hero-workbench.png';
 		const frameEl = root.querySelector<HTMLElement>('.wb-frame')!;
 
 		function escapeHtml(s: string) {
-			return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+			return s
+				.replace(/&/g, '&amp;')
+				.replace(/</g, '&lt;')
+				.replace(/>/g, '&gt;')
+				.replace(/"/g, '&quot;')
+				.replace(/'/g, '&#39;');
 		}
+
+		let renderedGuiGapSplit: boolean | null = null;
+		const renderedGuiCodeSplit: Array<boolean | null> = HUNKS.map(() => null);
+		const renderedNoteState: Array<string | null> = HUNKS.map(() => null);
+		let renderedRulesKey: string | null = null;
+		let lastTuiTopStatsHtml = '';
+		let lastTuiFilesHtml = '';
+		let lastTuiStreamHtml = '';
+		let lastTuiStatusKey = '';
 
 		function buildSplitPairs(lines: DiffLine[]): Array<[DiffLine | null, DiffLine | null]> {
 			const pairs: Array<[DiffLine | null, DiffLine | null]> = [];
@@ -903,6 +917,19 @@ import heroShot from '../assets/hero-workbench.png';
 			guiScroll.scrollTo({ top: sec.offsetTop, behavior: instant ? 'auto' : 'smooth' });
 		}
 
+		function scrollToTuiHunk(hi: number, instant = false) {
+			if (!tuiStreamEl) return;
+			const target = tuiStreamEl.querySelector<HTMLElement>(`[data-tui-hunk="${hi}"]`);
+			if (!target) return;
+			const top = target.offsetTop - tuiStreamEl.offsetTop;
+			const bottom = top + target.offsetHeight;
+			const viewTop = tuiStreamEl.scrollTop;
+			const viewBottom = viewTop + tuiStreamEl.clientHeight;
+			if (tuiStreamEl.clientHeight === 0 || top < viewTop || bottom > viewBottom) {
+				tuiStreamEl.scrollTo({ top: Math.max(0, top - 19), behavior: instant ? 'auto' : 'smooth' });
+			}
+		}
+
 		function renderGuiLines(lines: DiffLine[], split: boolean): string {
 			if (!split) {
 				return lines
@@ -929,8 +956,10 @@ import heroShot from '../assets/hero-workbench.png';
 		}
 
 		function renderGuiCode(hunkIdx: number) {
+			if (renderedGuiCodeSplit[hunkIdx] === splitView) return;
 			const box = root!.querySelector<HTMLElement>(`[data-wb-code-box="${hunkIdx}"]`);
 			if (!box) return;
+			renderedGuiCodeSplit[hunkIdx] = splitView;
 			const h = HUNKS[hunkIdx];
 			box.classList.toggle('is-split', splitView);
 			box.innerHTML = renderGuiLines(h.lines, splitView);
@@ -1018,6 +1047,7 @@ import heroShot from '../assets/hero-workbench.png';
 		}
 
 		function renderTui() {
+			if (mode !== 'tui') return;
 			const approved = decisions.filter((d) => d === 'approve').length;
 			const rejected = decisions.filter((d) => d === 'reject').length;
 			const commented = decisions.filter((d) => d === 'comment').length;
@@ -1040,7 +1070,11 @@ import heroShot from '../assets/hero-workbench.png';
 				bits.push(`<span class="tui-amber"> · edited after last test</span>`);
 				if (commitAfter) bits.push(`<span class="tui-green"> · commit on submit (o)</span>`);
 				bits.push(`<span class="tui-accent"> · t: the turn</span>`);
-				topStats.innerHTML = bits.join('');
+				const topStatsHtml = bits.join('');
+				if (topStatsHtml !== lastTuiTopStatsHtml) {
+					lastTuiTopStatsHtml = topStatsHtml;
+					topStats.innerHTML = topStatsHtml;
+				}
 			}
 
 			const submitChip = root!.querySelector<HTMLElement>('[data-wb-tui-submit]');
@@ -1061,7 +1095,7 @@ import heroShot from '../assets/hero-workbench.png';
 				const limHasRej = decisions[1] === 'reject' || decisions[2] === 'reject';
 				const limCol = limHasRej ? 'tui-red' : limDec === 2 ? 'tui-green' : 'tui-dim';
 
-				filesEl.innerHTML = `
+				const filesHtml = `
 					<button type="button" class="tui-frow${activeFile === 'cargo' ? ' is-sel' : ''}" data-tui-pick-file="cargo">
 						<span class="tui-fmarks"><span class="tui-amber tui-bold">!</span><span class="tui-amber">M</span></span>
 						<span class="tui-fpath">Cargo.toml</span>
@@ -1073,23 +1107,27 @@ import heroShot from '../assets/hero-workbench.png';
 						<span class="${limCol}">${limDec}/2</span>
 					</button>
 				`;
-				filesEl.querySelectorAll<HTMLButtonElement>('[data-tui-pick-file]').forEach((btn) => {
-					btn.addEventListener('click', () => {
-						const f = btn.dataset.tuiPickFile as FileKey;
-						activeFile = f;
-						if (f === 'cargo') {
-							folded.cargo = false;
-							selectedHunk = 0;
-						} else {
-							folded.limiter = false;
-							selectedHunk = selectedHunk === 2 ? 2 : 1;
-						}
-						tab = 'review';
-						render();
-						const target = tuiStreamEl.querySelector<HTMLElement>(`[data-tui-file-head="${f}"]`);
-						if (target) tuiStreamEl.scrollTo({ top: target.offsetTop, behavior: 'smooth' });
+				if (filesHtml !== lastTuiFilesHtml) {
+					lastTuiFilesHtml = filesHtml;
+					filesEl.innerHTML = filesHtml;
+					filesEl.querySelectorAll<HTMLButtonElement>('[data-tui-pick-file]').forEach((btn) => {
+						btn.addEventListener('click', () => {
+							const f = btn.dataset.tuiPickFile as FileKey;
+							activeFile = f;
+							if (f === 'cargo') {
+								folded.cargo = false;
+								selectedHunk = 0;
+							} else {
+								folded.limiter = false;
+								selectedHunk = selectedHunk === 2 ? 2 : 1;
+							}
+							tab = 'review';
+							render();
+							const target = tuiStreamEl.querySelector<HTMLElement>(`[data-tui-file-head="${f}"]`);
+							if (target) tuiStreamEl.scrollTo({ top: target.offsetTop - tuiStreamEl.offsetTop, behavior: 'smooth' });
+						});
 					});
-				});
+				}
 			}
 
 			if (tuiStreamEl) {
@@ -1130,46 +1168,69 @@ import heroShot from '../assets/hero-workbench.png';
 					html += renderTuiHunk(2);
 				}
 
-				tuiStreamEl.innerHTML = html;
-				tuiStreamEl.scrollTop = prevScroll;
-				updateTuiScrollPct();
+				if (html !== lastTuiStreamHtml) {
+					lastTuiStreamHtml = html;
+					tuiStreamEl.innerHTML = html;
+					tuiStreamEl.scrollTop = prevScroll;
+					updateTuiScrollPct();
 
-				tuiStreamEl.querySelectorAll<HTMLElement>('[data-tui-fold]').forEach((el) => {
-					el.addEventListener('click', () => {
-						const f = el.dataset.tuiFold as FileKey;
-						folded[f] = !folded[f];
-						activeFile = f;
-						render();
+					tuiStreamEl.querySelectorAll<HTMLElement>('[data-tui-fold]').forEach((el) => {
+						el.addEventListener('click', () => {
+							const f = el.dataset.tuiFold as FileKey;
+							folded[f] = !folded[f];
+							activeFile = f;
+							render();
+						});
 					});
-				});
 
-				tuiStreamEl.querySelectorAll<HTMLElement>('[data-tui-hunk]').forEach((el) => {
-					el.addEventListener('click', () => {
-						const hi = Number(el.dataset.tuiHunk);
-						selectedHunk = hi;
-						activeFile = HUNKS[hi].file;
-						render();
+					tuiStreamEl.querySelectorAll<HTMLElement>('[data-tui-hunk]').forEach((el) => {
+						el.addEventListener('click', () => {
+							const hi = Number(el.dataset.tuiHunk);
+							selectedHunk = hi;
+							activeFile = HUNKS[hi].file;
+							render();
+						});
 					});
-				});
+				}
 			}
 
 			const statusEl = root!.querySelector<HTMLElement>('[data-wb-tui-status]');
 			if (statusEl) {
 				const activeRules = rules.map((r) => r.trim()).filter(Boolean);
+				let statusKey = '';
 				if (activeRules.length > 0) {
-					statusEl.innerHTML = `<span class="tui-violet"> Rules for CLAUDE.md (! edits): </span><span class="tui-text">${escapeHtml(activeRules.join(' · '))}</span>`;
+					statusKey = `rules:${activeRules.join(' · ')}`;
+					if (statusKey !== lastTuiStatusKey) {
+						lastTuiStatusKey = statusKey;
+						statusEl.innerHTML = `<span class="tui-violet"> Rules for CLAUDE.md (! edits): </span><span class="tui-text">${escapeHtml(activeRules.join(' · '))}</span>`;
+					}
 				} else if (generalNote.trim()) {
-					statusEl.innerHTML = `<span class="tui-accent"> Message to agent: </span><span class="tui-text">${escapeHtml(generalNote.trim())}</span>`;
+					statusKey = `note:${generalNote.trim()}`;
+					if (statusKey !== lastTuiStatusKey) {
+						lastTuiStatusKey = statusKey;
+						statusEl.innerHTML = `<span class="tui-accent"> Message to agent: </span><span class="tui-text">${escapeHtml(generalNote.trim())}</span>`;
+					}
 				} else if (commitAfter) {
-					statusEl.innerHTML = `<span class="tui-green"> Commit requested: the agent will be asked to commit after applying your review</span>`;
+					statusKey = 'commit';
+					if (statusKey !== lastTuiStatusKey) {
+						lastTuiStatusKey = statusKey;
+						statusEl.innerHTML = `<span class="tui-green"> Commit requested: the agent will be asked to commit after applying your review</span>`;
+					}
 				} else {
-					statusEl.textContent = ' m: write a general message to the agent (optional)';
+					statusKey = 'default';
+					if (statusKey !== lastTuiStatusKey) {
+						lastTuiStatusKey = statusKey;
+						statusEl.textContent = ' m: write a general message to the agent (optional)';
+					}
 				}
 			}
 		}
 
 		function renderRulesList() {
-			if (!rulesListEl) return;
+			if (!rulesListEl || footDrawer !== 'feedback') return;
+			const key = JSON.stringify(rules);
+			if (key === renderedRulesKey) return;
+			renderedRulesKey = key;
 			if (rules.length === 0) {
 				rulesListEl.innerHTML = `<p class="wb-rules-empty">No rules queued. Add one to have the agent record a convention in CLAUDE.md.</p>`;
 				return;
@@ -1185,8 +1246,11 @@ import heroShot from '../assets/hero-workbench.png';
 				.join('');
 
 			rulesListEl.querySelectorAll<HTMLInputElement>('[data-rule-idx]').forEach((inp) => {
+				const idx = Number(inp.dataset.ruleIdx);
+				inp.value = rules[idx] ?? '';
 				inp.addEventListener('input', () => {
-					rules[Number(inp.dataset.ruleIdx)] = inp.value;
+					rules[idx] = inp.value;
+					renderedRulesKey = JSON.stringify(rules);
 					updateFooterCounters();
 					if (sheetOpen) refreshFeedbackSheet();
 				});
@@ -1307,117 +1371,135 @@ import heroShot from '../assets/hero-workbench.png';
 				b.setAttribute('aria-selected', String(on));
 			});
 
-			// Split & Full state
-			guiStream.classList.toggle('is-split-mode', splitView);
-			root!.querySelectorAll<HTMLButtonElement>('.wb-link-act[data-wb-full]').forEach((b) => {
-				b.textContent = fullFile ? 'Diff only' : 'Full file';
-				b.classList.toggle('is-active', fullFile);
-			});
-			const guiGap = root!.querySelector<HTMLElement>('[data-wb-gui-gap]');
-			if (guiGap) {
-				guiGap.classList.toggle('is-hidden', !fullFile);
-				if (fullFile) {
-					guiGap.classList.toggle('is-split', splitView);
-					guiGap.innerHTML = renderGuiLines(FULL_GAP_LINES, splitView);
-				}
-			}
+			// Totals, primary CTA label, and hairlines
+			const approved = decisions.filter((d) => d === 'approve').length;
+			const rejected = decisions.filter((d) => d === 'reject').length;
+			const commented = decisions.filter((d) => d === 'comment').length;
+			const asked = decisions.filter((d) => d === 'ask').length;
 
-			// File rail active state & folding
-			root!.querySelectorAll<HTMLButtonElement>('[data-wb-file]').forEach((b) => {
-				b.classList.toggle('is-active', b.dataset.wbFile === activeFile);
-			});
-			(['cargo', 'limiter'] as FileKey[]).forEach((f) => {
-				const isF = folded[f];
-				const icon = root!.querySelector<HTMLElement>(`[data-wb-fold-icon="${f}"]`);
-				if (icon) icon.textContent = isF ? '▸' : '▾';
-				root!.querySelector<HTMLElement>(`[data-wb-folded-msg="${f}"]`)?.classList.toggle('is-hidden', !isF);
-				root!.querySelector<HTMLElement>(`[data-wb-file-hunks="${f}"]`)?.classList.toggle('is-hidden', isF);
-			});
-
-			// Whole-file link active states
-			const cargoAllApp = decisions[0] === 'approve';
-			const cargoAllRej = decisions[0] === 'reject';
-			const limAllApp = decisions[1] === 'approve' && decisions[2] === 'approve';
-			const limAllRej = decisions[1] === 'reject' && decisions[2] === 'reject';
-			root!.querySelector<HTMLButtonElement>('[data-wb-approve-file="cargo"]')?.classList.toggle('is-green', cargoAllApp);
-			root!.querySelector<HTMLButtonElement>('[data-wb-reject-file="cargo"]')?.classList.toggle('is-red', cargoAllRej);
-			root!.querySelector<HTMLButtonElement>('[data-wb-approve-file="limiter"]')?.classList.toggle('is-green', limAllApp);
-			root!.querySelector<HTMLButtonElement>('[data-wb-reject-file="limiter"]')?.classList.toggle('is-red', limAllRej);
-
-			// Per-hunk state in GUI
-			let approved = 0;
-			let rejected = 0;
-			let commented = 0;
-			let asked = 0;
-			decisions.forEach((d, idx) => {
-				if (d === 'approve') approved++;
-				else if (d === 'reject') rejected++;
-				else if (d === 'comment') commented++;
-				else if (d === 'ask') asked++;
-
-				const hunkEl = root!.querySelector<HTMLElement>(`[data-wb-hunk="${idx}"]`);
-				if (hunkEl) hunkEl.classList.toggle('is-selected', idx === selectedHunk);
-
-				root!.querySelectorAll<HTMLButtonElement>(`[data-wb-act][data-hunk="${idx}"]`).forEach((btn) => {
-					const act = btn.dataset.wbAct as Exclude<Decision, null>;
-					btn.classList.remove('is-approve', 'is-reject', 'is-comment', 'is-ask');
-					if (d === act) btn.classList.add(`is-${act}`);
+			if (mode === 'gui') {
+				// Split & Full state
+				guiStream.classList.toggle('is-split-mode', splitView);
+				root!.querySelectorAll<HTMLButtonElement>('.wb-link-act[data-wb-full]').forEach((b) => {
+					b.textContent = fullFile ? 'Diff only' : 'Full file';
+					b.classList.toggle('is-active', fullFile);
 				});
-
-				const pip = root!.querySelector<HTMLElement>(`[data-wb-pip="${idx}"]`);
-				if (pip) pip.className = 'wb-pip' + (d ? ` is-${d}` : '');
-
-				// Context strip expanded state
-				const stripBtn = root!.querySelector<HTMLButtonElement>(`[data-wb-strip="${idx}"]`);
-				if (stripBtn) {
-					const exp = !!stripExpanded[idx];
-					stripBtn.classList.toggle('is-expanded', exp);
-					stripBtn.setAttribute('aria-expanded', String(exp));
-					const lbl = root!.querySelector<HTMLElement>(`[data-wb-strip-label="${idx}"]`);
-					if (lbl) lbl.textContent = exp ? 'less' : 'more';
-				}
-
-				const noteBox = root!.querySelector<HTMLElement>(`[data-wb-note="${idx}"]`);
-				if (noteBox) {
-					if (!d || d === 'approve' || noteHidden[idx]) {
-						noteBox.className = 'wb-note-box is-hidden';
-						noteBox.innerHTML = '';
-					} else {
-						noteBox.className = `wb-note-box is-${d}`;
-						noteBox.innerHTML = `
-							<div class="wb-note-head">
-								<span class="wb-note-title">${NOTE_TITLES[d]}</span>
-								<span class="wb-note-links">
-									<button type="button" class="wb-note-link" data-hide-note="${idx}">Hide</button>
-									<button type="button" class="wb-note-link" data-clear-note="${idx}">Clear</button>
-								</span>
-							</div>
-							<textarea class="wb-note-input" rows="2" data-edit-note="${idx}" aria-label="${NOTE_TITLES[d]}">${escapeHtml(notes[idx] || HUNKS[idx].defaultNotes[d])}</textarea>
-						`;
-						noteBox.querySelector<HTMLButtonElement>(`[data-hide-note="${idx}"]`)?.addEventListener('click', () => {
-							noteHidden[idx] = true;
-							render();
-						});
-						noteBox.querySelector<HTMLButtonElement>(`[data-clear-note="${idx}"]`)?.addEventListener('click', () => {
-							decisions[idx] = null;
-							render();
-						});
-						noteBox.querySelector<HTMLTextAreaElement>(`[data-edit-note="${idx}"]`)?.addEventListener('input', (ev) => {
-							notes[idx] = (ev.target as HTMLTextAreaElement).value;
-							if (sheetOpen) refreshFeedbackSheet();
-						});
+				const guiGap = root!.querySelector<HTMLElement>('[data-wb-gui-gap]');
+				if (guiGap) {
+					guiGap.classList.toggle('is-hidden', !fullFile);
+					if (fullFile && renderedGuiGapSplit !== splitView) {
+						renderedGuiGapSplit = splitView;
+						guiGap.classList.toggle('is-split', splitView);
+						guiGap.innerHTML = renderGuiLines(FULL_GAP_LINES, splitView);
 					}
 				}
 
-				renderGuiCode(idx);
-			});
+				// File rail active state & folding
+				root!.querySelectorAll<HTMLButtonElement>('[data-wb-file]').forEach((b) => {
+					b.classList.toggle('is-active', b.dataset.wbFile === activeFile);
+				});
+				(['cargo', 'limiter'] as FileKey[]).forEach((f) => {
+					const isF = folded[f];
+					const icon = root!.querySelector<HTMLElement>(`[data-wb-fold-icon="${f}"]`);
+					if (icon) icon.textContent = isF ? '▸' : '▾';
+					root!.querySelector<HTMLElement>(`[data-wb-folded-msg="${f}"]`)?.classList.toggle('is-hidden', !isF);
+					root!.querySelector<HTMLElement>(`[data-wb-file-hunks="${f}"]`)?.classList.toggle('is-hidden', isF);
+				});
 
-			// Expandable footer drawers
-			footFbEl.classList.toggle('is-hidden', footDrawer !== 'feedback');
-			footKeysEl.classList.toggle('is-hidden', footDrawer !== 'keys');
-			root!.querySelector<HTMLButtonElement>('[data-wb-toggle-keys]')?.classList.toggle('is-active', footDrawer === 'keys');
-			renderRulesList();
-			updateFooterCounters();
+				// Whole-file link active states
+				const cargoAllApp = decisions[0] === 'approve';
+				const cargoAllRej = decisions[0] === 'reject';
+				const limAllApp = decisions[1] === 'approve' && decisions[2] === 'approve';
+				const limAllRej = decisions[1] === 'reject' && decisions[2] === 'reject';
+				root!.querySelector<HTMLButtonElement>('[data-wb-approve-file="cargo"]')?.classList.toggle('is-green', cargoAllApp);
+				root!.querySelector<HTMLButtonElement>('[data-wb-reject-file="cargo"]')?.classList.toggle('is-red', cargoAllRej);
+				root!.querySelector<HTMLButtonElement>('[data-wb-approve-file="limiter"]')?.classList.toggle('is-green', limAllApp);
+				root!.querySelector<HTMLButtonElement>('[data-wb-reject-file="limiter"]')?.classList.toggle('is-red', limAllRej);
+
+				// Per-hunk state in GUI
+				decisions.forEach((d, idx) => {
+					const hunkEl = root!.querySelector<HTMLElement>(`[data-wb-hunk="${idx}"]`);
+					if (hunkEl) hunkEl.classList.toggle('is-selected', idx === selectedHunk);
+
+					root!.querySelectorAll<HTMLButtonElement>(`[data-wb-act][data-hunk="${idx}"]`).forEach((btn) => {
+						const act = btn.dataset.wbAct as Exclude<Decision, null>;
+						btn.classList.remove('is-approve', 'is-reject', 'is-comment', 'is-ask');
+						if (d === act) btn.classList.add(`is-${act}`);
+					});
+
+					const pip = root!.querySelector<HTMLElement>(`[data-wb-pip="${idx}"]`);
+					if (pip) pip.className = 'wb-pip' + (d ? ` is-${d}` : '');
+
+					// Context strip expanded state
+					const stripBtn = root!.querySelector<HTMLButtonElement>(`[data-wb-strip="${idx}"]`);
+					if (stripBtn) {
+						const exp = !!stripExpanded[idx];
+						stripBtn.classList.toggle('is-expanded', exp);
+						stripBtn.setAttribute('aria-expanded', String(exp));
+						const lbl = root!.querySelector<HTMLElement>(`[data-wb-strip-label="${idx}"]`);
+						if (lbl) lbl.textContent = exp ? 'less' : 'more';
+					}
+
+					const noteBox = root!.querySelector<HTMLElement>(`[data-wb-note="${idx}"]`);
+					if (noteBox) {
+						if (!d || d === 'approve' || noteHidden[idx]) {
+							if (renderedNoteState[idx] !== 'hidden') {
+								renderedNoteState[idx] = 'hidden';
+								noteBox.className = 'wb-note-box is-hidden';
+								noteBox.innerHTML = '';
+							}
+						} else {
+							const noteValue = notes[idx] || HUNKS[idx].defaultNotes[d];
+							if (renderedNoteState[idx] !== d) {
+								renderedNoteState[idx] = d;
+								noteBox.className = `wb-note-box is-${d}`;
+								noteBox.innerHTML = `
+									<div class="wb-note-head">
+										<span class="wb-note-title">${NOTE_TITLES[d]}</span>
+										<span class="wb-note-links">
+											<button type="button" class="wb-note-link" data-hide-note="${idx}">Hide</button>
+											<button type="button" class="wb-note-link" data-clear-note="${idx}">Clear</button>
+										</span>
+									</div>
+									<textarea class="wb-note-input" rows="2" data-edit-note="${idx}" aria-label="${NOTE_TITLES[d]}">${escapeHtml(noteValue)}</textarea>
+								`;
+								noteBox.querySelector<HTMLButtonElement>(`[data-hide-note="${idx}"]`)?.addEventListener('click', (ev) => {
+									ev.stopPropagation();
+									noteHidden[idx] = true;
+									render();
+								});
+								noteBox.querySelector<HTMLButtonElement>(`[data-clear-note="${idx}"]`)?.addEventListener('click', (ev) => {
+									ev.stopPropagation();
+									decisions[idx] = null;
+									render();
+								});
+								const ta = noteBox.querySelector<HTMLTextAreaElement>(`[data-edit-note="${idx}"]`);
+								ta?.addEventListener('click', (ev) => {
+									ev.stopPropagation();
+								});
+								ta?.addEventListener('input', (ev) => {
+									notes[idx] = (ev.target as HTMLTextAreaElement).value;
+									if (sheetOpen) refreshFeedbackSheet();
+								});
+							} else {
+								const ta = noteBox.querySelector<HTMLTextAreaElement>(`[data-edit-note="${idx}"]`);
+								if (ta && document.activeElement !== ta && ta.value !== noteValue) {
+									ta.value = noteValue;
+								}
+							}
+						}
+					}
+
+					renderGuiCode(idx);
+				});
+
+				// Expandable footer drawers
+				footFbEl.classList.toggle('is-hidden', footDrawer !== 'feedback');
+				footKeysEl.classList.toggle('is-hidden', footDrawer !== 'keys');
+				root!.querySelector<HTMLButtonElement>('[data-wb-toggle-keys]')?.classList.toggle('is-active', footDrawer === 'keys');
+				renderRulesList();
+				updateFooterCounters();
+			}
 
 			// Totals, primary CTA label, and hairlines
 			const decided = approved + rejected + commented + asked;
@@ -1474,6 +1556,12 @@ import heroShot from '../assets/hero-workbench.png';
 			}
 		}
 
+		function applyDefaultNoteIfUnedited(idx: number, act: Exclude<Decision, null>) {
+			if (!notes[idx] || Object.values(HUNKS[idx].defaultNotes).includes(notes[idx])) {
+				notes[idx] = HUNKS[idx].defaultNotes[act];
+			}
+		}
+
 		function toggleDecision(idx: number, act: Exclude<Decision, null>) {
 			selectedHunk = idx;
 			activeFile = HUNKS[idx].file;
@@ -1482,9 +1570,7 @@ import heroShot from '../assets/hero-workbench.png';
 				decisions[idx] = null;
 			} else {
 				decisions[idx] = act;
-				if (!notes[idx] || Object.values(HUNKS[idx].defaultNotes).includes(notes[idx])) {
-					notes[idx] = HUNKS[idx].defaultNotes[act];
-				}
+				applyDefaultNoteIfUnedited(idx, act);
 			}
 			render();
 		}
@@ -1534,7 +1620,8 @@ import heroShot from '../assets/hero-workbench.png';
 
 		// Collapsible agent-note context strips
 		root.querySelectorAll<HTMLButtonElement>('[data-wb-strip]').forEach((b) => {
-			b.addEventListener('click', () => {
+			b.addEventListener('click', (e) => {
+				e.stopPropagation();
 				const idx = Number(b.dataset.wbStrip);
 				stripExpanded[idx] = !stripExpanded[idx];
 				render();
@@ -1618,6 +1705,7 @@ import heroShot from '../assets/hero-workbench.png';
 					if (h.file === f) {
 						decisions[i] = 'reject';
 						noteHidden[i] = false;
+						applyDefaultNoteIfUnedited(i, 'reject');
 					}
 				});
 				render();
@@ -1630,7 +1718,7 @@ import heroShot from '../assets/hero-workbench.png';
 					if (h.file === f) {
 						decisions[i] = 'comment';
 						noteHidden[i] = false;
-						notes[i] = HUNKS[i].defaultNotes.comment;
+						applyDefaultNoteIfUnedited(i, 'comment');
 					}
 				});
 				render();
@@ -1725,6 +1813,7 @@ import heroShot from '../assets/hero-workbench.png';
 			activeFile = HUNKS[selectedHunk].file;
 			folded[activeFile] = false;
 			render();
+			scrollToTuiHunk(selectedHunk);
 		});
 		root.querySelectorAll<HTMLButtonElement>('[data-wb-tui-tab]').forEach((b) => {
 			b.addEventListener('click', () => {
@@ -1744,7 +1833,7 @@ import heroShot from '../assets/hero-workbench.png';
 			const k = e.key;
 			if (k === 'Escape') {
 				if (sheetOpen) { sheetOpen = false; render(); return; }
-				if (footDrawer) { footDrawer = null; render(); return; }
+				if (mode === 'gui' && footDrawer) { footDrawer = null; render(); return; }
 				if (tab === 'turn') { tab = 'review'; render(); return; }
 			}
 			if (k === 'a') { tab = 'review'; toggleDecision(selectedHunk, 'approve'); }
@@ -1755,8 +1844,18 @@ import heroShot from '../assets/hero-workbench.png';
 			else if (k === 's') { splitView = !splitView; render(); }
 			else if (k === 'f') { fullFile = !fullFile; render(); }
 			else if (k === 'o') { commitAfter = !commitAfter; render(); }
-			else if (k === 'm') { footDrawer = footDrawer === 'feedback' ? null : 'feedback'; render(); }
-			else if (k === '?') { footDrawer = footDrawer === 'keys' ? null : 'keys'; render(); }
+			else if (k === 'm') {
+				if (mode === 'gui') {
+					footDrawer = footDrawer === 'feedback' ? null : 'feedback';
+					render();
+				}
+			}
+			else if (k === '?') {
+				if (mode === 'gui') {
+					footDrawer = footDrawer === 'keys' ? null : 'keys';
+					render();
+				}
+			}
 			else if (k === ' ') {
 				e.preventDefault();
 				folded[activeFile] = !folded[activeFile];
@@ -1768,7 +1867,8 @@ import heroShot from '../assets/hero-workbench.png';
 				folded[activeFile] = false;
 				tab = 'review';
 				render();
-				scrollToFile(activeFile);
+				if (mode === 'tui') scrollToTuiHunk(selectedHunk);
+				else scrollToFile(activeFile);
 			} else if (k === 'k' || k === 'ArrowUp') {
 				e.preventDefault();
 				selectedHunk = (selectedHunk + HUNKS.length - 1) % HUNKS.length;
@@ -1776,7 +1876,8 @@ import heroShot from '../assets/hero-workbench.png';
 				folded[activeFile] = false;
 				tab = 'review';
 				render();
-				scrollToFile(activeFile);
+				if (mode === 'tui') scrollToTuiHunk(selectedHunk);
+				else scrollToFile(activeFile);
 			} else if (k === 't') {
 				tab = tab === 'review' ? 'turn' : 'review';
 				render();
