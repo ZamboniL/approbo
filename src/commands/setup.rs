@@ -244,6 +244,22 @@ fn without_ours(mut entry: serde_json::Value) -> Option<serde_json::Value> {
     (!hs.is_empty()).then_some(entry)
 }
 
+/// Strip verdict's hooks from one event's hook list, preserving third-party entries.
+fn strip_ours_from_list(list: &mut Vec<serde_json::Value>) {
+    *list = std::mem::take(list)
+        .into_iter()
+        .filter_map(|e| {
+            if is_our_hook(&e) {
+                None
+            } else if is_ours(&e) {
+                without_ours(e)
+            } else {
+                Some(e)
+            }
+        })
+        .collect();
+}
+
 /// `settings` with `agent`'s verdict hooks added (or, with `remove`, taken out).
 /// Returns whether anything changed.
 pub fn edit_settings(
@@ -301,18 +317,7 @@ pub fn edit_settings(
             };
             // Only verdict's commands go: an entry that also runs something else
             // keeps it.
-            *list = std::mem::take(list)
-                .into_iter()
-                .filter_map(|e| {
-                    if is_our_hook(&e) {
-                        None
-                    } else if is_ours(&e) {
-                        without_ours(e)
-                    } else {
-                        Some(e)
-                    }
-                })
-                .collect();
+            strip_ours_from_list(list);
             !list.is_empty()
         });
         if hooks.is_empty() {
@@ -329,6 +334,22 @@ pub fn edit_settings(
         *hooks = json!({});
     }
     let hooks = hooks.as_object_mut().expect("an object");
+    let expected: std::collections::HashSet<&str> = agent
+        .install
+        .hooks
+        .iter()
+        .map(|h| h.event.as_str())
+        .collect();
+    hooks.retain(|event, val| {
+        if expected.contains(event.as_str()) {
+            return true;
+        }
+        let Some(list) = val.as_array_mut() else {
+            return true;
+        };
+        strip_ours_from_list(list);
+        !list.is_empty()
+    });
     for InstallHook {
         event,
         matcher,
@@ -342,13 +363,27 @@ pub fn edit_settings(
         let list = list.as_array_mut().expect("an array");
         // A hook added by hand or by an older version may point at a binary
         // that moved, or time out too soon: the first one becomes this
-        // program with verdict's timeout, and any others go.
+        // program with verdict's timeout, and any others go. If a shared matcher
+        // group has third-party hooks under a different matcher, split verdict out
+        // into its own entry instead of mutating the third-party matcher.
         let mut kept = false;
         *list = std::mem::take(list)
             .into_iter()
             .filter_map(|mut e| {
                 if !is_ours(&e) {
                     return Some(e);
+                }
+                let matcher_matches = match (e.get("matcher"), matcher.as_deref()) {
+                    (None, None) => true,
+                    (Some(v), None) => v.as_str() == Some(""),
+                    (Some(v), Some(m)) => v.as_str() == Some(m),
+                    (None, Some(_)) => false,
+                };
+                let has_others = e["hooks"]
+                    .as_array()
+                    .is_some_and(|hs| hs.iter().any(|h| !is_our_hook(h)));
+                if has_others && !matcher_matches {
+                    return without_ours(e);
                 }
                 let mut updated_here = false;
                 let hs = e["hooks"].as_array_mut()?;
@@ -367,8 +402,12 @@ pub fn edit_settings(
                     true
                 });
                 let empty = hs.is_empty();
-                if updated_here && let Some(m) = matcher {
-                    e["matcher"] = json!(m);
+                if updated_here {
+                    if let Some(m) = matcher {
+                        e["matcher"] = json!(m);
+                    } else if !has_others && let Some(obj) = e.as_object_mut() {
+                        obj.remove("matcher");
+                    }
                 }
                 (!empty).then_some(e)
             })
@@ -801,11 +840,29 @@ pub fn decline() {
     );
 }
 
+fn dir_from_settings_file(agent: &Agent, file: &Path) -> Option<PathBuf> {
+    let mut dir = file.to_path_buf();
+    for _ in Path::new(&agent.install.settings).components() {
+        if !dir.pop() {
+            return None;
+        }
+    }
+    Some(if dir.as_os_str().is_empty() {
+        PathBuf::from(".")
+    } else {
+        dir
+    })
+}
+
 /// Bring each of `list` up to date, keeping its hook command.
 pub fn refresh(list: &[Stale]) -> Result<(), String> {
     for s in list {
         let agent = agents::get(&s.agent).unwrap_or_else(agents::default);
-        write_setup(agent, s.project, false, !s.skill, false, &s.command)?;
+        let dir = match dir_from_settings_file(agent, &s.file) {
+            Some(d) => d,
+            None => agent_dir(agent, s.project)?,
+        };
+        write_setup_in(agent, &dir, false, !s.skill, false, &s.command)?;
     }
     Ok(())
 }
@@ -1244,5 +1301,109 @@ mod tests {
             resolve_home(Some("/home/u".into()), Some("/fallback".into())),
             Some(PathBuf::from("/home/u"))
         );
+    }
+
+    #[test]
+    fn edit_settings_strips_obsolete_events_and_splits_mismatched_shared_matcher_groups() {
+        let a = claude();
+        let mut s = json!({
+            "hooks": {
+                "Notification": [
+                    { "hooks": [{ "type": "command", "command": "verdict hook" }] }
+                ],
+                "LegacyEvent": [
+                    { "hooks": [
+                        { "type": "command", "command": "/old/verdict hook" },
+                        { "type": "command", "command": "keep-me" }
+                    ] }
+                ],
+                "PreToolUse": [
+                    {
+                        "matcher": "Read",
+                        "hooks": [
+                            { "type": "command", "command": "/old/verdict hook", "timeout": 10 },
+                            { "type": "command", "command": "audit-read" }
+                        ]
+                    }
+                ],
+                "Stop": [
+                    {
+                        "matcher": "CustomStop",
+                        "hooks": [
+                            { "type": "command", "command": "verdict hook" },
+                            { "type": "command", "command": "notify-done" }
+                        ]
+                    }
+                ]
+            }
+        });
+        assert!(edit_settings(a, &mut s, "verdict hook", false));
+        assert!(s["hooks"].get("Notification").is_none());
+        assert_eq!(
+            s["hooks"]["LegacyEvent"],
+            json!([{ "hooks": [{ "type": "command", "command": "keep-me" }] }])
+        );
+        assert_eq!(
+            s["hooks"]["PreToolUse"],
+            json!([
+                {
+                    "matcher": "Read",
+                    "hooks": [{ "type": "command", "command": "audit-read" }]
+                },
+                {
+                    "matcher": "Edit|Write|MultiEdit|NotebookEdit|Bash",
+                    "hooks": [{ "type": "command", "command": "verdict hook", "timeout": 30 }]
+                }
+            ])
+        );
+        assert_eq!(
+            s["hooks"]["Stop"],
+            json!([
+                {
+                    "matcher": "CustomStop",
+                    "hooks": [{ "type": "command", "command": "notify-done" }]
+                },
+                {
+                    "hooks": [{ "type": "command", "command": "verdict hook", "timeout": 86_400 }]
+                }
+            ])
+        );
+        assert!(!edit_settings(a, &mut s, "verdict hook", false));
+    }
+
+    #[test]
+    fn refresh_updates_stale_file_from_target_repo_regardless_of_cwd() {
+        let repo = crate::testutil::repo("setup-refresh-target");
+        let agent_dir = repo.join(".claude");
+        std::fs::create_dir_all(&agent_dir).unwrap();
+        let settings = settings_file(claude(), &agent_dir);
+        std::fs::write(
+            &settings,
+            r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"/opt/verdict hook"}]}]}}"#,
+        )
+        .unwrap();
+        let skill = skill_path(claude(), &agent_dir).unwrap();
+        crate::store::write_atomic(&skill, "old skill").unwrap();
+
+        let target_stale = stale_for(Some(&repo))
+            .into_iter()
+            .find(|s| s.file == settings)
+            .expect("target repo settings should be reported stale");
+        assert!(target_stale.project);
+        assert!(target_stale.skill);
+
+        refresh(&[target_stale]).unwrap();
+
+        let updated = std::fs::read_to_string(&settings).unwrap();
+        assert!(updated.contains("UserPromptSubmit"), "{updated}");
+        assert!(updated.contains("/opt/verdict hook"), "{updated}");
+        assert_eq!(std::fs::read_to_string(&skill).unwrap(), SKILL);
+        assert!(
+            stale_for(Some(&repo))
+                .into_iter()
+                .all(|s| s.file != settings)
+        );
+
+        let _ = std::fs::remove_dir_all(&repo);
     }
 }

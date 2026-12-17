@@ -237,7 +237,8 @@ fn check_global_config(path: &Path, fix: bool, report: &mut Report) {
                 reasons.join(", ")
             ),
         );
-    } else if !info.unknown_keys.is_empty() {
+    }
+    if !info.unknown_keys.is_empty() {
         report.warn(
             "config",
             format!(
@@ -246,7 +247,8 @@ fn check_global_config(path: &Path, fix: bool, report: &mut Report) {
                 info.unknown_keys.join(", ")
             ),
         );
-    } else {
+    }
+    if !info.needs_migration() && info.unknown_keys.is_empty() {
         report.ok(
             "config",
             format!("{} (version = {})", path.display(), config::CONFIG_VERSION),
@@ -515,5 +517,38 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&repo);
+    }
+
+    #[test]
+    fn check_global_config_warns_about_unknown_keys_even_when_migration_needed() {
+        let dir = crate::testutil::temp_dir("doctor-migrate-and-unknown");
+        let path = dir.join("config.toml");
+        std::fs::write(
+            &path,
+            "[review]\ncheck = \"cargo test\"\nbogus_key = true\n",
+        )
+        .unwrap();
+
+        let mut report = Report::new();
+        check_global_config(&path, false, &mut report);
+        assert_eq!(report.counts(), (0, 2, 0), "{:?}", report.lines);
+        assert!(
+            report
+                .lines
+                .iter()
+                .any(|(s, _, d)| *s == Status::Warn && d.contains("doctor --fix")),
+            "{:?}",
+            report.lines
+        );
+        assert!(
+            report
+                .lines
+                .iter()
+                .any(|(s, _, d)| *s == Status::Warn && d.contains("review.bogus_key")),
+            "{:?}",
+            report.lines
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

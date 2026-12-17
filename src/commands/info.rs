@@ -251,14 +251,10 @@ pub fn trust(path: Option<&std::path::Path>, revoke: bool, list: bool) -> ExitCo
     }
 
     let cfg_path = crate::config::repo_config_path(&repo);
-    let text = match std::fs::read_to_string(&cfg_path) {
+    let text = match read_repo_config(&repo, &cfg_path) {
         Ok(t) => t,
-        Err(_) => {
-            eprintln!(
-                "verdict: no {} in {}",
-                crate::config::REPO_CONFIG_FILE,
-                repo.display()
-            );
+        Err(msg) => {
+            eprintln!("verdict: {msg}");
             return ExitCode::FAILURE;
         }
     };
@@ -284,4 +280,48 @@ pub fn trust(path: Option<&std::path::Path>, revoke: bool, list: bool) -> ExitCo
         println!("  {c}");
     }
     ExitCode::SUCCESS
+}
+
+fn read_repo_config(repo: &std::path::Path, cfg_path: &std::path::Path) -> Result<String, String> {
+    std::fs::read_to_string(cfg_path).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::NotFound {
+            format!(
+                "no {} in {}",
+                crate::config::REPO_CONFIG_FILE,
+                repo.display()
+            )
+        } else {
+            format!("{}: {e}", cfg_path.display())
+        }
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn read_repo_config_distinguishes_not_found_from_other_read_errors() {
+        let dir = crate::testutil::temp_dir("info-trust-read-err");
+        let cfg = crate::config::repo_config_path(&dir);
+
+        let missing_err = read_repo_config(&dir, &cfg).unwrap_err();
+        assert!(
+            missing_err.contains("no .verdict.toml in"),
+            "expected NotFound message, got: {missing_err}"
+        );
+
+        std::fs::write(&cfg, b"\xff\xfe[review]\n").unwrap();
+        let utf8_err = read_repo_config(&dir, &cfg).unwrap_err();
+        assert!(
+            utf8_err.contains(&cfg.display().to_string()),
+            "expected path in read error, got: {utf8_err}"
+        );
+        assert!(
+            !utf8_err.contains("no .verdict.toml in"),
+            "non-NotFound error must not be masked as missing file: {utf8_err}"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

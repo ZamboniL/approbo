@@ -116,10 +116,14 @@ pub fn run(args: PackArgs) -> ExitCode {
     }
 }
 
+fn read_lossy(r: &mut dyn Read) -> std::io::Result<String> {
+    let mut bytes = Vec::new();
+    r.read_to_end(&mut bytes)?;
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
 fn stdin() -> std::io::Result<String> {
-    let mut text = String::new();
-    std::io::stdin().read_to_string(&mut text)?;
-    Ok(text)
+    read_lossy(&mut std::io::stdin())
 }
 
 /// `path<TAB>flag` for each flag on the unreviewed changes of the repo holding `path`,
@@ -145,5 +149,20 @@ fn name(kind: impl serde::Serialize) -> String {
     match serde_json::to_value(kind) {
         Ok(serde_json::Value::String(s)) => s,
         _ => unreachable!("kinds serialize as strings"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn read_lossy_accepts_non_utf8_bytes_and_preserves_nul_delimiters() {
+        let raw = b"error: bad \xff byte\0ok\0";
+        let text = read_lossy(&mut &raw[..]).unwrap();
+        let parts: Vec<&str> = text.split_terminator('\0').collect();
+        assert_eq!(parts.len(), 2);
+        assert!(parts[0].contains('\u{FFFD}'));
+        assert_eq!(parts[1], "ok");
     }
 }

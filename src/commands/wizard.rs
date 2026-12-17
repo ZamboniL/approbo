@@ -106,7 +106,7 @@ impl<R: BufRead, W: Write> Prompt<R, W> {
             self.say(&format!("  {}) {v:<8} {what}", i + 1));
         }
         loop {
-            let a = self.line(&format!("> [{cur}] "))?.to_ascii_lowercase();
+            let a = self.line(&format!("> [{cur}] "))?;
             if a.is_empty() {
                 return Ok(cur.to_owned());
             }
@@ -115,7 +115,7 @@ impl<R: BufRead, W: Write> Prompt<R, W> {
                 .ok()
                 .and_then(|n| n.checked_sub(1))
                 .and_then(|i| options.get(i))
-                .or_else(|| options.iter().find(|(v, _)| *v == a))
+                .or_else(|| options.iter().find(|(v, _)| v.eq_ignore_ascii_case(&a)))
             {
                 return Ok((*v).to_owned());
             }
@@ -282,7 +282,6 @@ fn apply(text: &str, old: &Prefs, new: &Prefs) -> Result<String, String> {
         ("ui", "mode", &old.mode, &new.mode),
         ("ui", "layout", &old.layout, &new.layout),
         ("ui", "tmux", &old.tmux, &new.tmux),
-        ("highlight", "theme", &old.theme, &new.theme),
         ("review", "order", &old.order, &new.order),
         ("review", "rules_file", &old.rules_file, &new.rules_file),
     ];
@@ -290,6 +289,19 @@ fn apply(text: &str, old: &Prefs, new: &Prefs) -> Result<String, String> {
         if o != n {
             set(&mut doc, table, key, n.as_str().into())?;
         }
+    }
+    // `old.theme` holds the fallback theme when `[highlight].theme` is invalid, so
+    // compare against the raw TOML value to repair an invalid entry back to `dark-plus`.
+    let raw_theme = doc
+        .get("highlight")
+        .and_then(Item::as_table_like)
+        .and_then(|t| t.get("theme"));
+    let write_theme = match raw_theme {
+        Some(item) => item.as_str() != Some(new.theme.as_str()),
+        None => old.theme != new.theme,
+    };
+    if write_theme {
+        set(&mut doc, "highlight", "theme", new.theme.as_str().into())?;
     }
     if old.terminal != new.terminal {
         if new.terminal.is_empty() {
@@ -332,12 +344,22 @@ fn load_config_text(file: &std::path::Path) -> Result<(Option<String>, String), 
         .clone()
         .unwrap_or_else(|| crate::highlight::EXAMPLE_CONFIG.to_owned());
     // Refuse a broken config before asking anything, rather than after.
-    text.parse::<DocumentMut>().map_err(|e| {
+    let doc = text.parse::<DocumentMut>().map_err(|e| {
         format!(
             "{} isn't valid TOML ({e}); fix it first, verdict won't overwrite it",
             file.display()
         )
     })?;
+    for section in ["ui", "highlight", "review"] {
+        if let Some(item) = doc.get(section)
+            && !item.is_table_like()
+        {
+            return Err(format!(
+                "[{section}] in {} isn't a table; fix it first, verdict won't overwrite it",
+                file.display()
+            ));
+        }
+    }
     Ok((existing, text))
 }
 
@@ -396,16 +418,30 @@ pub fn run(dry: bool) -> Result<(), String> {
         return Ok(());
     };
     drop(p);
-    // Set up every agent picked, even when one fails, and report the first error.
-    let mut first_err = None;
+    // Set up every agent picked, even when one fails, and report all errors once.
+    setup_chosen_agents(&chosen, project, dry, |agent, project, dry| {
+        super::setup::run_setup(agent, project, dry, false, false)
+    })
+}
+
+fn setup_chosen_agents<'a>(
+    chosen: &[&'a crate::agents::Agent],
+    project: bool,
+    dry: bool,
+    mut run_one: impl FnMut(&'a crate::agents::Agent, bool, bool) -> Result<(), String>,
+) -> Result<(), String> {
+    let mut errs = Vec::new();
     for agent in chosen {
         println!();
-        if let Err(e) = super::setup::run_setup(agent, project, dry, false, false) {
-            eprintln!("verdict setup: {}: {e}", agent.name);
-            first_err.get_or_insert(e);
+        if let Err(e) = run_one(agent, project, dry) {
+            errs.push(format!("{}: {e}", agent.name));
         }
     }
-    first_err.map_or(Ok(()), Err)
+    if errs.is_empty() {
+        Ok(())
+    } else {
+        Err(errs.join("\nverdict setup: "))
+    }
 }
 
 impl<R: BufRead, W: Write> Prompt<R, W> {
@@ -428,7 +464,6 @@ impl<R: BufRead, W: Write> Prompt<R, W> {
             }
             let mut picked: Vec<String> = Vec::new();
             for word in a
-                .to_ascii_lowercase()
                 .split(|c: char| c == ',' || c.is_whitespace())
                 .filter(|w| !w.is_empty())
             {
@@ -437,7 +472,7 @@ impl<R: BufRead, W: Write> Prompt<R, W> {
                     .ok()
                     .and_then(|n| n.checked_sub(1))
                     .and_then(|i| options.get(i))
-                    .or_else(|| options.iter().find(|(v, _)| *v == word))
+                    .or_else(|| options.iter().find(|(v, _)| v.eq_ignore_ascii_case(word)))
                 else {
                     self.say(&format!(
                         "  Type numbers from 1 to {}, separated by commas.",
@@ -794,5 +829,107 @@ mod tests {
         assert_eq!(std::fs::read(&bad).unwrap(), raw);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn apply_repairs_invalid_highlight_theme_to_dark_plus() {
+        let text = "[highlight]\ntheme = \"nonexistent-theme\"\n";
+        let old = current(text, "dark-plus");
+        let new = old.clone();
+        let out = apply(text, &old, &new).unwrap();
+        assert!(out.contains("theme = \"dark-plus\""), "{out}");
+        assert!(!out.contains("nonexistent-theme"), "{out}");
+
+        // Non-string theme value is also repaired.
+        let bad_type = "[highlight]\ntheme = 123\n";
+        let old = current(bad_type, "dark-plus");
+        let out = apply(bad_type, &old, &old).unwrap();
+        assert!(out.contains("theme = \"dark-plus\""), "{out}");
+
+        // Absent `[highlight].theme` stays absent when keeping `dark-plus`.
+        let empty = "[ui]\nmode = \"auto\"\n";
+        let old = current(empty, "dark-plus");
+        assert_eq!(apply(empty, &old, &old).unwrap(), empty);
+    }
+
+    #[test]
+    fn load_config_text_rejects_non_table_sections_before_prompting() {
+        let dir = crate::testutil::temp_dir("wizard-non-table");
+        for (section, body) in [
+            ("ui", "ui = 3\n"),
+            ("highlight", "highlight = \"dark-plus\"\n"),
+            ("review", "review = []\n"),
+        ] {
+            let file = dir.join(format!("{section}.toml"));
+            std::fs::write(&file, body).unwrap();
+            let err = load_config_text(&file).unwrap_err();
+            assert!(err.contains(&format!("[{section}]")), "{err}");
+            assert!(err.contains("isn't a table"), "{err}");
+        }
+
+        let inline = dir.join("inline.toml");
+        std::fs::write(
+            &inline,
+            "ui = { mode = \"tui\" }\nhighlight = { theme = \"nord\" }\nreview = { order = \"path\" }\n",
+        )
+        .unwrap();
+        assert!(load_config_text(&inline).is_ok());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn choose_and_choose_many_match_uppercase_option_names() {
+        let opts = [("MyAgent", "Custom agent"), ("UpperTwo", "Second agent")];
+
+        let mut out = Vec::new();
+        let mut p = Prompt {
+            input: b"myagent\nMyAgent\n".as_slice(),
+            output: &mut out,
+        };
+        assert_eq!(
+            p.choose("Which?", &opts, "MyAgent").ok().unwrap(),
+            "MyAgent"
+        );
+        assert_eq!(
+            p.choose("Which?", &opts, "MyAgent").ok().unwrap(),
+            "MyAgent"
+        );
+
+        let mut out = Vec::new();
+        let mut p = Prompt {
+            input: b"myagent, UPPERTWO\n".as_slice(),
+            output: &mut out,
+        };
+        assert_eq!(
+            p.choose_many("Which?", &opts, &["MyAgent"]).ok().unwrap(),
+            vec!["MyAgent".to_owned(), "UpperTwo".to_owned()]
+        );
+    }
+
+    #[test]
+    fn setup_chosen_agents_reports_each_failure_once() {
+        let claude = crate::agents::get("claude").unwrap();
+        let codex = crate::agents::get("codex").unwrap();
+
+        let err = setup_chosen_agents(&[claude, codex], false, false, |agent, _, _| {
+            if agent.name == "claude" {
+                Err("permission denied".into())
+            } else {
+                Err("disk full".into())
+            }
+        })
+        .unwrap_err();
+        assert_eq!(
+            err,
+            "claude: permission denied\nverdict setup: codex: disk full"
+        );
+        assert_eq!(err.matches("permission denied").count(), 1);
+        assert_eq!(err.matches("disk full").count(), 1);
+
+        let one_err =
+            setup_chosen_agents(&[claude], false, false, |_, _, _| Err("boom".into())).unwrap_err();
+        assert_eq!(one_err, "claude: boom");
+        assert!(setup_chosen_agents(&[claude, codex], false, false, |_, _, _| Ok(())).is_ok());
     }
 }

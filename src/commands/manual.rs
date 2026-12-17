@@ -213,13 +213,25 @@ pub fn run(opts: Opts) -> Result<(), String> {
         }
     }
     match &picked {
-        Some((_, state)) => {
-            let said = hook_session::deliver(state, &m, &cfg.terminal);
+        Some((id, state)) => {
+            let said = deliver_session_feedback(id, state, &m, &cfg.terminal);
             eprintln!("verdict: {said}");
         }
         None => print!("{m}"),
     }
     Ok(())
+}
+
+/// Reload `id`'s current state before delivering feedback so changes recorded
+/// while the review was open (such as `Event::End`) aren't missed.
+fn deliver_session_feedback(
+    id: &str,
+    fallback: &hook_session::SessionState,
+    feedback: &str,
+    terminal: &[String],
+) -> String {
+    let current = hook_session::load(id).unwrap_or_else(|| fallback.clone());
+    hook_session::deliver(&current, feedback, terminal)
 }
 
 /// Persist the session's `asked` follow-ups from a submitted review `outcome`
@@ -293,6 +305,34 @@ mod tests {
         );
         assert_eq!(msg.as_deref(), Some("please fix"));
         assert_eq!(hook_session::load(&id).unwrap().asked, stale);
+
+        hook_session::remove(&id);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn deliver_session_feedback_reloads_current_state_before_delivering() {
+        let dir = crate::testutil::repo("manual_reload_deliver");
+        let id = format!(
+            "manual-reload-deliver-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        );
+        hook_session::prompt_submit(&id, "claude", &dir, None, "hi");
+        let pre_review = hook_session::load(&id).unwrap();
+        assert!(!pre_review.ended);
+
+        // Session ends while the manual review is open.
+        hook_session::session_end(&id);
+        assert!(hook_session::load(&id).unwrap().ended);
+
+        let said = deliver_session_feedback(&id, &pre_review, "please fix", &["true".into()]);
+        assert!(
+            said.starts_with("resumed session "),
+            "expected resume using reloaded ended=true state, got: {said}"
+        );
 
         hook_session::remove(&id);
         let _ = std::fs::remove_dir_all(&dir);

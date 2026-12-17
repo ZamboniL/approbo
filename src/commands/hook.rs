@@ -132,6 +132,14 @@ impl Hook {
         let Some(args) = self.agent.relayed(command) else {
             return false;
         };
+        if !commit_session_matches(&args, &self.input.session) {
+            if let Some(reply) = self.agent.relay_reply(
+                "verdict: refused `verdict hook --commit` because --session does not match this session",
+            ) {
+                println!("{reply}");
+            }
+            return true;
+        }
         let Ok(exe) = std::env::current_exe() else {
             return false;
         };
@@ -336,6 +344,83 @@ pub fn commit(session: &str, message: &str) -> ExitCode {
     }
 }
 
+/// Whether a relayed command is safe to run for `session`: non-commit commands
+/// always pass, while `verdict hook --commit` must carry a single `--session`
+/// matching `session`.
+fn commit_session_matches(args: &[String], session: &str) -> bool {
+    if args.first().map(String::as_str) != Some("hook") || !args.iter().any(|a| a == "--commit") {
+        return true;
+    }
+    if session.is_empty() {
+        return false;
+    }
+    let mut found: Option<&str> = None;
+    let mut i = 1;
+    while i < args.len() {
+        let a = args[i].as_str();
+        if a == "--" {
+            break;
+        }
+        if matches!(a, "-m" | "--message" | "--agent") {
+            i += 2;
+            continue;
+        }
+        if let Some(s) = a.strip_prefix("--session=") {
+            if found.is_some() {
+                return false;
+            }
+            found = Some(s);
+            i += 1;
+            continue;
+        }
+        if a == "--session" {
+            let Some(s) = args.get(i + 1) else {
+                return false;
+            };
+            if found.is_some() {
+                return false;
+            }
+            found = Some(s.as_str());
+            i += 2;
+            continue;
+        }
+        i += 1;
+    }
+    found == Some(session)
+}
+
+/// `paths` in runs short enough for one command line (matching `git::arg_chunks`).
+fn arg_chunks<'a>(paths: &'a [&'a str]) -> impl Iterator<Item = &'a [&'a str]> {
+    const BUDGET: usize = 24_000;
+    let mut rest = paths;
+    std::iter::from_fn(move || {
+        if rest.is_empty() {
+            return None;
+        }
+        let mut len = 0;
+        let n = rest
+            .iter()
+            .take_while(|p| {
+                len += p.len() + 3;
+                len <= BUDGET
+            })
+            .count()
+            .max(1);
+        let (chunk, tail) = rest.split_at(n);
+        rest = tail;
+        Some(chunk)
+    })
+}
+
+fn git_add_chunks(repo: &Path, paths: &[&str]) -> Result<(), String> {
+    for chunk in arg_chunks(paths) {
+        let mut add = vec!["--literal-pathspecs", "add", "-A", "--"];
+        add.extend_from_slice(chunk);
+        git::run(repo, &add).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
 /// Split `paths` into:
 /// - `to_add`: paths on disk (including dangling symlinks) or currently in the index
 ///   (safe to pass to `git add -A --`, which also unstages staged-then-deleted
@@ -352,19 +437,38 @@ fn known_paths<'a>(
     repo: &Path,
     paths: &'a [String],
 ) -> Result<(Vec<&'a str>, Vec<&'a str>), String> {
-    let mut ls = vec!["ls-files", "-z", "--"];
-    ls.extend(paths.iter().map(String::as_str));
-    let out = git::run(repo, &ls).map_err(|e| e.to_string())?;
-    let indexed: std::collections::HashSet<&[u8]> =
-        out.split(|&b| b == 0).filter(|s| !s.is_empty()).collect();
+    let path_strs: Vec<&'a str> = paths.iter().map(String::as_str).collect();
+    let mut indexed: std::collections::HashSet<Vec<u8>> = std::collections::HashSet::new();
+    let mut in_head: std::collections::HashSet<Vec<u8>> = std::collections::HashSet::new();
+    for chunk in arg_chunks(&path_strs) {
+        let mut ls = vec!["--literal-pathspecs", "ls-files", "-z", "--"];
+        ls.extend_from_slice(chunk);
+        let out = git::run(repo, &ls).map_err(|e| e.to_string())?;
+        indexed.extend(
+            out.split(|&b| b == 0)
+                .filter(|s| !s.is_empty())
+                .map(|s| s.to_vec()),
+        );
 
-    let mut head_ls = vec!["ls-tree", "-r", "--name-only", "-z", "HEAD", "--"];
-    head_ls.extend(paths.iter().map(String::as_str));
-    let head_out = git::run(repo, &head_ls).unwrap_or_default();
-    let in_head: std::collections::HashSet<&[u8]> = head_out
-        .split(|&b| b == 0)
-        .filter(|s| !s.is_empty())
-        .collect();
+        let mut head_ls = vec![
+            "--literal-pathspecs",
+            "ls-tree",
+            "-r",
+            "--name-only",
+            "-z",
+            "HEAD",
+            "--",
+        ];
+        head_ls.extend_from_slice(chunk);
+        if let Ok(head_out) = git::run(repo, &head_ls) {
+            in_head.extend(
+                head_out
+                    .split(|&b| b == 0)
+                    .filter(|s| !s.is_empty())
+                    .map(|s| s.to_vec()),
+            );
+        }
+    }
 
     let mut to_add = Vec::new();
     let mut to_commit = Vec::new();
@@ -387,10 +491,21 @@ fn try_commit(session: &str, message: &str) -> Result<Vec<String>, String> {
         return Err("the commit message is empty".into());
     }
     let files = hook_session::commit_files(session)?;
+    try_commit_files(session, message, &files)
+}
+
+fn try_commit_files(
+    session: &str,
+    message: &str,
+    files: &[PathBuf],
+) -> Result<Vec<String>, String> {
+    if message.trim().is_empty() {
+        return Err("the commit message is empty".into());
+    }
     // Group the files by repository; a deleted file's repository is its directory's.
     let mut repos: std::collections::BTreeMap<PathBuf, Vec<String>> = Default::default();
     let mut outside = Vec::new();
-    for f in &files {
+    for f in files {
         let dir = f.ancestors().skip(1).find(|d| d.is_dir());
         let root = dir
             .and_then(git::toplevel)
@@ -417,28 +532,69 @@ fn try_commit(session: &str, message: &str) -> Result<Vec<String>, String> {
     let mut any = false;
     for (repo, paths) in &repos {
         let (to_add, refs) = known_paths(repo, paths)?;
+        let refs_set: std::collections::HashSet<&str> = refs.iter().copied().collect();
+        let unstage_only: Vec<&str> = to_add
+            .iter()
+            .copied()
+            .filter(|p| !refs_set.contains(p))
+            .collect();
         if refs.is_empty() {
+            if !unstage_only.is_empty() {
+                git_add_chunks(repo, &unstage_only)?;
+            }
             continue;
         }
-        let mut status = vec!["status", "--porcelain", "--"];
-        status.extend(&refs);
-        let st = git::run(repo, &status).map_err(|e| e.to_string())?;
-        if st.trim_ascii().is_empty() {
+        let mut dirty = false;
+        for chunk in arg_chunks(&refs) {
+            let mut status = vec!["--literal-pathspecs", "status", "--porcelain", "--"];
+            status.extend_from_slice(chunk);
+            let st = git::run(repo, &status).map_err(|e| e.to_string())?;
+            if !st.trim_ascii().is_empty() {
+                dirty = true;
+                break;
+            }
+        }
+        if !dirty {
+            if !unstage_only.is_empty() {
+                git_add_chunks(repo, &unstage_only)?;
+            }
             continue;
         }
         if !to_add.is_empty() {
-            let mut add = vec!["add", "-A", "--"];
-            add.extend(&to_add);
-            git::run(repo, &add).map_err(|e| e.to_string())?;
+            git_add_chunks(repo, &to_add)?;
         }
         // Only these paths: whatever else is staged stays staged. Git's own hooks run.
-        let out = std::process::Command::new("git")
+        let mut pathspec = Vec::new();
+        for p in &refs {
+            pathspec.extend_from_slice(p.as_bytes());
+            pathspec.push(0);
+        }
+        let mut child = std::process::Command::new("git")
             .arg("-C")
             .arg(repo)
-            .args(["commit", "-q", "-m", message, "--"])
-            .args(&refs)
-            .output()
+            .args([
+                "--literal-pathspecs",
+                "commit",
+                "-q",
+                "-m",
+                message,
+                "--pathspec-from-file=-",
+                "--pathspec-file-nul",
+            ])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
             .map_err(|e| format!("could not run git: {e}"))?;
+        let mut stdin = child.stdin.take().expect("stdin is piped");
+        let writer = std::thread::spawn(move || {
+            use std::io::Write;
+            let _ = stdin.write_all(&pathspec);
+        });
+        let out = child
+            .wait_with_output()
+            .map_err(|e| format!("could not run git: {e}"))?;
+        let _ = writer.join();
         if !out.status.success() {
             return Err(format!(
                 "git commit failed in {}:\n{}{}",
@@ -471,6 +627,20 @@ fn try_commit(session: &str, message: &str) -> Result<Vec<String>, String> {
     Ok(done)
 }
 
+/// Normalize a working-tree file path without dereferencing a symlink at the
+/// final component.
+fn normalize_file_path(path: &Path) -> PathBuf {
+    if let (Some(parent), Some(name)) = (path.parent(), path.file_name()) {
+        let parent = if parent.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            parent
+        };
+        return hook_session::normalize_path(parent).join(name);
+    }
+    hook_session::normalize_path(path)
+}
+
 /// Load agent notes for `files` in `session`, resolving each file to its own git
 /// repository when `display_map` spans multiple repositories and remapping
 /// repo-relative note paths to match `FileDiff.path`.
@@ -485,27 +655,30 @@ fn load_gate_notes(
         std::collections::HashMap<String, String>,
     > = Default::default();
     for file in files {
-        let Some(abs_str) = display_map.get(&file.path) else {
-            continue;
-        };
-        let abs = hook_session::normalize_path(Path::new(abs_str));
-        let Some(repo_root) = abs
-            .ancestors()
-            .skip(1)
-            .find(|d| d.is_dir())
-            .and_then(git::toplevel)
-            .map(|r| hook_session::normalize_path(&r))
-        else {
-            continue;
-        };
-        let Ok(rel) = abs.strip_prefix(&repo_root) else {
-            continue;
-        };
-        let rel = rel.to_string_lossy().replace('\\', "/");
-        per_repo
-            .entry(repo_root)
-            .or_default()
-            .insert(rel, file.path.clone());
+        for display in std::iter::once(&file.path).chain(file.old_path.iter()) {
+            let Some(abs_str) = display_map.get(display) else {
+                continue;
+            };
+            let abs = normalize_file_path(Path::new(abs_str));
+            let Some(repo_root) = abs
+                .ancestors()
+                .skip(1)
+                .find(|d| d.is_dir())
+                .and_then(git::toplevel)
+                .map(|r| hook_session::normalize_path(&r))
+            else {
+                continue;
+            };
+            let Ok(rel) = abs.strip_prefix(&repo_root) else {
+                continue;
+            };
+            let rel = rel.to_string_lossy().replace('\\', "/");
+            per_repo
+                .entry(repo_root)
+                .or_default()
+                .entry(rel)
+                .or_insert_with(|| display.clone());
+        }
     }
     if per_repo.is_empty() {
         return crate::notes::Live::new(review_root, crate::notes::NoteFile::default())
@@ -807,5 +980,245 @@ mod tests {
         assert_eq!(gate_message(&ws, session, &files, &display_map, &cfg), None);
 
         let _ = std::fs::remove_dir_all(&ws);
+    }
+
+    #[test]
+    fn commits_glob_metacharacter_paths_and_large_batches() {
+        let dir = repo("hook_literal_pathspecs_and_chunks");
+        let bracketed = "app/users/[id]/page.tsx";
+        std::fs::create_dir_all(dir.join("app/users/[id]")).unwrap();
+        std::fs::write(dir.join(bracketed), "export default function Page() {}\n").unwrap();
+        git(&dir, &["add", "-A"]);
+        git(&dir, &["commit", "-qm", "base"]);
+
+        // Modify the bracketed path and create enough long paths to exceed the 24 KB chunk budget.
+        std::fs::write(
+            dir.join(bracketed),
+            "export default function Page() { return 1; }\n",
+        )
+        .unwrap();
+        let long_dir = "deep/".repeat(20);
+        std::fs::create_dir_all(dir.join(&long_dir)).unwrap();
+        let mut paths = vec![bracketed.to_owned()];
+        for i in 0..260 {
+            let rel = format!("{long_dir}file_{i:03}.txt");
+            std::fs::write(dir.join(&rel), format!("{i}\n")).unwrap();
+            paths.push(rel);
+        }
+
+        let (to_add, to_commit) = known_paths(&dir, &paths).unwrap();
+        assert_eq!(to_add.len(), paths.len());
+        assert_eq!(to_commit.len(), paths.len());
+
+        let abs_files: Vec<PathBuf> = paths.iter().map(|p| dir.join(p)).collect();
+        let out = try_commit_files(
+            "glob-chunk-sess",
+            "commit brackets and many files",
+            &abs_files,
+        )
+        .unwrap();
+        assert!(
+            out.iter().any(|l| l.contains("committed 261 file(s)")),
+            "{out:?}"
+        );
+        let st = crate::git::run(&dir, &["status", "--porcelain"]).unwrap();
+        assert!(
+            st.trim_ascii().is_empty(),
+            "expected clean status, got: {}",
+            String::from_utf8_lossy(&st)
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn try_commit_unstages_staged_then_deleted_untracked_files() {
+        let dir = repo("hook_try_commit_staged_deleted");
+        std::fs::write(dir.join("kept.rs"), "fn main() {}\n").unwrap();
+        git(&dir, &["add", "-A"]);
+        git(&dir, &["commit", "-qm", "base"]);
+
+        // Case 1: Only a staged-then-deleted untracked file (`refs` is empty).
+        std::fs::write(dir.join("ephemeral.rs"), "temp\n").unwrap();
+        git(&dir, &["add", "ephemeral.rs"]);
+        std::fs::remove_file(dir.join("ephemeral.rs")).unwrap();
+
+        let out = try_commit_files("ephemeral-only", "msg", &[dir.join("ephemeral.rs")]).unwrap();
+        assert!(
+            out.iter().any(|l| l.contains("nothing to commit")),
+            "{out:?}"
+        );
+        let st = crate::git::run(&dir, &["status", "--porcelain"]).unwrap();
+        assert!(
+            st.trim_ascii().is_empty(),
+            "expected ephemeral.rs to be unstaged, got: {}",
+            String::from_utf8_lossy(&st)
+        );
+
+        // Case 2: `kept.rs` is clean (`refs` non-empty, `status` empty) alongside staged-then-deleted `ephemeral.rs`.
+        std::fs::write(dir.join("ephemeral.rs"), "temp\n").unwrap();
+        git(&dir, &["add", "ephemeral.rs"]);
+        std::fs::remove_file(dir.join("ephemeral.rs")).unwrap();
+
+        try_commit_files(
+            "ephemeral-plus-clean",
+            "msg",
+            &[dir.join("kept.rs"), dir.join("ephemeral.rs")],
+        )
+        .unwrap();
+        let st = crate::git::run(&dir, &["status", "--porcelain"]).unwrap();
+        assert!(
+            st.trim_ascii().is_empty(),
+            "expected ephemeral.rs to be unstaged when kept.rs is clean, got: {}",
+            String::from_utf8_lossy(&st)
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn load_gate_notes_preserves_symlinks_and_rename_old_path_notes() {
+        let ws = crate::testutil::temp_dir("hook_gate_symlink_rename");
+        let repo_dir = ws.join("repo");
+        std::fs::create_dir_all(repo_dir.join("src")).unwrap();
+        git(&repo_dir, &["init", "-q", "-b", "main"]);
+        git(&repo_dir, &["config", "user.email", "t@t"]);
+        git(&repo_dir, &["config", "user.name", "t"]);
+        std::fs::write(repo_dir.join("README.md"), "init\n").unwrap();
+        git(&repo_dir, &["add", "-A"]);
+        git(&repo_dir, &["commit", "-qm", "init"]);
+
+        // Outside file pointed to by a symlink inside the repo.
+        let outside = ws.join("outside.rs");
+        let flagged = "#[test]\n#[ignore]\nfn skipped() {}\n";
+        std::fs::write(&outside, flagged).unwrap();
+        let link_path = repo_dir.join("src/link.rs");
+        std::os::unix::fs::symlink(&outside, &link_path).unwrap();
+
+        // Renamed file where the note was recorded on `old_path`.
+        let new_file = repo_dir.join("src/new_name.rs");
+        std::fs::write(&new_file, flagged).unwrap();
+
+        let files = vec![
+            crate::diff::build_file(crate::diff::Versions {
+                path: "src/link.rs".into(),
+                old_path: None,
+                status: crate::git::Status::Untracked,
+                mode: crate::git::Mode::Symlink,
+                old_mode: None,
+                old: Vec::new(),
+                new: Some(outside.to_string_lossy().as_bytes().to_vec()),
+            })
+            .unwrap(),
+            crate::diff::build_file(crate::diff::Versions {
+                path: "src/new_name.rs".into(),
+                old_path: Some("src/old_name.rs".into()),
+                status: crate::git::Status::Renamed,
+                mode: crate::git::Mode::Regular,
+                old_mode: Some(crate::git::Mode::Regular),
+                old: flagged.as_bytes().to_vec(),
+                new: Some(flagged.as_bytes().to_vec()),
+            })
+            .unwrap(),
+        ];
+        let mut display_map = std::collections::BTreeMap::new();
+        display_map.insert(
+            "src/link.rs".into(),
+            link_path.to_string_lossy().into_owned(),
+        );
+        display_map.insert(
+            "src/new_name.rs".into(),
+            new_file.to_string_lossy().into_owned(),
+        );
+        display_map.insert(
+            "src/old_name.rs".into(),
+            repo_dir
+                .join("src/old_name.rs")
+                .to_string_lossy()
+                .into_owned(),
+        );
+
+        let session = "symlink-rename-gate-sess";
+        crate::notes::update(&repo_dir, |nf| {
+            nf.set_file_summary("src/link.rs", "Symlink note");
+            nf.set_file_summary("src/old_name.rs", "Note anchored on old rename path");
+        })
+        .unwrap();
+
+        let loaded = load_gate_notes(&repo_dir, session, &files, &display_map);
+        let paths: Vec<&str> = loaded.files.iter().map(|f| f.path.as_str()).collect();
+        assert!(paths.contains(&"src/link.rs"), "{paths:?}");
+        assert!(paths.contains(&"src/old_name.rs"), "{paths:?}");
+
+        let cfg = config::ReviewConfig {
+            gate: config::GateLevel::High,
+            gate_max_bounces: 1,
+            ..config::ReviewConfig::default()
+        };
+        assert_eq!(
+            gate_message(&repo_dir, session, &files, &display_map, &cfg),
+            None
+        );
+
+        let _ = std::fs::remove_dir_all(&ws);
+    }
+
+    #[test]
+    fn relay_verifies_commit_session_matches_hook_session() {
+        let s = |v: &[&str]| v.iter().map(|x| (*x).to_owned()).collect::<Vec<_>>();
+        assert!(commit_session_matches(
+            &s(&["hook", "--commit", "--session", "s1", "-m", "msg"]),
+            "s1"
+        ));
+        assert!(commit_session_matches(
+            &s(&["hook", "--commit", "--session=s1", "-m", "msg"]),
+            "s1"
+        ));
+        assert!(commit_session_matches(
+            &s(&["hook", "--commit", "--session", "s1", "-m", "--session"]),
+            "s1"
+        ));
+        assert!(!commit_session_matches(
+            &s(&["hook", "--commit", "--session", "s2", "-m", "msg"]),
+            "s1"
+        ));
+        assert!(!commit_session_matches(
+            &s(&["hook", "--commit", "--session=s2", "-m", "msg"]),
+            "s1"
+        ));
+        assert!(!commit_session_matches(
+            &s(&["hook", "--commit", "-m", "msg"]),
+            "s1"
+        ));
+        assert!(!commit_session_matches(
+            &s(&[
+                "hook",
+                "--commit",
+                "--session",
+                "s1",
+                "--session",
+                "s2",
+                "-m",
+                "msg"
+            ]),
+            "s1"
+        ));
+        assert!(commit_session_matches(&s(&["note", "a.rs:1", "hi"]), "s1"));
+
+        let h = Hook {
+            agent: crate::agents::get("codex").unwrap(),
+            input: HookInput {
+                event: Event::PreTool,
+                session: "s1".into(),
+                cwd: PathBuf::from("."),
+                transcript: None,
+                prompt: String::new(),
+                tool: Tool::Shell(
+                    "verdict hook --commit --session other-session -m \"steal\"".into(),
+                ),
+                last_message: None,
+            },
+        };
+        assert!(h.relay());
     }
 }

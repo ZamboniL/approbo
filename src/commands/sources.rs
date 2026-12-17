@@ -161,7 +161,11 @@ pub fn parse_pr(spec: &str) -> Result<PrRef, String> {
         let rest = rest.split(['?', '#']).next().unwrap_or(rest);
         let parts: Vec<&str> = rest.trim_end_matches('/').split('/').collect();
         // host/owner/repo/pull/N[/files...] or host/owner/repo/merge_requests/N
-        if parts.len() >= 5 && (parts[3] == "pull" || parts[3] == "merge_requests") {
+        if parts.len() >= 5
+            && (parts[3] == "pull" || parts[3] == "merge_requests")
+            && !parts[..3].iter().any(|s| s.is_empty())
+            && !parts[0].chars().any(char::is_whitespace)
+        {
             return Ok(PrRef {
                 number: parts[4].parse().map_err(|_| bad())?,
                 slug: Some(format!("{}/{}", parts[1], parts[2])),
@@ -173,6 +177,9 @@ pub fn parse_pr(spec: &str) -> Result<PrRef, String> {
         if let Some(i) = parts.iter().position(|p| *p == "merge_requests")
             && i >= 3
             && parts.get(i - 1) == Some(&"-")
+            && !parts[0].is_empty()
+            && !parts[0].chars().any(char::is_whitespace)
+            && !parts[1..i - 1].iter().any(|s| s.is_empty())
         {
             return Ok(PrRef {
                 number: parts
@@ -188,14 +195,27 @@ pub fn parse_pr(spec: &str) -> Result<PrRef, String> {
         return Err(bad());
     }
     match spec.rsplit_once('#') {
-        Some((slug, n)) if !slug.is_empty() => Ok(PrRef {
-            number: n.parse().map_err(|_| bad())?,
-            slug: Some(slug.to_owned()),
-            host: None,
-            gitlab: false,
-        }),
+        Some((slug, n)) if !slug.is_empty() => {
+            if !slug.contains('/')
+                || slug.split('/').any(str::is_empty)
+                || slug.chars().any(char::is_whitespace)
+                || slug.contains('#')
+            {
+                return Err(bad());
+            }
+            Ok(PrRef {
+                number: n.parse().map_err(|_| bad())?,
+                slug: Some(slug.to_owned()),
+                host: None,
+                gitlab: false,
+            })
+        }
         _ => Ok(PrRef {
-            number: spec.trim_start_matches('#').parse().map_err(|_| bad())?,
+            number: spec
+                .strip_prefix('#')
+                .unwrap_or(spec)
+                .parse()
+                .map_err(|_| bad())?,
             slug: None,
             host: None,
             gitlab: false,
@@ -203,11 +223,11 @@ pub fn parse_pr(spec: &str) -> Result<PrRef, String> {
     }
 }
 
-/// `owner/repo` from a remote URL (`git@github.com:o/r.git`, `https://github.com/o/r`).
+/// `(host, owner/repo)` from a remote URL (`git@github.com:o/r.git`, `https://github.com/o/r`).
 /// `None` for a local path, which has no repository to name.
-fn slug_of(url: &str) -> Option<String> {
+fn host_and_slug(url: &str) -> Option<(String, String)> {
     let url = url.trim().trim_end_matches('/').trim_end_matches(".git");
-    let (host, path) = if let Some(i) = url.find("://") {
+    let (host_raw, path) = if let Some(i) = url.find("://") {
         let rest = &url[i + 3..];
         let j = rest.find('/')?;
         (&rest[..j], &rest[j + 1..])
@@ -215,24 +235,79 @@ fn slug_of(url: &str) -> Option<String> {
         let i = url.find(':')?;
         (&url[..i], &url[i + 1..])
     };
+    let host = host_raw.split_once('@').map_or(host_raw, |(_, h)| h);
     // `file:///srv/repo` has no host, `C:\repo` is a drive letter, and git
     // reads `./a:b` as a path because of the slash before the colon.
-    let local = host.len() < 2 || host.contains(['/', '\\']) || path.contains('\\');
-    (!local && !path.is_empty()).then(|| path.to_owned())
+    let local = host_raw.len() < 2
+        || host.is_empty()
+        || host_raw.contains(['/', '\\'])
+        || path.contains('\\');
+    (!local && !path.is_empty()).then(|| (host.to_owned(), path.to_owned()))
+}
+
+#[cfg(test)]
+fn slug_of(url: &str) -> Option<String> {
+    host_and_slug(url).map(|(_, slug)| slug)
+}
+
+fn split_host_port(host: &str) -> (&str, Option<&str>) {
+    let host = host.split_once('@').map_or(host, |(_, h)| h);
+    if host.starts_with('[') {
+        host.split_once("]:")
+            .map_or((host, None), |(h, p)| (h, Some(p)))
+    } else {
+        host.rsplit_once(':')
+            .map_or((host, None), |(h, p)| (h, Some(p)))
+    }
+}
+
+fn hosts_match(a: &str, b: &str) -> bool {
+    let (h1, p1) = split_host_port(a);
+    let (h2, p2) = split_host_port(b);
+    h1.eq_ignore_ascii_case(h2)
+        && match (p1, p2) {
+            (Some(x), Some(y)) => x == y,
+            _ => true,
+        }
 }
 
 fn remotes(repo: &Path) -> Vec<(String, String)> {
     let out = git::run(repo, &["remote", "-v"]).unwrap_or_default();
     let mut v: Vec<(String, String)> = String::from_utf8_lossy(&out)
         .lines()
-        .filter(|l| l.ends_with("(fetch)"))
-        .filter_map(|l| {
-            let mut p = l.split_whitespace();
-            Some((p.next()?.to_owned(), p.next()?.to_owned()))
-        })
+        .filter_map(|l| l.strip_suffix(" (fetch)")?.split_once('\t'))
+        .map(|(name, url)| (name.to_owned(), url.to_owned()))
         .collect();
     v.dedup();
     v
+}
+
+fn select_remote(r: &PrRef, all: &[(String, String)]) -> Result<String, String> {
+    match &r.slug {
+        Some(slug) => Ok(all
+            .iter()
+            .find(|(_, url)| {
+                host_and_slug(url).is_some_and(|(h, s)| {
+                    s == *slug
+                        && r.host
+                            .as_deref()
+                            .is_none_or(|pr_host| hosts_match(pr_host, &h))
+                })
+            })
+            .map(|(n, _)| n.clone())
+            .unwrap_or_else(|| {
+                format!(
+                    "https://{}/{slug}.git",
+                    r.host.as_deref().unwrap_or("github.com")
+                )
+            })),
+        None => all
+            .iter()
+            .find(|(n, _)| n == "origin")
+            .or(all.first())
+            .map(|(n, _)| n.clone())
+            .ok_or_else(|| "this repository has no remote to fetch the pull request from".into()),
+    }
 }
 
 /// The pull request's base branch, from `gh` when it's installed and signed in.
@@ -272,25 +347,8 @@ pub fn pr(
 ) -> Result<(Source, Option<crate::github::Target>), String> {
     let r = parse_pr(spec)?;
     let all = remotes(repo);
-    // The remote for this repository: the one whose URL names it, else origin.
-    let remote = match &r.slug {
-        Some(slug) => all
-            .iter()
-            .find(|(_, url)| slug_of(url).as_deref() == Some(slug.as_str()))
-            .map(|(n, _)| n.clone())
-            .unwrap_or_else(|| {
-                format!(
-                    "https://{}/{slug}.git",
-                    r.host.as_deref().unwrap_or("github.com")
-                )
-            }),
-        None => all
-            .iter()
-            .find(|(n, _)| n == "origin")
-            .or(all.first())
-            .map(|(n, _)| n.clone())
-            .ok_or("this repository has no remote to fetch the pull request from")?,
-    };
+    // The remote for this repository: the one whose URL names it (and host), else origin.
+    let remote = select_remote(&r, &all)?;
     let gitlab = is_gitlab(&r, &remote, &all);
     let refspec = if gitlab {
         format!("refs/merge-requests/{}/head", r.number)
@@ -334,15 +392,25 @@ pub fn pr(
         None => format!("pull request #{}", r.number),
     };
     // Where a review would be posted: the slug given, or the remote's.
-    let slug = r.slug.clone().or_else(|| {
-        all.iter()
-            .find(|(n, _)| *n == remote)
-            .and_then(|(_, u)| slug_of(u))
-    });
+    let remote_info = all
+        .iter()
+        .find(|(n, _)| *n == remote)
+        .and_then(|(_, u)| host_and_slug(u));
+    let slug = r
+        .slug
+        .clone()
+        .or_else(|| remote_info.as_ref().map(|(_, s)| s.clone()));
+    let host = r
+        .host
+        .clone()
+        .or_else(|| remote_info.map(|(h, _)| h))
+        .map(|h| split_host_port(&h).0.to_owned())
+        .filter(|h| !h.eq_ignore_ascii_case("github.com"));
     let github = slug.filter(|_| !gitlab).map(|slug| crate::github::Target {
         slug,
         number: r.number,
         commit: head.clone(),
+        host,
     });
     Ok((
         Source::Range {
@@ -569,14 +637,23 @@ pub fn page_text(head: &[u8], rest: Option<&mut dyn Read>) -> Result<(), String>
     page_with(&text_pager(), head, rest)
 }
 
+#[cfg(any(windows, test))]
+fn windows_pager_raw_arg(pick: &str) -> String {
+    let pick = if pick.trim().is_empty() { "more" } else { pick };
+    format!("\"{pick}\"")
+}
+
 fn page_with(pick: &str, head: &[u8], rest: Option<&mut dyn Read>) -> Result<(), String> {
     use std::io::Write;
-    let mut cmd = if cfg!(windows) {
-        let mut parts = pick.split_whitespace();
-        let mut c = Command::new(parts.next().unwrap_or("more"));
-        c.args(parts);
+    #[cfg(windows)]
+    let mut cmd = {
+        use std::os::windows::process::CommandExt;
+        let mut c = Command::new("cmd");
+        c.args(["/S", "/C"]).raw_arg(windows_pager_raw_arg(pick));
         c
-    } else {
+    };
+    #[cfg(not(windows))]
+    let mut cmd = {
         let mut c = Command::new("sh");
         c.args(["-c", pick]);
         c
@@ -871,5 +948,63 @@ mod tests {
             }
             other => panic!("expected Text, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn windows_pager_raw_arg_preserves_quoted_paths_and_flags() {
+        assert_eq!(
+            windows_pager_raw_arg(r#""C:\Program Files\Git\usr\bin\less.exe" -R"#),
+            r#"""C:\Program Files\Git\usr\bin\less.exe" -R""#
+        );
+        assert_eq!(windows_pager_raw_arg("more"), "\"more\"");
+        assert_eq!(windows_pager_raw_arg("   "), "\"more\"");
+    }
+
+    #[test]
+    fn pr_rejects_empty_segments_and_selects_remote_by_host_and_handles_spaces() {
+        for bad in [
+            "https:///owner/repo/pull/1",
+            "https://github.com//repo/pull/1",
+            "https://github.com/owner//pull/1",
+            "https://gitlab.com/group//repo/-/merge_requests/5",
+            "https://gitlab.com///-/merge_requests/5",
+            "/repo#12",
+            "owner/#12",
+            "owner//repo#12",
+            "##12",
+        ] {
+            assert!(parse_pr(bad).is_err(), "expected error for {bad}");
+        }
+
+        let remotes_list = vec![
+            (
+                "origin".to_owned(),
+                "https://github.com/team/app.git".to_owned(),
+            ),
+            (
+                "gl".to_owned(),
+                "https://gitlab.example.com/team/app.git".to_owned(),
+            ),
+        ];
+        let gl_pr = parse_pr("https://gitlab.example.com/team/app/-/merge_requests/5").unwrap();
+        assert_eq!(select_remote(&gl_pr, &remotes_list).unwrap(), "gl");
+
+        let other_pr = parse_pr("https://git.other.com/team/app/pull/5").unwrap();
+        assert_eq!(
+            select_remote(&other_pr, &remotes_list).unwrap(),
+            "https://git.other.com/team/app.git"
+        );
+
+        let dir = testutil::repo("remotes-with-spaces");
+        let space_remote = "/tmp/my remote repo/up";
+        git(&dir, &["remote", "add", "upstream", space_remote]);
+        let found = remotes(&dir);
+        assert!(
+            found
+                .iter()
+                .any(|(name, url)| name == "upstream" && url == space_remote),
+            "expected remote URL with spaces intact, got: {found:?}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
