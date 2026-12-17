@@ -95,6 +95,9 @@ pub struct SessionState {
     /// Temporary snapshots taken on `PreToolUse(Bash)` and consumed on `PostToolUse(Bash)`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub bash_pre: BTreeMap<String, PreBashRepo>,
+    /// Number of active `Bash` tool calls (`PreToolUse` minus `PostToolUse`).
+    #[serde(default)]
+    pub bash_active: usize,
     /// Display path (from the last opened review) -> normalized abs path.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub display_map: BTreeMap<String, String>,
@@ -175,8 +178,19 @@ impl SessionState {
     }
 
     fn note_repo(&mut self, dir: &Path) {
+        self.note_repo_with_home(dir, normalized_home().as_deref());
+    }
+
+    fn note_repo_with_home(&mut self, dir: &Path, home: Option<&Path>) {
+        if is_ignored_path_with_home(&normalize_path(dir), home) {
+            return;
+        }
         if let Some(root) = git::toplevel(dir) {
-            let key = path_key(&normalize_path(&root));
+            let norm_root = normalize_path(&root);
+            if is_ignored_path_with_home(&norm_root, home) {
+                return;
+            }
+            let key = path_key(&norm_root);
             if !self.repos.contains(&key) {
                 self.repos.push(key);
             }
@@ -190,8 +204,14 @@ impl SessionState {
         Ok(id)
     }
 
-    fn snapshot_disk(&mut self, sdir: &Path, abs: &Path, exec_bit: bool) -> FileBaseline {
-        match read_disk_file(abs, None, exec_bit) {
+    fn snapshot_disk(
+        &mut self,
+        sdir: &Path,
+        abs: &Path,
+        exec_bit: bool,
+        stored: Option<&[u8]>,
+    ) -> FileBaseline {
+        match read_disk_file(abs, None, exec_bit, stored) {
             Some((mode, bytes)) => {
                 let blob = self.alloc_blob(sdir, &bytes).ok();
                 FileBaseline {
@@ -214,8 +234,12 @@ pub fn root_dir() -> PathBuf {
     crate::highlight::config_dir().join("sessions")
 }
 
+fn session_dir_in(root: &Path, id: &str) -> Option<PathBuf> {
+    Some(root.join(session::safe_id(id)?))
+}
+
 fn session_dir(id: &str) -> Option<PathBuf> {
-    Some(root_dir().join(session::safe_id(id)?))
+    session_dir_in(&root_dir(), id)
 }
 
 fn state_path(sdir: &Path) -> PathBuf {
@@ -235,11 +259,14 @@ fn read_blob(sdir: &Path, b: &FileBaseline) -> Vec<u8> {
         .unwrap_or_default()
 }
 
+fn load_in(sdir: &Path) -> Option<SessionState> {
+    let text = std::fs::read_to_string(state_path(sdir)).ok()?;
+    serde_json::from_str(&text).ok()
+}
+
 /// Load a session's state, if it exists.
 pub fn load(id: &str) -> Option<SessionState> {
-    let sdir = session_dir(id)?;
-    let text = std::fs::read_to_string(state_path(&sdir)).ok()?;
-    serde_json::from_str(&text).ok()
+    load_in(&session_dir(id)?)
 }
 
 fn save(sdir: &Path, state: &SessionState) {
@@ -337,8 +364,43 @@ fn path_key(p: &Path) -> String {
     p.to_string_lossy().into_owned()
 }
 
+/// Returns true if `path` exists as a regular file (not a directory or symlink).
+fn is_regular_file(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|m| !m.is_dir() && !m.file_type().is_symlink())
+}
+
+/// Working-tree files among `paths` whose git-stored form differs from disk bytes
+/// (e.g. `core.autocrlf`, `eol` attributes, or clean filters), mapped to their stored bytes.
+fn stored_forms(repo: &Path, paths: &[&str]) -> HashMap<String, Vec<u8>> {
+    if paths.is_empty() {
+        return HashMap::new();
+    }
+    let Ok((raw, stored)) = git::hash_files_both(repo, paths) else {
+        return HashMap::new();
+    };
+    let (converted, oids): (Vec<&str>, Vec<&str>) = paths
+        .iter()
+        .zip(raw.iter().zip(&stored))
+        .filter(|(_, (r, s))| r != s)
+        .map(|(p, (_, s))| (*p, s.as_str()))
+        .unzip();
+    if converted.is_empty() {
+        return HashMap::new();
+    }
+    let Ok(blobs) = git::blobs(repo, &oids) else {
+        return HashMap::new();
+    };
+    converted.into_iter().map(String::from).zip(blobs).collect()
+}
+
 /// Read a regular file or symlink from disk. Returns `None` for missing paths or directories.
-fn read_disk_file(path: &Path, tracked: Option<Mode>, exec_bit: bool) -> Option<(Mode, Vec<u8>)> {
+/// When `stored` is provided for a regular file, uses those normalized git-stored bytes.
+fn read_disk_file(
+    path: &Path,
+    tracked: Option<Mode>,
+    exec_bit: bool,
+    stored: Option<&[u8]>,
+) -> Option<(Mode, Vec<u8>)> {
     let meta = std::fs::symlink_metadata(path).ok()?;
     if meta.is_dir() {
         return None;
@@ -347,7 +409,10 @@ fn read_disk_file(path: &Path, tracked: Option<Mode>, exec_bit: bool) -> Option<
         let bytes = git::link_target(path)?;
         return Some((Mode::Symlink, bytes));
     }
-    let bytes = std::fs::read(path).ok()?;
+    let bytes = match stored {
+        Some(b) => b.to_vec(),
+        None => std::fs::read(path).ok()?,
+    };
     let mode = git::worktree_mode(&meta, tracked, exec_bit);
     Some((mode, bytes))
 }
@@ -373,24 +438,61 @@ fn gc_blobs(sdir: &Path, state: &SessionState) {
     }
 }
 
-/// Remove session directories older than [`MAX_AGE`].
-fn prune_old_sessions() {
-    let Ok(entries) = std::fs::read_dir(root_dir()) else {
+fn session_mtime(path: &Path, entry: &std::fs::DirEntry) -> Option<SystemTime> {
+    let state_mtime = std::fs::metadata(state_path(path))
+        .and_then(|m| m.modified())
+        .ok();
+    let pending_mtime = std::fs::metadata(path.join("pending.md"))
+        .and_then(|m| m.modified())
+        .ok();
+    match (state_mtime, pending_mtime) {
+        (Some(a), Some(b)) => Some(a.max(b)),
+        (a, b) => a.or(b),
+    }
+    .or_else(|| entry.metadata().and_then(|m| m.modified()).ok())
+}
+
+fn is_expired(mtime: Option<SystemTime>, now: SystemTime) -> bool {
+    mtime.is_some_and(|t| now.duration_since(t).is_ok_and(|d| d > MAX_AGE))
+}
+
+/// Remove session directories in `active_sdir`'s parent older than [`MAX_AGE`],
+/// skipping `active_sdir` itself, sessions with recent `pending.md`, or locked sessions.
+fn prune_old_sessions(active_sdir: &Path) {
+    let Some(sessions_root) = active_sdir.parent() else {
+        return;
+    };
+    let Ok(entries) = std::fs::read_dir(sessions_root) else {
         return;
     };
     let now = SystemTime::now();
     for e in entries.flatten() {
         let path = e.path();
-        if !path.is_dir() {
+        if path == active_sdir || !path.is_dir() {
             continue;
         }
-        let mtime = std::fs::metadata(state_path(&path))
-            .or_else(|_| e.metadata())
-            .and_then(|m| m.modified())
-            .ok();
-        if mtime.is_some_and(|t| now.duration_since(t).is_ok_and(|d| d > MAX_AGE)) {
-            let _ = std::fs::remove_dir_all(&path);
+        if !is_expired(session_mtime(&path, &e), now) {
+            continue;
         }
+        let lock_path = path.join("state.lock");
+        let Ok(lock_file) = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&lock_path)
+        else {
+            continue;
+        };
+        if lock_file.try_lock().is_err() {
+            continue;
+        }
+        if !is_expired(session_mtime(&path, &e), SystemTime::now()) {
+            continue;
+        }
+        #[cfg(windows)]
+        drop(lock_file);
+        let _ = std::fs::remove_dir_all(&path);
     }
 }
 
@@ -405,10 +507,21 @@ pub fn prompt_submit(
     transcript: Option<&str>,
     prompt: &str,
 ) -> Option<String> {
-    prune_old_sessions();
-    let sdir = session_dir(id)?;
+    prompt_submit_in(&root_dir(), id, agent, cwd, transcript, prompt)
+}
+
+fn prompt_submit_in(
+    root: &Path,
+    id: &str,
+    agent: &str,
+    cwd: &Path,
+    transcript: Option<&str>,
+    prompt: &str,
+) -> Option<String> {
+    let sdir = session_dir_in(root, id)?;
     let _lock = lock_session(&sdir);
-    let mut state = load(id).unwrap_or_else(|| SessionState {
+    prune_old_sessions(&sdir);
+    let mut state = load_in(&sdir).unwrap_or_else(|| SessionState {
         id: id.to_owned(),
         ..Default::default()
     });
@@ -432,9 +545,10 @@ pub fn prompt_submit(
         state.turn_from = transcript.and_then(|t| std::fs::metadata(t).ok().map(|m| m.len()));
         state.turn_touched.clear();
         state.bash_pre.clear();
+        state.bash_active = 0;
         gc_blobs(&sdir, &state);
     }
-    let queued = take_pending(id);
+    let queued = take_pending_in(&sdir);
     let fresh = !continuing && queued.is_none() && !turn::is_review_text(prompt);
     if fresh {
         state.asked.clear();
@@ -552,7 +666,16 @@ pub fn pre_edit(id: &str, cwd: &Path, raw_path: &str) {
     let key = path_key(&abs);
     if !state.files.contains_key(&key) {
         let exec_bit = git::tracks_exec_bit(&root);
-        let base = state.snapshot_disk(&sdir, &abs, exec_bit);
+        let rel = abs.strip_prefix(&root).ok().map(slash_path);
+        let stored = rel
+            .as_deref()
+            .filter(|_| is_regular_file(&abs))
+            .map(|r| stored_forms(&root, &[r]))
+            .unwrap_or_default();
+        let stored_bytes = rel
+            .as_deref()
+            .and_then(|r| stored.get(r).map(Vec::as_slice));
+        let base = state.snapshot_disk(&sdir, &abs, exec_bit, stored_bytes);
         state.files.insert(key.clone(), base);
     }
     state.committable.insert(key.clone());
@@ -564,6 +687,10 @@ pub fn pre_edit(id: &str, cwd: &Path, raw_path: &str) {
 /// session (including any repos referenced by paths in `command`) so `post_bash` can
 /// detect any files modified by the shell command.
 pub fn pre_bash(id: &str, cwd: &Path, command: &str) {
+    pre_bash_with_home(id, cwd, command, normalized_home().as_deref());
+}
+
+fn pre_bash_with_home(id: &str, cwd: &Path, command: &str, home: Option<&Path>) {
     let Some(sdir) = session_dir(id) else {
         return;
     };
@@ -576,13 +703,19 @@ pub fn pre_bash(id: &str, cwd: &Path, command: &str) {
     if !state.open {
         return;
     }
-    state.note_repo(cwd);
+    state.note_repo_with_home(cwd, home);
     for dir in dirs_in_command(cwd, command) {
-        state.note_repo(&dir);
+        state.note_repo_with_home(&dir, home);
     }
-    state.bash_pre.clear();
+    if state.bash_active == 0 {
+        state.bash_pre.clear();
+    }
+    state.bash_active = state.bash_active.saturating_add(1);
     let repos = state.repos.clone();
     for repo_str in repos {
+        if state.bash_pre.contains_key(&repo_str) {
+            continue;
+        }
         let repo = Path::new(&repo_str);
         if !repo.is_dir() {
             continue;
@@ -590,10 +723,20 @@ pub fn pre_bash(id: &str, cwd: &Path, command: &str) {
         let exec_bit = git::tracks_exec_bit(repo);
         let head = rev_parse_head(repo);
         let branch = symbolic_head(repo);
+        let dirty_rels: Vec<String> = porcelain_paths(repo)
+            .into_iter()
+            .filter(|rel| !is_ignored_path_with_home(&normalize_file_path(&repo.join(rel)), home))
+            .collect();
+        let regular: Vec<&str> = dirty_rels
+            .iter()
+            .map(String::as_str)
+            .filter(|rel| is_regular_file(&repo.join(rel)))
+            .collect();
+        let mut stored = stored_forms(repo, &regular);
         let mut dirty = BTreeMap::new();
-        for rel in porcelain_paths(repo) {
+        for rel in dirty_rels {
             let abs = normalize_file_path(&repo.join(&rel));
-            let snap = state.snapshot_disk(&sdir, &abs, exec_bit);
+            let snap = state.snapshot_disk(&sdir, &abs, exec_bit, stored.remove(&rel).as_deref());
             dirty.insert(rel, snap);
         }
         state.bash_pre.insert(
@@ -611,6 +754,10 @@ pub fn pre_bash(id: &str, cwd: &Path, command: &str) {
 /// `PostToolUse` on `Bash`: diff known repos against the `pre_bash` snapshot and record
 /// any files whose on-disk content changed during the command.
 pub fn post_bash(id: &str) {
+    post_bash_with_home(id, normalized_home().as_deref());
+}
+
+fn post_bash_with_home(id: &str, home: Option<&Path>) {
     let Some(sdir) = session_dir(id) else {
         return;
     };
@@ -620,10 +767,15 @@ pub fn post_bash(id: &str) {
     let Some(mut state) = load(id) else {
         return;
     };
-    if !state.open || state.bash_pre.is_empty() {
+    if !state.open || (state.bash_active == 0 && state.bash_pre.is_empty()) {
         return;
     }
-    let bash_pre = std::mem::take(&mut state.bash_pre);
+    state.bash_active = state.bash_active.saturating_sub(1);
+    let bash_pre = if state.bash_active == 0 {
+        std::mem::take(&mut state.bash_pre)
+    } else {
+        state.bash_pre.clone()
+    };
     for (repo_str, pre) in bash_pre {
         let repo = Path::new(&repo_str);
         if !repo.is_dir() {
@@ -643,6 +795,10 @@ pub fn post_bash(id: &str) {
                 post_head.as_deref(),
             ));
         }
+        candidates.retain(|rel| {
+            let abs = normalize_file_path(&repo.join(rel));
+            !is_ignored_path_with_home(&abs, home)
+        });
         if candidates.is_empty() {
             continue;
         }
@@ -668,6 +824,12 @@ pub fn post_bash(id: &str) {
             }
             _ => HashMap::new(),
         };
+        let on_disk: Vec<&str> = candidates
+            .iter()
+            .map(String::as_str)
+            .filter(|rel| is_regular_file(&repo.join(rel)))
+            .collect();
+        let stored = stored_forms(repo, &on_disk);
         for rel in candidates {
             let abs = normalize_file_path(&repo.join(&rel));
             let key = path_key(&abs);
@@ -682,14 +844,15 @@ pub fn post_bash(id: &str) {
                 head_files.get(&rel).cloned()
             };
             let tracked = pre_file.as_ref().map(|(m, _)| *m);
-            let now_file = read_disk_file(&abs, tracked, exec_bit);
+            let stored_bytes = stored.get(&rel).map(Vec::as_slice);
+            let now_file = read_disk_file(&abs, tracked, exec_bit, stored_bytes);
             if now_file == pre_file {
                 continue;
             }
             if outside_move && !pre.dirty.contains_key(&rel) {
                 let post_tracked = post_head_files.get(&rel).map(|(m, _)| *m);
                 let now_for_post = if !exec_bit && post_tracked != tracked {
-                    read_disk_file(&abs, post_tracked, exec_bit)
+                    read_disk_file(&abs, post_tracked, exec_bit, stored_bytes)
                 } else {
                     now_file.clone()
                 };
@@ -751,13 +914,23 @@ pub fn remove(id: &str) -> bool {
 /// Record the result of a `Stop` hook turn (whether the agent was blocked, what was
 /// asked, and optionally the transcript end offset when the turn had changes).
 pub fn finish_stop(id: &str, blocked: bool, asked: Option<Vec<Asked>>, turn_to: Option<u64>) {
-    let Some(sdir) = session_dir(id) else {
+    finish_stop_in(&root_dir(), id, blocked, asked, turn_to);
+}
+
+fn finish_stop_in(
+    root: &Path,
+    id: &str,
+    blocked: bool,
+    asked: Option<Vec<Asked>>,
+    turn_to: Option<u64>,
+) {
+    let Some(sdir) = session_dir_in(root, id) else {
         return;
     };
     let Some(_lock) = lock_existing_session(&sdir) else {
         return;
     };
-    let Some(mut state) = load(id) else {
+    let Some(mut state) = load_in(&sdir) else {
         return;
     };
     if turn_to.is_some() {
@@ -765,6 +938,7 @@ pub fn finish_stop(id: &str, blocked: bool, asked: Option<Vec<Asked>>, turn_to: 
     }
     state.turn_touched.clear();
     state.bash_pre.clear();
+    state.bash_active = 0;
     state.gate_bounces = 0;
     state.open = blocked;
     if let Some(a) = asked {
@@ -846,6 +1020,34 @@ pub fn load_diffs(
     // `only_turn = true` and `only_turn = false` always produce identical names.
     let (review_root, display_for) =
         compute_display_paths_with_roots(&all_keys, &roots, state.cwd.as_deref());
+    let mut by_repo: HashMap<PathBuf, Vec<(String, String)>> = HashMap::new();
+    for key in &keys {
+        let Some(display) = display_for.get(key) else {
+            continue;
+        };
+        if only_display.is_some_and(|o| !o.contains(display)) {
+            continue;
+        }
+        if let Some(root) = roots.get(key)
+            && let Ok(rel) = Path::new(key).strip_prefix(root)
+            && is_regular_file(Path::new(key))
+        {
+            by_repo
+                .entry(root.clone())
+                .or_default()
+                .push((key.clone(), slash_path(rel)));
+        }
+    }
+    let mut stored_by_key: HashMap<String, Vec<u8>> = HashMap::new();
+    for (root, pairs) in by_repo {
+        let rels: Vec<&str> = pairs.iter().map(|(_, r)| r.as_str()).collect();
+        let mut stored = stored_forms(&root, &rels);
+        for (key, rel) in pairs {
+            if let Some(bytes) = stored.remove(&rel) {
+                stored_by_key.insert(key, bytes);
+            }
+        }
+    }
     let mut diffs = Vec::new();
     let mut pruned: Vec<String> = Vec::new();
     for key in &keys {
@@ -863,7 +1065,12 @@ pub fn load_diffs(
         let tracked = base
             .existed
             .then(|| Mode::parse(&base.mode).unwrap_or(Mode::Regular));
-        let disk = read_disk_file(Path::new(key), tracked, exec_bit);
+        let disk = read_disk_file(
+            Path::new(key),
+            tracked,
+            exec_bit,
+            stored_by_key.get(key).map(Vec::as_slice),
+        );
         let (status, new_bytes, mode, old_mode) = match (base.existed, disk) {
             (false, None) => {
                 pruned.push(key.clone());
@@ -899,6 +1106,7 @@ pub fn load_diffs(
         for key in &pruned {
             state.files.remove(key);
             state.turn_touched.remove(key);
+            state.committable.remove(key);
         }
         gc_blobs(&sdir, &state);
         dirty = true;
@@ -1268,16 +1476,26 @@ pub fn queue_pending(id: &str, text: &str) -> std::io::Result<()> {
             "invalid session id",
         ));
     };
+    let _lock = lock_session(&sdir);
     store::write_atomic(&sdir.join("pending.md"), text)
 }
 
-/// Take queued feedback for `id`, removing the file.
-pub fn take_pending(id: &str) -> Option<String> {
-    let sdir = session_dir(id)?;
+fn take_pending_in(sdir: &Path) -> Option<String> {
     let p = sdir.join("pending.md");
     let text = std::fs::read_to_string(&p).ok()?;
     let _ = std::fs::remove_file(&p);
     (!text.trim().is_empty()).then_some(text)
+}
+
+/// Take queued feedback for `id`, removing the file.
+#[cfg(test)]
+pub fn take_pending(id: &str) -> Option<String> {
+    let sdir = session_dir(id)?;
+    if !sdir.is_dir() {
+        return None;
+    }
+    let _lock = lock_session(&sdir);
+    take_pending_in(&sdir)
 }
 
 /// Save feedback too long to pass inline, returning its file path.
@@ -1891,6 +2109,295 @@ mod tests {
             "expected fallback to queue_pending, got: {msg}"
         );
         assert_eq!(take_pending(&id).as_deref(), Some("please fix"));
+
+        remove(&id);
+        let _ = std::fs::remove_dir_all(&repo);
+    }
+
+    #[test]
+    fn concurrent_bash_calls_preserve_earliest_baseline_and_record_all_edits() {
+        let repo = testutil::repo("hook-concurrent-bash");
+        let repo2 = testutil::repo("hook-concurrent-bash-2");
+        std::fs::write(repo.join("a.txt"), "a0\n").unwrap();
+        std::fs::write(repo.join("b.txt"), "b0\n").unwrap();
+        testutil::git(&repo, &["add", "."]);
+        testutil::git(&repo, &["commit", "-qm", "init"]);
+        std::fs::write(repo2.join("c.txt"), "c0\n").unwrap();
+        testutil::git(&repo2, &["add", "."]);
+        testutil::git(&repo2, &["commit", "-qm", "init"]);
+
+        let id = unique_session_id("concurrent-bash");
+        prompt_submit(&id, "claude", &repo, None, "parallel bash");
+
+        // Call 1 starts, then edits a.txt while Call 2 starts concurrently in repo2.
+        pre_bash(&id, &repo, "echo a1 > a.txt");
+        std::fs::write(repo.join("a.txt"), "a1\n").unwrap();
+        pre_bash(&id, &repo2, "echo c1 > c.txt");
+        std::fs::write(repo.join("b.txt"), "b1\n").unwrap();
+        std::fs::write(repo2.join("c.txt"), "c1\n").unwrap();
+
+        // Call 1 finishes before Call 2; both edits and the earliest baseline for a.txt must survive.
+        post_bash(&id);
+        let mid = load(&id).unwrap();
+        assert_eq!(mid.bash_active, 1);
+        assert!(!mid.bash_pre.is_empty());
+
+        post_bash(&id);
+        let state = load(&id).unwrap();
+        assert_eq!(state.bash_active, 0);
+        assert!(state.bash_pre.is_empty());
+
+        let a_key = path_key(&normalize_file_path(&repo.join("a.txt")));
+        let b_key = path_key(&normalize_file_path(&repo.join("b.txt")));
+        let c_key = path_key(&normalize_file_path(&repo2.join("c.txt")));
+        for key in [&a_key, &b_key, &c_key] {
+            assert!(state.files.contains_key(key), "missing from files: {key}");
+            assert!(
+                state.committable.contains(key),
+                "missing from committable: {key}"
+            );
+            assert!(
+                state.turn_touched.contains(key),
+                "missing from turn_touched: {key}"
+            );
+        }
+        let sdir = session_dir(&id).unwrap();
+        assert_eq!(read_blob(&sdir, &state.files[&a_key]), b"a0\n");
+        assert_eq!(read_blob(&sdir, &state.files[&b_key]), b"b0\n");
+        assert_eq!(read_blob(&sdir, &state.files[&c_key]), b"c0\n");
+
+        remove(&id);
+        let _ = std::fs::remove_dir_all(&repo);
+        let _ = std::fs::remove_dir_all(&repo2);
+    }
+
+    #[test]
+    fn crlf_repo_normalizes_disk_bytes_to_stored_form_in_post_bash_and_load_diffs() {
+        let repo = testutil::repo("hook-crlf");
+        std::fs::write(repo.join(".gitattributes"), "*.txt text eol=crlf\n").unwrap();
+        std::fs::write(repo.join("a.txt"), "line1\nline2\n").unwrap();
+        std::fs::write(repo.join("b.txt"), "main1\nmain2\n").unwrap();
+        testutil::git(&repo, &["add", "."]);
+        testutil::git(&repo, &["commit", "-qm", "main"]);
+        let main_branch = testutil::git(&repo, &["rev-parse", "--abbrev-ref", "HEAD"]);
+        let main_branch = main_branch.trim().to_owned();
+
+        testutil::git(&repo, &["checkout", "-qb", "other"]);
+        std::fs::write(repo.join("b.txt"), "other1\nother2\n").unwrap();
+        testutil::git(&repo, &["add", "b.txt"]);
+        testutil::git(&repo, &["commit", "-qm", "other"]);
+        testutil::git(&repo, &["checkout", "-q", &main_branch]);
+        // Re-checkout to ensure working tree files have CRLF as eol=crlf specifies.
+        testutil::git(&repo, &["checkout", "-qf", "--", "."]);
+        assert!(
+            std::fs::read(repo.join("b.txt"))
+                .unwrap()
+                .windows(2)
+                .any(|w| w == b"\r\n"),
+            "expected CRLF on disk"
+        );
+
+        let id = unique_session_id("crlf");
+        prompt_submit(&id, "claude", &repo, None, "crlf test");
+
+        // Part A: outside branch switch in Bash must not flag CRLF files as edited.
+        pre_bash(&id, &repo, "git checkout other");
+        testutil::git(&repo, &["checkout", "-q", "other"]);
+        post_bash(&id);
+        let state = load(&id).unwrap();
+        let b_key = path_key(&normalize_file_path(&repo.join("b.txt")));
+        assert!(
+            !state.files.contains_key(&b_key),
+            "CRLF file matching new HEAD must not be flagged as edited: {:?}",
+            state.files
+        );
+
+        // Part B: editing one line in a CRLF file must only diff that line, not the whole file.
+        pre_bash(&id, &repo, "edit a.txt");
+        std::fs::write(repo.join("a.txt"), "line1\r\nchanged\r\n").unwrap();
+        post_bash(&id);
+        let (_, diffs) = load_diffs(&id, false, None).unwrap();
+        assert_eq!(diffs.len(), 1);
+        assert_eq!(diffs[0].path, "a.txt");
+        let hunks = &diffs[0].hunks;
+        assert_eq!(hunks.len(), 1);
+        let summary: Vec<(diff::Kind, &str)> = hunks[0]
+            .lines
+            .iter()
+            .map(|l| (l.kind, l.text.as_str()))
+            .collect();
+        assert_eq!(
+            summary,
+            vec![
+                (diff::Kind::Ctx, "line1"),
+                (diff::Kind::Del, "line2"),
+                (diff::Kind::Add, "changed"),
+            ],
+            "only line2->changed should diff, without CRLF mismatch on line1"
+        );
+
+        remove(&id);
+        let _ = std::fs::remove_dir_all(&repo);
+    }
+
+    #[test]
+    fn post_bash_and_note_repo_ignore_dot_git_and_agent_home_dirs() {
+        let fake_home = testutil::temp_dir("hook-fake-home");
+        testutil::git(&fake_home, &["init", "-q"]);
+        testutil::git(&fake_home, &["config", "user.email", "t@e.st"]);
+        testutil::git(&fake_home, &["config", "user.name", "T"]);
+        let claude_dir = fake_home.join(".claude");
+        let project = fake_home.join("project");
+        std::fs::create_dir_all(&claude_dir).unwrap();
+        std::fs::create_dir_all(&project).unwrap();
+        std::fs::write(project.join("keep.txt"), "v0\n").unwrap();
+        testutil::git(&fake_home, &["add", "."]);
+        testutil::git(&fake_home, &["commit", "-qm", "init"]);
+
+        // Part A: note_repo_with_home skips .claude and .git paths.
+        let mut st = SessionState::default();
+        st.note_repo_with_home(&claude_dir, Some(&fake_home));
+        st.note_repo_with_home(&fake_home.join(".git"), Some(&fake_home));
+        assert!(st.repos.is_empty(), "ignored path should not note repo");
+
+        // Part B: post_bash_with_home skips files inside ~/.claude even if $HOME is tracked.
+        let id = unique_session_id("ignore-home");
+        prompt_submit(&id, "claude", &project, None, "edit project");
+        pre_bash_with_home(&id, &project, "echo hi", Some(&fake_home));
+        std::fs::write(claude_dir.join("todos.json"), "{}\n").unwrap();
+        std::fs::write(project.join("keep.txt"), "v1\n").unwrap();
+        post_bash_with_home(&id, Some(&fake_home));
+
+        let state = load(&id).unwrap();
+        let claude_key = path_key(&normalize_file_path(&claude_dir.join("todos.json")));
+        let keep_key = path_key(&normalize_file_path(&project.join("keep.txt")));
+        assert!(!state.files.contains_key(&claude_key));
+        assert!(!state.committable.contains(&claude_key));
+        assert!(!state.turn_touched.contains(&claude_key));
+        assert!(state.files.contains_key(&keep_key));
+        assert!(state.committable.contains(&keep_key));
+
+        remove(&id);
+        let _ = std::fs::remove_dir_all(&fake_home);
+    }
+
+    #[test]
+    fn load_diffs_removes_pruned_files_from_committable() {
+        let repo = testutil::repo("hook-prune-commit");
+        let pre_local = repo.join("pre_local.txt");
+        let kept = repo.join("kept.txt");
+        let new_gone = repo.join("new_gone.txt");
+        std::fs::write(&pre_local, "committed\n").unwrap();
+        std::fs::write(&kept, "committed\n").unwrap();
+        testutil::git(&repo, &["add", "."]);
+        testutil::git(&repo, &["commit", "-qm", "init"]);
+
+        // Pre-session local edit present before session starts.
+        std::fs::write(&pre_local, "pre-session-edit\n").unwrap();
+
+        let id = unique_session_id("prune-committable");
+        prompt_submit(&id, "claude", &repo, None, "prune committable");
+        pre_edit(&id, &repo, &pre_local.to_string_lossy());
+        pre_edit(&id, &repo, &kept.to_string_lossy());
+        pre_edit(&id, &repo, &new_gone.to_string_lossy());
+
+        std::fs::write(&pre_local, "temp\n").unwrap();
+        std::fs::write(&pre_local, "pre-session-edit\n").unwrap();
+        std::fs::write(&new_gone, "temp\n").unwrap();
+        std::fs::remove_file(&new_gone).unwrap();
+        std::fs::write(&kept, "edited\n").unwrap();
+
+        let (_, diffs) = load_diffs(&id, false, None).unwrap();
+        assert_eq!(diffs.len(), 1);
+        assert_eq!(diffs[0].path, "kept.txt");
+
+        let state = load(&id).unwrap();
+        let pre_local_key = path_key(&normalize_file_path(&pre_local));
+        let new_gone_key = path_key(&normalize_file_path(&new_gone));
+        let kept_key = path_key(&normalize_file_path(&kept));
+        assert!(!state.committable.contains(&pre_local_key));
+        assert!(!state.committable.contains(&new_gone_key));
+        assert!(state.committable.contains(&kept_key));
+
+        remove(&id);
+        let _ = std::fs::remove_dir_all(&repo);
+    }
+
+    #[test]
+    fn prune_old_sessions_skips_active_recent_pending_and_locked_sessions() {
+        let base = testutil::temp_dir("hook-prune-old");
+        let sessions = base.join("sessions");
+        let active = sessions.join("active");
+        let with_pending = sessions.join("with_pending");
+        let locked = sessions.join("locked");
+        let stale = sessions.join("stale");
+        let old = SystemTime::now() - MAX_AGE - Duration::from_secs(120);
+
+        for d in [&active, &with_pending, &locked, &stale] {
+            std::fs::create_dir_all(d).unwrap();
+            let sp = state_path(d);
+            std::fs::write(&sp, "{}").unwrap();
+            std::fs::File::options()
+                .write(true)
+                .open(&sp)
+                .unwrap()
+                .set_modified(old)
+                .unwrap();
+        }
+        std::fs::write(with_pending.join("pending.md"), "queued feedback\n").unwrap();
+        let lock_guard = lock_session(&locked).expect("lock held");
+
+        prune_old_sessions(&active);
+
+        assert!(active.is_dir(), "active session must not be pruned");
+        assert!(
+            with_pending.is_dir(),
+            "session with fresh pending.md must not be pruned"
+        );
+        assert!(locked.is_dir(), "locked session must not be pruned");
+        assert!(!stale.is_dir(), "unlocked stale session must be pruned");
+        drop(lock_guard);
+
+        // Also verify prompt_submit does not prune its own >14-day-old session before loading,
+        // using the isolated temporary `sessions` root so parallel tests cannot race on it.
+        let repo = testutil::repo("hook-self-prune");
+        let id = unique_session_id("self-old");
+        prompt_submit_in(&sessions, &id, "claude", &repo, None, "initial summary");
+        finish_stop_in(&sessions, &id, false, None, None);
+        let sdir = session_dir_in(&sessions, &id).unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(state_path(&sdir))
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+        prompt_submit_in(&sessions, &id, "claude", &repo, None, "second prompt");
+        let reloaded = load_in(&sdir).expect("session must survive prompt_submit");
+        assert_eq!(reloaded.summary.as_deref(), Some("initial summary"));
+
+        let _ = std::fs::remove_dir_all(&repo);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn queue_pending_waits_for_state_lock() {
+        let repo = testutil::repo("hook-pending-lock");
+        let id = unique_session_id("pending-lock");
+        prompt_submit(&id, "claude", &repo, None, "lock test");
+        let sdir = session_dir(&id).unwrap();
+        let guard = lock_session(&sdir).expect("acquire lock");
+
+        let id_bg = id.clone();
+        let handle = std::thread::spawn(move || queue_pending(&id_bg, "feedback under lock"));
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(
+            !sdir.join("pending.md").exists(),
+            "queue_pending must wait for state.lock before writing pending.md"
+        );
+
+        drop(guard);
+        handle.join().unwrap().unwrap();
+        assert_eq!(take_pending(&id).as_deref(), Some("feedback under lock"));
 
         remove(&id);
         let _ = std::fs::remove_dir_all(&repo);

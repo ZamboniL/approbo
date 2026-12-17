@@ -304,6 +304,13 @@ pub fn turn_activity(transcript: &Path, repo: &Path, from: Option<u64>) -> Activ
 /// prefix) and never allows `..` to escape `repo`.
 pub fn repo_path(repo: &Path, path: &Path) -> Option<String> {
     use std::path::Component;
+    let joined;
+    let path = if path.is_relative() {
+        joined = repo.join(path);
+        joined.as_path()
+    } else {
+        path
+    };
     let abs = if let Ok(c) = std::fs::canonicalize(path) {
         c
     } else {
@@ -343,16 +350,15 @@ pub fn repo_path(repo: &Path, path: &Path) -> Option<String> {
 /// the transcript up to byte `to` (or the end). `None` if the transcript can't be
 /// read or the turn has no text.
 pub fn last_reply(transcript: &Path, to: Option<u64>) -> Option<String> {
-    let mut text = std::fs::read_to_string(transcript).ok()?;
-    if let Some(n) = to.and_then(|n| usize::try_from(n).ok())
-        && n <= text.len()
-        && text.is_char_boundary(n)
-    {
-        text.truncate(n);
-    }
+    use std::io::{BufRead, BufReader, Read};
+    let file = std::fs::File::open(transcript).ok()?;
+    let mut reader = BufReader::new(file.take(to.unwrap_or(u64::MAX)));
+    let mut buf = Vec::new();
     let mut reply: Vec<String> = Vec::new();
-    for line in text.lines() {
-        let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else {
+    while reader.read_until(b'\n', &mut buf).ok()? > 0 {
+        let parsed = serde_json::from_slice::<serde_json::Value>(&buf);
+        buf.clear();
+        let Ok(v) = parsed else {
             continue;
         };
         let content = &v["message"]["content"];
@@ -714,6 +720,45 @@ mod tests {
         bytes.extend_from_slice(b"\xff\xfeinvalid\n");
         std::fs::write(&f, &bytes).unwrap();
         assert_eq!(first_prompt(&f).as_deref(), Some("hello streaming world"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn last_reply_streams_up_to_byte_limit_without_reading_past_to() {
+        let dir = testutil::temp_dir("last-reply-stream");
+        let f = dir.join("t.jsonl");
+        let prefix = concat!(
+            r#"{"type":"user","message":{"content":"go"}}"#,
+            "\n",
+            r#"{"type":"assistant","message":{"content":[{"type":"text","text":"reply before to"}]}}"#,
+            "\n",
+        );
+        let to = prefix.len() as u64;
+        let mut bytes = prefix.as_bytes().to_vec();
+        // Invalid UTF-8 after `to` would fail `read_to_string`, proving `last_reply` streams with `take(to)`.
+        bytes.extend_from_slice(b"\xff\xfeinvalid\n");
+        std::fs::write(&f, &bytes).unwrap();
+        assert_eq!(last_reply(&f, Some(to)).as_deref(), Some("reply before to"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn repo_path_resolves_relative_paths_against_repo_not_cwd() {
+        let dir = testutil::temp_dir("repo-path-relative");
+        let repo = std::fs::canonicalize(&dir).unwrap();
+        std::fs::create_dir_all(repo.join("src")).unwrap();
+        std::fs::write(repo.join("src/existing.rs"), "fn main() {}\n").unwrap();
+
+        assert_eq!(
+            repo_path(&repo, Path::new("src/existing.rs")).as_deref(),
+            Some("src/existing.rs")
+        );
+        assert_eq!(
+            repo_path(&repo, Path::new("src/missing/new.rs")).as_deref(),
+            Some("src/missing/new.rs")
+        );
+        assert_eq!(repo_path(&repo, Path::new("../outside.rs")), None);
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
