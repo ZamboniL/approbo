@@ -46,7 +46,11 @@ struct Stamped {
 struct FileDraft {
     saved: u64,
     path: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "opt_decision",
+        skip_serializing_if = "Option::is_none"
+    )]
     file_mode: Option<Decision>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     note: String,
@@ -65,7 +69,11 @@ struct HunkDraft {
     note: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     comments: Vec<CommentDraft>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        default,
+        deserialize_with = "line_decisions_or_drop",
+        skip_serializing_if = "Vec::is_empty"
+    )]
     line_decisions: Vec<(usize, Decision)>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     suggestions: Vec<SuggestDraft>,
@@ -79,11 +87,32 @@ struct SuggestDraft {
     edited: String,
 }
 
+fn parse_decision(v: serde_json::Value) -> Option<Decision> {
+    serde_json::from_value(v).ok()
+}
+
 /// A saved decision. One verdict no longer has (a hunk edited by the reviewer,
 /// before editing was removed) comes back undecided.
 fn decision_or_pending<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Decision, D::Error> {
     let v = serde_json::Value::deserialize(d)?;
-    Ok(serde_json::from_value(v).unwrap_or(Decision::Pending))
+    Ok(parse_decision(v).unwrap_or(Decision::Pending))
+}
+
+/// An optional saved decision: unknown variants come back `None`.
+fn opt_decision<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Decision>, D::Error> {
+    let v = serde_json::Value::deserialize(d)?;
+    Ok(parse_decision(v))
+}
+
+/// Per-line saved decisions: entries with unknown variants are dropped.
+fn line_decisions_or_drop<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Vec<(usize, Decision)>, D::Error> {
+    let items: Vec<(usize, serde_json::Value)> = Vec::deserialize(d)?;
+    Ok(items
+        .into_iter()
+        .filter_map(|(i, v)| parse_decision(v).map(|dec| (i, dec)))
+        .collect())
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
@@ -291,7 +320,7 @@ pub fn peek(repo: &Path) -> Vec<Peek> {
         pending_since: None,
         superseded: Vec::new(),
     };
-    let store = d.load();
+    let store = d.load().unwrap_or_default();
     let mut files: Vec<&FileDraft> = store.files.values().collect();
     files.sort_by_key(|f| std::cmp::Reverse(f.saved));
     let name = |d: Decision| {
@@ -302,12 +331,25 @@ pub fn peek(repo: &Path) -> Vec<Peek> {
     };
     let mut out = Vec::new();
     for g in store.general.values() {
-        if !g.text.trim().is_empty() {
+        let text = g.text.trim();
+        let rules: Vec<&str> = g
+            .rules
+            .iter()
+            .map(|r| r.trim())
+            .filter(|r| !r.is_empty())
+            .collect();
+        if !text.is_empty() || !g.rules.is_empty() {
+            let note = match (text.is_empty(), rules.is_empty()) {
+                (false, true) => text.to_owned(),
+                (false, false) => format!("{text}\nrules: {}", rules.join("; ")),
+                (true, false) => format!("rules: {}", rules.join("; ")),
+                (true, true) => String::new(),
+            };
             out.push(Peek {
                 path: String::new(),
                 line: None,
                 decision: "general".into(),
-                note: g.text.trim().to_owned(),
+                note,
             });
         }
     }
@@ -406,7 +448,7 @@ impl Drafts {
             pending_since: None,
             superseded: Vec::new(),
         };
-        let store = d.load();
+        let store = d.load().unwrap_or_default();
         let mut restored = 0;
         for (f, k) in r.files.iter_mut().zip(&d.keys) {
             if store.files.get(k).is_some_and(|fd| restore(f, fd)) {
@@ -442,7 +484,7 @@ impl Drafts {
         let old_review = std::mem::replace(&mut self.review, review);
         self.superseded.extend(old_keys);
         self.superseded.push(old_review);
-        let store = self.load();
+        let store = self.load().unwrap_or_default();
         let mut restored = false;
         let mut touched = false;
         for (f, k) in r.files.iter_mut().zip(&self.keys) {
@@ -496,10 +538,20 @@ impl Drafts {
 
     /// Acquire an exclusive OS advisory lock on `draft.lock` next to `draft.json`
     /// so concurrent reviews in the same repo serialize their read-modify-write.
-    fn lock(&self) -> Option<std::fs::File> {
-        let path = self.path.as_ref()?;
+    fn lock(&self) -> std::io::Result<std::fs::File> {
+        self.lock_using(|f| f.lock())
+    }
+
+    fn lock_using(
+        &self,
+        lock_fn: impl FnOnce(&std::fs::File) -> std::io::Result<()>,
+    ) -> std::io::Result<std::fs::File> {
+        let path = self
+            .path
+            .as_ref()
+            .ok_or_else(|| std::io::Error::other("drafts disabled"))?;
         if let Some(d) = path.parent() {
-            let _ = std::fs::create_dir_all(d);
+            std::fs::create_dir_all(d)?;
         }
         let lock_path = path.with_file_name("draft.lock");
         let file = std::fs::OpenOptions::new()
@@ -507,18 +559,20 @@ impl Drafts {
             .write(true)
             .create(true)
             .truncate(false)
-            .open(&lock_path)
-            .ok()?;
-        let _ = file.lock();
-        Some(file)
+            .open(&lock_path)?;
+        lock_fn(&file)?;
+        Ok(file)
     }
 
-    fn load(&self) -> Store {
-        self.path
-            .as_ref()
-            .and_then(|p| std::fs::read_to_string(p).ok())
-            .and_then(|t| serde_json::from_str(&t).ok())
-            .unwrap_or_default()
+    fn load(&self) -> Result<Store, String> {
+        let Some(path) = &self.path else {
+            return Ok(Store::default());
+        };
+        match std::fs::read_to_string(path) {
+            Ok(t) => serde_json::from_str(&t).map_err(|e| e.to_string()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Store::default()),
+            Err(e) => Err(e.to_string()),
+        }
     }
 
     fn write(&self, store: &Store) {
@@ -567,8 +621,12 @@ impl Drafts {
             return;
         }
         let t = now();
-        let _lock = self.lock();
-        let mut store = self.load();
+        let Ok(_lock) = self.lock() else {
+            return;
+        };
+        let Ok(mut store) = self.load() else {
+            return;
+        };
         store
             .files
             .retain(|_, f| t.saturating_sub(f.saved) < MAX_AGE_SECS);
@@ -609,8 +667,12 @@ impl Drafts {
         if self.path.is_none() {
             return;
         }
-        let _lock = self.lock();
-        let mut store = self.load();
+        let Ok(_lock) = self.lock() else {
+            return;
+        };
+        let Ok(mut store) = self.load() else {
+            return;
+        };
         for k in self.keys.iter().chain(&self.superseded) {
             store.files.remove(k);
         }
@@ -675,7 +737,7 @@ mod tests {
     const OLD: &str = "a\nb\nc\nd\ne\nf\ng\nh\ni\nj\nk\nl\nm\n";
     const NEW: &str = "a\nB\nc\nd\ne\nf\ng\nh\ni\nj\nk\nL\nm\n";
 
-    fn repo() -> PathBuf {
+    fn repo() -> crate::testutil::TestDir {
         crate::testutil::repo("draft")
     }
 
@@ -934,6 +996,174 @@ mod tests {
             assert_eq!(f.hunks[0].decision, Decision::Reject);
             assert_eq!(f.hunks[0].note, format!("note-{i}-9"));
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn save_and_discard_do_not_wipe_drafts_on_read_or_parse_error() {
+        let dir = repo();
+        let draft_path = store::dir(&dir).unwrap().join("draft.json");
+        std::fs::create_dir_all(draft_path.parent().unwrap()).unwrap();
+
+        // Parse error: corrupt JSON must not be overwritten by save or deleted by discard.
+        std::fs::write(&draft_path, "{corrupt json").unwrap();
+        let mut r = review(vec![file("a.txt", OLD, NEW)]);
+        let (mut d, restored) = Drafts::open(&dir, &mut r);
+        assert_eq!(restored, 0);
+        r.set_decision(Decision::Approve);
+        d.save(&r);
+        assert_eq!(
+            std::fs::read_to_string(&draft_path).unwrap(),
+            "{corrupt json"
+        );
+        let (mut d_other, _) = Drafts::open(&dir, &mut review(vec![file("b.txt", "x\n", "y\n")]));
+        d_other.discard();
+        assert_eq!(
+            std::fs::read_to_string(&draft_path).unwrap(),
+            "{corrupt json"
+        );
+
+        // I/O error (non-UTF8): must not be overwritten by save or deleted by discard.
+        std::fs::write(&draft_path, b"\xff\xfe\xfd").unwrap();
+        d.save(&r);
+        assert_eq!(std::fs::read(&draft_path).unwrap(), b"\xff\xfe\xfd");
+        let (mut d_other2, _) = Drafts::open(&dir, &mut review(vec![file("b.txt", "x\n", "y\n")]));
+        d_other2.discard();
+        assert_eq!(std::fs::read(&draft_path).unwrap(), b"\xff\xfe\xfd");
+
+        // Once the error is cleared (e.g. file removed -> NotFound), the skipped save still succeeds.
+        std::fs::remove_file(&draft_path).unwrap();
+        d.save(&r);
+        let mut again = review(vec![file("a.txt", OLD, NEW)]);
+        assert_eq!(Drafts::open(&dir, &mut again).1, 1);
+        assert_eq!(again.files[0].hunks[0].decision, Decision::Approve);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn unknown_decision_variants_in_file_mode_and_line_decisions_do_not_fail_store_load() {
+        let dir = repo();
+        let draft_path = store::dir(&dir).unwrap().join("draft.json");
+        std::fs::create_dir_all(draft_path.parent().unwrap()).unwrap();
+
+        let r = review(vec![file("a.txt", OLD, NEW)]);
+        let (keys, _) = keys(&r);
+        let h0 = r.files[0].hunks[0].header.clone();
+        let h1 = r.files[0].hunks[1].header.clone();
+        let payload = serde_json::json!({
+            "files": {
+                &keys[0]: {
+                    "saved": now(),
+                    "path": "a.txt",
+                    "file_mode": "edit",
+                    "hunks": [
+                        {
+                            "header": h0,
+                            "decision": "approve",
+                            "line_decisions": [[0, "approve"], [1, "edit"], [2, "reject"]]
+                        },
+                        {
+                            "header": h1,
+                            "decision": "edit"
+                        }
+                    ]
+                }
+            },
+            "general": {}
+        });
+        std::fs::write(&draft_path, payload.to_string()).unwrap();
+
+        let mut restored_review = review(vec![file("a.txt", OLD, NEW)]);
+        let (_, n) = Drafts::open(&dir, &mut restored_review);
+        assert_eq!(n, 1);
+        assert_eq!(restored_review.files[0].file_mode, None);
+        assert_eq!(
+            restored_review.files[0].hunks[0].decision,
+            Decision::Approve
+        );
+        assert_eq!(
+            restored_review.files[0].hunks[0].lines[0].decision,
+            Some(Decision::Approve)
+        );
+        assert_eq!(restored_review.files[0].hunks[0].lines[1].decision, None);
+        assert_eq!(
+            restored_review.files[0].hunks[0].lines[2].decision,
+            Some(Decision::Reject)
+        );
+        assert_eq!(
+            restored_review.files[0].hunks[1].decision,
+            Decision::Pending
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn lock_error_propagates_and_save_discard_skip_writing_when_lock_fails() {
+        let dir = repo();
+        let mut a = review(vec![file("a.txt", OLD, NEW)]);
+        let (mut da, _) = Drafts::open(&dir, &mut a);
+        a.set_decision(Decision::Approve);
+        da.save(&a);
+
+        // `lock_using` must propagate errors returned by `file.lock()`.
+        let err = da
+            .lock_using(|_| Err(std::io::Error::other("lock failed")))
+            .unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::Other);
+
+        let draft_path = store::dir(&dir).unwrap().join("draft.json");
+        let before = std::fs::read_to_string(&draft_path).unwrap();
+
+        // Make acquiring `draft.lock` fail by placing a directory at its path.
+        let lock_path = draft_path.with_file_name("draft.lock");
+        std::fs::remove_file(&lock_path).unwrap();
+        std::fs::create_dir_all(&lock_path).unwrap();
+
+        let mut b = review(vec![file("b.txt", "x\n", "y\n")]);
+        let (mut db, _) = Drafts::open(&dir, &mut b);
+        b.set_decision(Decision::Reject);
+        db.save(&b);
+        assert_eq!(std::fs::read_to_string(&draft_path).unwrap(), before);
+
+        da.discard();
+        assert_eq!(std::fs::read_to_string(&draft_path).unwrap(), before);
+
+        std::fs::remove_dir(&lock_path).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn peek_includes_rules_only_general_entries() {
+        let dir = repo();
+        let mut r = review(vec![file("a.txt", OLD, NEW)]);
+        let (mut d, _) = Drafts::open(&dir, &mut r);
+        r.rules = vec!["Never unwrap".into(), "Keep functions small".into()];
+        d.save(&r);
+
+        let items = peek(&dir);
+        assert_eq!(
+            items,
+            vec![Peek {
+                path: String::new(),
+                line: None,
+                decision: "general".into(),
+                note: "rules: Never unwrap; Keep functions small".into(),
+            }]
+        );
+
+        r.general = "Looks solid overall".into();
+        r.touch();
+        d.save(&r);
+        let items = peek(&dir);
+        assert_eq!(
+            items,
+            vec![Peek {
+                path: String::new(),
+                line: None,
+                decision: "general".into(),
+                note: "Looks solid overall\nrules: Never unwrap; Keep functions small".into(),
+            }]
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

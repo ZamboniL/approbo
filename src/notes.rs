@@ -96,6 +96,13 @@ pub struct FileNotes {
     /// What changed in this file and why.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub summary: String,
+    /// What changed in this file and why, per agent session that wrote a summary.
+    #[serde(
+        default,
+        rename = "sessionSummaries",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    pub session_summaries: BTreeMap<String, String>,
     #[serde(default)]
     pub annotations: Vec<Note>,
 }
@@ -228,6 +235,7 @@ pub fn parse(text: &str) -> Result<NoteFile, String> {
     for f in &mut nf.files {
         f.path = normalize_batch_path(&f.path);
     }
+    nf.coalesce_files();
     for s in &mut nf.tour {
         s.path = normalize_batch_path(&s.path);
     }
@@ -236,6 +244,22 @@ pub fn parse(text: &str) -> Result<NoteFile, String> {
 }
 
 impl NoteFile {
+    fn coalesce_files(&mut self) {
+        let raw = std::mem::take(&mut self.files);
+        for f in raw {
+            let entry = self.entry(&f.path);
+            if !f.summary.trim().is_empty() {
+                entry.summary = f.summary;
+            }
+            entry.session_summaries.extend(f.session_summaries);
+            for n in f.annotations {
+                if !entry.annotations.contains(&n) {
+                    entry.annotations.push(n);
+                }
+            }
+        }
+    }
+
     fn validate(&self) -> Result<(), String> {
         for f in &self.files {
             if f.path.trim().is_empty() {
@@ -244,6 +268,9 @@ impl NoteFile {
             for n in &f.annotations {
                 if n.summary.trim().is_empty() {
                     return Err(format!("a note on {} has no summary", f.path));
+                }
+                if n.hunk == Some(0) {
+                    return Err(format!("a note on {} has hunk 0: hunks start at 1", f.path));
                 }
                 for [a, b] in n.new_range.iter().chain(&n.old_range) {
                     if *a == 0 || b < a {
@@ -262,6 +289,12 @@ impl NoteFile {
             }
             if step.title.trim().is_empty() {
                 return Err(format!("a tour step on {} has no title", step.path));
+            }
+            if step.hunk == Some(0) {
+                return Err(format!(
+                    "a tour step on {} has hunk 0: hunks start at 1",
+                    step.path
+                ));
             }
             if let Some([a, b]) = step.new_range
                 && (a == 0 || b < a)
@@ -298,9 +331,20 @@ impl NoteFile {
         }
     }
 
+    /// Set the summary of `path` for `session` (or repo-wide when `session` is empty).
+    pub fn set_file_summary_for(&mut self, session: &str, path: &str, summary: &str) {
+        let summary = summary.trim().to_owned();
+        let e = self.entry(path);
+        if session.is_empty() {
+            e.summary = summary;
+        } else {
+            e.session_summaries.insert(session.to_owned(), summary);
+        }
+    }
+
     /// Set the summary of `path`.
     pub fn set_file_summary(&mut self, path: &str, summary: &str) {
-        self.entry(path).summary = summary.trim().to_owned();
+        self.set_file_summary_for("", path, summary);
     }
 
     /// Append a guided tour step. Duplicate steps are skipped. Returns the 1-based step number.
@@ -329,9 +373,16 @@ impl NoteFile {
         if session.is_empty() {
             return;
         }
-        for n in self.files.iter_mut().flat_map(|f| &mut f.annotations) {
-            if n.session.is_empty() {
-                n.session = session.to_owned();
+        for f in &mut self.files {
+            for n in &mut f.annotations {
+                if n.session.is_empty() {
+                    n.session = session.to_owned();
+                }
+            }
+            if !f.summary.trim().is_empty() {
+                let summary = std::mem::take(&mut f.summary);
+                f.session_summaries
+                    .insert(session.to_owned(), summary.trim().to_owned());
             }
         }
         for s in &mut self.tour {
@@ -356,6 +407,10 @@ impl NoteFile {
         let mut out = self.clone();
         for f in &mut out.files {
             f.annotations.retain(|n| mine(&n.session));
+            if let Some(s) = f.session_summaries.get(id) {
+                f.summary.clone_from(s);
+            }
+            f.session_summaries.clear();
         }
         out.files
             .retain(|f| !f.annotations.is_empty() || !f.summary.is_empty());
@@ -374,8 +429,11 @@ impl NoteFile {
         }
         self.session_summaries.extend(other.session_summaries);
         for f in other.files {
-            if !f.summary.is_empty() {
+            if !f.summary.trim().is_empty() {
                 self.set_file_summary(&f.path, &f.summary);
+            }
+            for (session, summary) in f.session_summaries {
+                self.set_file_summary_for(&session, &f.path, &summary);
             }
             for n in f.annotations {
                 self.add(&f.path, n);
@@ -403,17 +461,25 @@ impl NoteFile {
             f.annotations.retain(|n| !gone(path, &n.session));
             if paths.contains(&path) {
                 f.summary.clear();
+                match id {
+                    Some(sid) => {
+                        f.session_summaries.remove(sid);
+                    }
+                    None => {
+                        f.session_summaries.clear();
+                    }
+                }
             }
         }
-        self.files
-            .retain(|f| !f.annotations.is_empty() || !f.summary.is_empty());
+        self.files.retain(|f| {
+            !f.annotations.is_empty() || !f.summary.is_empty() || !f.session_summaries.is_empty()
+        });
         self.tour.retain(|s| !gone(&s.path, &s.session));
         let left = |session: &str| {
-            self.files
-                .iter()
-                .flat_map(|f| &f.annotations)
-                .any(|n| n.session == session)
-                || self.tour.iter().any(|s| s.session == session)
+            self.files.iter().any(|f| {
+                f.session_summaries.contains_key(session)
+                    || f.annotations.iter().any(|n| n.session == session)
+            }) || self.tour.iter().any(|s| s.session == session)
         };
         match id {
             Some(sid) => {
@@ -442,7 +508,14 @@ impl NoteFile {
     pub fn count(&self) -> usize {
         self.files
             .iter()
-            .map(|f| f.annotations.len() + usize::from(!f.summary.is_empty()))
+            .map(|f| {
+                f.annotations.len()
+                    + usize::from(!f.summary.is_empty())
+                    + f.session_summaries
+                        .values()
+                        .filter(|s| !s.is_empty())
+                        .count()
+            })
             .sum::<usize>()
             + self.tour.len()
     }
@@ -1108,5 +1181,112 @@ mod tests {
         // Unscoped forget still prunes orphaned session summaries.
         n.forget_for(&["a"], None);
         assert!(n.session_summaries.is_empty());
+    }
+
+    #[test]
+    fn file_summaries_are_scoped_per_session_and_forgotten_per_session() {
+        let mut n = NoteFile::default();
+        n.set_file_summary_for("s1", "a.rs", "s1 summary");
+        n.set_file_summary_for("s2", "a.rs", "s2 summary");
+        n.set_file_summary_for("s2", "b.rs", "s2 b summary");
+        n.set_summary("s2", "s2 repo summary");
+        n.set_file_summary("c.rs", "anyone's file summary");
+
+        let s1 = n.for_session(Some("s1"));
+        assert_eq!(s1.files.len(), 2);
+        assert_eq!(s1.files[0].path, "a.rs");
+        assert_eq!(s1.files[0].summary, "s1 summary");
+        assert!(s1.files[0].session_summaries.is_empty());
+        assert_eq!(s1.files[1].path, "c.rs");
+        assert_eq!(s1.files[1].summary, "anyone's file summary");
+
+        let s3 = n.for_session(Some("s3"));
+        assert_eq!(s3.files.len(), 1);
+        assert_eq!(s3.files[0].path, "c.rs");
+
+        // tag_session moves unsessioned file summaries under that session too.
+        let mut batch = parse(r#"{"files":[{"path":"d.rs","summary":"batch file"}]}"#).unwrap();
+        batch.tag_session("s1");
+        assert!(batch.files[0].summary.is_empty());
+        assert_eq!(
+            batch.files[0]
+                .session_summaries
+                .get("s1")
+                .map(String::as_str),
+            Some("batch file")
+        );
+
+        // Session-scoped forget drops only matching/unsessioned file summaries.
+        n.forget_for(&["a.rs", "c.rs"], Some("s1"));
+        assert_eq!(n.files.len(), 2);
+        assert_eq!(n.files[0].path, "a.rs");
+        assert!(!n.files[0].session_summaries.contains_key("s1"));
+        assert_eq!(
+            n.files[0].session_summaries.get("s2").map(String::as_str),
+            Some("s2 summary")
+        );
+        assert_eq!(n.files[1].path, "b.rs");
+
+        // Dropping a.rs unscoped leaves b.rs and s2's repo summary intact.
+        n.forget_for(&["a.rs"], None);
+        assert_eq!(n.files.len(), 1);
+        assert_eq!(n.files[0].path, "b.rs");
+        assert_eq!(
+            n.session_summaries.get("s2").map(String::as_str),
+            Some("s2 repo summary")
+        );
+
+        n.forget_for(&["b.rs"], None);
+        assert!(n.is_empty());
+    }
+
+    #[test]
+    fn parse_coalesces_duplicate_normalized_file_paths() {
+        let sidecar = r#"{
+            "files": [
+                {"path": "./src/a.rs", "summary": "first summary", "annotations": [{"summary": "one"}]},
+                {"path": "src\\a.rs", "annotations": [{"summary": "two"}, {"summary": "one"}]}
+            ]
+        }"#;
+        let nf = parse(sidecar).unwrap();
+        assert_eq!(nf.files.len(), 1);
+        assert_eq!(nf.files[0].path, "src/a.rs");
+        assert_eq!(nf.files[0].summary, "first summary");
+        assert_eq!(nf.files[0].annotations.len(), 2);
+        assert_eq!(nf.files[0].annotations[0].summary, "one");
+        assert_eq!(nf.files[0].annotations[1].summary, "two");
+
+        // Bare array format coalesces identically, and duplicate empty paths still fail validation.
+        let arr = parse(
+            r#"[
+                {"path": "./src/b.rs", "annotations": [{"summary": "x"}]},
+                {"path": "src/b.rs", "summary": "second summary", "annotations": [{"summary": "y"}]}
+            ]"#,
+        )
+        .unwrap();
+        assert_eq!(arr.files.len(), 1);
+        assert_eq!(arr.files[0].summary, "second summary");
+        assert_eq!(arr.files[0].annotations.len(), 2);
+
+        assert!(
+            parse(r#"{"files":[{"path":"./","annotations":[{"summary":"x"}]},{"path":"","annotations":[{"summary":"y"}]}]}"#)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn validate_rejects_hunk_zero_for_notes_and_tour_steps() {
+        assert!(
+            parse(r#"{"files":[{"path":"a.rs","annotations":[{"hunk":0,"summary":"bad"}]}]}"#)
+                .is_err()
+        );
+        assert!(parse(r#"{"comments":[{"filePath":"a.rs","hunk":0,"summary":"bad"}]}"#).is_err());
+        assert!(parse(r#"{"tour":[{"path":"a.rs","title":"bad","hunk":0}]}"#).is_err());
+
+        assert!(
+            parse(r#"{"files":[{"path":"a.rs","annotations":[{"hunk":1,"summary":"ok"}]}]}"#)
+                .is_ok()
+        );
+        assert!(parse(r#"{"tour":[{"path":"a.rs","title":"ok","hunk":1}]}"#).is_ok());
     }
 }
