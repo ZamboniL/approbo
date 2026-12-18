@@ -104,6 +104,8 @@ struct DiffMut<'a> {
     focus: &'a mut Focus,
     suggest: Option<&'a mut SuggestEditState>,
     clicks: &'a mut Clicks,
+    /// Each hunk's last layout (see [`FileLayouts`]).
+    hunks: &'a mut HashMap<(usize, usize), Block>,
 }
 
 /// Measurements and review state shared by every file section.
@@ -127,6 +129,10 @@ struct View<'a> {
     active_match: Option<((usize, usize, usize), Option<usize>)>,
     scroll_to_match: bool,
     highlighted_ident: Option<(usize, &'a str)>,
+    /// What's laid out however far off screen it is.
+    must_draw: &'a MustDraw,
+    /// Where things have to be to get laid out: the viewport and a margin.
+    near: egui::Rangef,
 }
 
 /// One file's context in the review.
@@ -440,6 +446,8 @@ impl App {
         }
 
         let sel_pair = self.r.sel_pair();
+        let layout_key = self.layout_key(ui.ctx(), row_h, char_w);
+        let must_draw = self.must_draw(sel_pair, active_match);
         let split_on = self.r.split;
         let split_ratio = self.split_ratio;
         let wrap = self.wrap;
@@ -484,6 +492,10 @@ impl App {
             };
             let left_pad = ((avail - max_col) / 2.0).max(16.0);
 
+            // What's this far outside the viewport takes its cached height instead
+            // of being laid out; the margin keeps a scroll's next frame drawn.
+            let clip = ui.clip_rect();
+            let near = egui::Rangef::new(clip.top() - clip.height(), clip.bottom() + clip.height());
             let view = View {
                 pal,
                 mono,
@@ -502,6 +514,8 @@ impl App {
                 active_match,
                 scroll_to_match,
                 highlighted_ident: highlight.as_ref().map(|(fi, s)| (*fi, s.as_str())),
+                must_draw: &must_draw,
+                near,
             };
 
             let Review {
@@ -522,6 +536,8 @@ impl App {
             let hidden_file_notes = &self.hidden_file_notes;
             let expanded_gaps = &self.expanded_gaps;
             let suggest_edit = &mut self.suggest_edit;
+            let layouts = &mut self.diff_scroll.layouts;
+            layouts.validate(layout_key ^ max_col.to_bits() as u64, files.len());
             let mut file_tops = Vec::with_capacity(files.len());
 
             ui.add_space(28.0);
@@ -536,7 +552,19 @@ impl App {
                             if fi > 0 {
                                 ui.add_space(42.0);
                             }
-                            file_tops.push(ui.cursor().top() - content_top);
+                            let top = ui.cursor().top();
+                            file_tops.push(top - content_top);
+                            // Each file gets its own id scope, so skipping one doesn't
+                            // change the ids of the widgets in the files after it.
+                            let scope = ("diff_file", fi);
+                            let fp = file_fp(f);
+                            if let Some(b) = Block::skippable(layouts.get(fi), fp, top, near)
+                                && !must_draw.file(fi)
+                            {
+                                b.place(ui, scope, max_col, &mut ruler_marks);
+                                continue;
+                            }
+                            let first_mark = ruler_marks.len();
                             let sec = FileSection {
                                 fi,
                                 collapsed: collapsed.contains(&fi),
@@ -557,8 +585,13 @@ impl App {
                                 focus,
                                 suggest: suggest_edit.as_mut().filter(|s| s.target.fi == fi),
                                 clicks: &mut clicks,
+                                hunks: &mut layouts.hunks,
                             };
-                            file_section(ui, f, &sec, &view, &mut dm, &mut ruler_marks);
+                            ui.push_id(scope, |ui| {
+                                file_section(ui, f, &sec, &view, &mut dm, &mut ruler_marks);
+                            });
+                            let b = Block::measured(ui, top, &ruler_marks, first_mark, fp);
+                            layouts.set(fi, b);
                         }
                         ui.add_space(56.0);
                     },
@@ -858,6 +891,204 @@ impl App {
                 super::theme::save_split_ratio(self.split_ratio);
             }
         }
+    }
+}
+
+/// A file section, or a hunk with the unchanged lines above it, as last laid
+/// out: its height, and its overview ruler marks relative to its top.
+#[derive(Clone)]
+struct Block {
+    h: f32,
+    marks: Vec<RulerMark>,
+    /// Its [`file_fp`] or [`hunk_fp`] when it was laid out.
+    fp: u64,
+}
+
+impl Block {
+    /// The cached block to put at `top` instead of laying it out, if it's still
+    /// `fp` and well away from what's `near` the viewport.
+    fn skippable(b: Option<&Block>, fp: u64, top: f32, near: egui::Rangef) -> Option<&Block> {
+        b.filter(|b| b.fp == fp && !near.intersects(egui::Rangef::new(top, top + b.h)))
+    }
+
+    /// Reserve this block's space at the cursor, as `scope` would have, and put its
+    /// ruler marks where it now is.
+    fn place(
+        &self,
+        ui: &mut egui::Ui,
+        scope: impl std::hash::Hash + std::fmt::Debug,
+        w: f32,
+        marks: &mut Vec<RulerMark>,
+    ) {
+        let top = ui.cursor().top();
+        ui.push_id(scope, |ui| ui.allocate_space(vec2(w, self.h)));
+        marks.extend(self.marks.iter().map(|m| m.shifted(top)));
+    }
+
+    /// What was laid out since `top`, whose ruler marks start at `first`.
+    fn measured(ui: &egui::Ui, top: f32, marks: &[RulerMark], first: usize, fp: u64) -> Block {
+        Block {
+            h: ui.cursor().top() - top,
+            marks: marks[first..].iter().map(|m| m.shifted(-top)).collect(),
+            fp,
+        }
+    }
+}
+
+/// Every file's and hunk's last layout, so the view can skip laying out what's
+/// far off screen, which on a large diff is most of a frame's time. They're only
+/// good for the [`App::layout_key`] they were laid out under: anything that can
+/// change a height off screen has to change that key or the block's fingerprint.
+#[derive(Default)]
+pub(super) struct FileLayouts {
+    key: u64,
+    files: Vec<Option<Block>>,
+    hunks: HashMap<(usize, usize), Block>,
+}
+
+impl FileLayouts {
+    /// Forget every layout unless they were made under `key`, for `n` files.
+    fn validate(&mut self, key: u64, n: usize) {
+        if self.key != key || self.files.len() != n {
+            self.key = key;
+            self.files = vec![None; n];
+            self.hunks.clear();
+        }
+    }
+
+    fn get(&self, fi: usize) -> Option<&Block> {
+        self.files.get(fi)?.as_ref()
+    }
+
+    fn set(&mut self, fi: usize, l: Block) {
+        if let Some(slot) = self.files.get_mut(fi) {
+            *slot = Some(l);
+        }
+    }
+}
+
+impl RulerMark {
+    fn shifted(&self, dy: f32) -> RulerMark {
+        RulerMark {
+            y0: self.y0 + dy,
+            y1: self.y1 + dy,
+            kind: self.kind,
+        }
+    }
+}
+
+/// What a file's height depends on that deciding, commenting or suggesting an
+/// edit changes: those bump the review's `rev`, which [`App::layout_key`] leaves
+/// out so that one decision doesn't send every file back to be laid out.
+fn file_fp(f: &FileDiff) -> u64 {
+    use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
+    BuildHasherDefault::<DefaultHasher>::default()
+        .hash_one(f.hunks.iter().map(hunk_fp).collect::<Vec<_>>())
+}
+
+/// [`file_fp`] for one hunk.
+fn hunk_fp(h: &crate::diff::Hunk) -> u64 {
+    use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher, Hash, Hasher};
+    let mut s = BuildHasherDefault::<DefaultHasher>::default().build_hasher();
+    std::mem::discriminant(&h.decision).hash(&mut s);
+    h.note.len().hash(&mut s);
+    for c in &h.comments {
+        (c.first, c.last, c.text.len()).hash(&mut s);
+    }
+    for e in &h.suggestions {
+        (e.range, e.edited.len()).hash(&mut s);
+    }
+    for (li, l) in h.lines.iter().enumerate() {
+        if let Some(d) = &l.decision {
+            (li, std::mem::discriminant(d)).hash(&mut s);
+        }
+    }
+    s.finish()
+}
+
+/// Order-independent fingerprint of a set, cheap enough to take every frame.
+fn set_hash<T: std::hash::Hash>(items: impl IntoIterator<Item = T>) -> u64 {
+    use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
+    let b = BuildHasherDefault::<DefaultHasher>::default();
+    items
+        .into_iter()
+        .fold(0u64, |acc, x| acc.wrapping_add(b.hash_one(x)))
+}
+
+impl App {
+    /// What every cached file height depends on besides the width and
+    /// [`file_fp`]: the review's view changes (`touch_view`: folds, full-file
+    /// view, notes and risk results arriving), its files, the window's own folds and note toggles, the
+    /// search (its matches are overview marks), and the layout generation
+    /// (`code::layout_gen`, bumped by reloads, theme and font changes).
+    fn layout_key(&self, ctx: &egui::Context, row_h: f32, char_w: f32) -> u64 {
+        use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
+        let s = &self.search;
+        BuildHasherDefault::<DefaultHasher>::default().hash_one((
+            // `touch` bumps both revisions, `touch_view` only `view_rev`.
+            self.r.view_rev.wrapping_sub(self.r.rev),
+            (self.r.files.len(), self.r.files.as_ptr() as usize),
+            super::code::layout_gen(ctx),
+            (self.r.split, self.wrap, self.split_ratio.to_bits()),
+            (row_h.to_bits(), char_w.to_bits()),
+            set_hash(&self.expanded_notes),
+            set_hash(&self.hidden_hunk_notes),
+            set_hash(&self.hidden_file_notes),
+            set_hash(
+                self.expanded_gaps
+                    .iter()
+                    .map(|(k, v)| (k, v.top.len(), v.bottom.len())),
+            ),
+            (
+                s.is_active(),
+                &s.query,
+                s.opts.case_sensitive,
+                s.opts.whole_word,
+            ),
+            (s.opts.regex, s.matches().len()),
+        ))
+    }
+
+    /// What's laid out even off screen, as `(file, hunk)` (`None` for just the
+    /// file's own part): what a scroll or a text box is about to need.
+    fn must_draw(
+        &self,
+        sel: Option<(usize, usize)>,
+        active_match: Option<((usize, usize, usize), Option<usize>)>,
+    ) -> MustDraw {
+        let f = &self.focus;
+        let hunk = |p: Option<(usize, usize)>| p.map(|(fi, hi)| (fi, Some(hi)));
+        MustDraw(
+            [
+                hunk(sel),
+                hunk(active_match.map(|((fi, hi, _), _)| (fi, hi))),
+                hunk(f.scroll_to_line.map(|(fi, hi, _)| (fi, hi))),
+                f.file_note.map(|fi| (fi, None)),
+                hunk(f.line.map(|(fi, hi, _)| (fi, hi))),
+                hunk(f.suggest_box),
+                hunk(
+                    self.suggest_edit
+                        .as_ref()
+                        .map(|s| (s.target.fi, s.target.hi)),
+                ),
+            ]
+            .into_iter()
+            .flatten()
+            .collect(),
+        )
+    }
+}
+
+/// See [`App::must_draw`].
+struct MustDraw(Vec<(usize, Option<usize>)>);
+
+impl MustDraw {
+    fn file(&self, fi: usize) -> bool {
+        self.0.iter().any(|&(f, _)| f == fi)
+    }
+
+    fn hunk(&self, fi: usize, hi: usize) -> bool {
+        self.0.contains(&(fi, Some(hi)))
     }
 }
 
@@ -1396,119 +1627,137 @@ fn file_hunks(
         if hi > 0 {
             ui.add_space(24.0);
         }
-        if let Some(gap) = gap_at(hi) {
-            file_gap(ui, sec, gap, &base_ctx, dm.clicks);
-            ui.add_space(12.0);
+        // Like the files, each hunk (with the unchanged lines above it) has its own
+        // id scope and is only laid out near the viewport, so a file with hundreds
+        // of hunks doesn't cost them all on every frame.
+        let top = ui.cursor().top();
+        let scope = ("diff_hunk", hi);
+        let fp = hunk_fp(h);
+        if let Some(b) = Block::skippable(dm.hunks.get(&(fi, hi)), fp, top, view.near)
+            && !view.must_draw.hunk(fi, hi)
+        {
+            b.place(ui, scope, view.content_w, &mut ruler_marks);
+            continue;
         }
-        let selected = view.sel == Some((fi, hi));
-        let here = view.lines.filter(|l| (l.fi, l.hi) == (fi, hi));
-        let hunk_active = view
-            .active_match
-            .filter(|&((mf, mh, _), _)| (mf, mh) == (fi, hi));
-        let hunk_active_match = hunk_active.map(|((_, _, ml), _)| ml);
-        let scroll_to_match = view.scroll_to_match && hunk_active_match.is_some();
-        let scroll_to_cursor =
-            here.is_some() && selected && dm.focus.scroll_to_sel && !scroll_to_match;
-        let focus_comment = match dm.focus.line {
-            Some((f2, h2, ci)) if (f2, h2) == (fi, hi) => {
-                dm.focus.line = None;
-                Some(ci)
+        let first_mark = ruler_marks.len();
+        ui.push_id(scope, |ui| {
+            if let Some(gap) = gap_at(hi) {
+                file_gap(ui, sec, gap, &base_ctx, dm.clicks);
+                ui.add_space(12.0);
             }
-            _ => None,
-        };
-        let label = if total > 1 {
-            Some(format!("{}/{total}", hi + 1))
-        } else {
-            None
-        };
-        let search_lines = view
-            .search_by_hunk
-            .get(&(fi, hi))
-            .map_or(&[][..], Vec::as_slice);
-        let active_suggest = dm.suggest.as_deref_mut().filter(|s| s.target.hi == hi);
-        let suggest_label = active_suggest
-            .as_ref()
-            .map(|s| h.suggest_scope(s.target.range));
-        let suggest_editing = active_suggest.as_ref().and_then(|s| s.target.existing);
-        let focus_suggest = if dm.focus.suggest_box == Some((fi, hi)) {
-            dm.focus.suggest_box = None;
-            true
-        } else {
-            false
-        };
-        let suggest_buf = active_suggest.map(|s| &mut s.buffer);
-        let ctx = HunkCtx {
-            notes: sec.hunk_notes(hi, view.pal),
-            notes_expanded: sec.expanded_notes.contains(&(fi, hi)),
-            note_hidden: sec.hidden_hunk_notes.contains(&(fi, hi)),
-            selected,
-            label,
-            focus_note: selected && std::mem::take(&mut dm.focus.hunk_note),
-            gap: false,
-            picked: here.map(|l| l.range()),
-            cursor: here.map(|l| l.cursor),
-            scroll_to_cursor,
-            focus_comment,
-            id_salt: (fi, hi),
-            hscroll_cmd: selected.then_some(view.hscroll_cmd).flatten(),
-            search_lines,
-            active_match: hunk_active_match,
-            active_nth: hunk_active.and_then(|(_, nth)| nth),
-            scroll_to_match,
-            collapsed: sec.collapsed_hunks.contains(&(fi, hi)),
-            mechanical_banner: h.mechanical.as_ref().map(|m| m.banner(path)),
-            can_split: crate::diff::can_split_hunk(h),
-            suggest_label,
-            suggest_editing,
-            focus_suggest,
-            ..base_ctx.clone()
-        };
-        let mut out = hunk_ui(ui, h, suggest_buf, ctx.clone());
-        ruler_marks.extend(std::mem::take(&mut out.ruler_marks));
-        // Pin the hunk header (and its note composer when open) right below the
-        // sticky file header while its code scrolls under it.
-        if out.head.top() < pin + 8.0 && out.rect.bottom() > pin {
-            let pinned = pinned_hunk_header(ui, h, &ctx, out.head, out.rect.bottom(), backdrop_x);
-            if pinned.clicked || pinned.action.is_some() {
-                dm.clicks.select = Some((fi, hi));
+            let selected = view.sel == Some((fi, hi));
+            let here = view.lines.filter(|l| (l.fi, l.hi) == (fi, hi));
+            let hunk_active = view
+                .active_match
+                .filter(|&((mf, mh, _), _)| (mf, mh) == (fi, hi));
+            let hunk_active_match = hunk_active.map(|((_, _, ml), _)| ml);
+            let scroll_to_match = view.scroll_to_match && hunk_active_match.is_some();
+            let scroll_to_cursor =
+                here.is_some() && selected && dm.focus.scroll_to_sel && !scroll_to_match;
+            let focus_comment = match dm.focus.line {
+                Some((f2, h2, ci)) if (f2, h2) == (fi, hi) => {
+                    dm.focus.line = None;
+                    Some(ci)
+                }
+                _ => None,
+            };
+            let label = if total > 1 {
+                Some(format!("{}/{total}", hi + 1))
+            } else {
+                None
+            };
+            let search_lines = view
+                .search_by_hunk
+                .get(&(fi, hi))
+                .map_or(&[][..], Vec::as_slice);
+            let active_suggest = dm.suggest.as_deref_mut().filter(|s| s.target.hi == hi);
+            let suggest_label = active_suggest
+                .as_ref()
+                .map(|s| h.suggest_scope(s.target.range));
+            let suggest_editing = active_suggest.as_ref().and_then(|s| s.target.existing);
+            let focus_suggest = if dm.focus.suggest_box == Some((fi, hi)) {
+                dm.focus.suggest_box = None;
+                true
+            } else {
+                false
+            };
+            let suggest_buf = active_suggest.map(|s| &mut s.buffer);
+            let ctx = HunkCtx {
+                notes: sec.hunk_notes(hi, view.pal),
+                notes_expanded: sec.expanded_notes.contains(&(fi, hi)),
+                note_hidden: sec.hidden_hunk_notes.contains(&(fi, hi)),
+                selected,
+                label,
+                focus_note: selected && std::mem::take(&mut dm.focus.hunk_note),
+                gap: false,
+                picked: here.map(|l| l.range()),
+                cursor: here.map(|l| l.cursor),
+                scroll_to_cursor,
+                focus_comment,
+                id_salt: (fi, hi),
+                hscroll_cmd: selected.then_some(view.hscroll_cmd).flatten(),
+                search_lines,
+                active_match: hunk_active_match,
+                active_nth: hunk_active.and_then(|(_, nth)| nth),
+                scroll_to_match,
+                collapsed: sec.collapsed_hunks.contains(&(fi, hi)),
+                mechanical_banner: h.mechanical.as_ref().map(|m| m.banner(path)),
+                can_split: crate::diff::can_split_hunk(h),
+                suggest_label,
+                suggest_editing,
+                focus_suggest,
+                ..base_ctx.clone()
+            };
+            let mut out = hunk_ui(ui, h, suggest_buf, ctx.clone());
+            ruler_marks.extend(std::mem::take(&mut out.ruler_marks));
+            // Pin the hunk header (and its note composer when open) right below the
+            // sticky file header while its code scrolls under it.
+            if out.head.top() < pin + 8.0 && out.rect.bottom() > pin {
+                let pinned =
+                    pinned_hunk_header(ui, h, &ctx, out.head, out.rect.bottom(), backdrop_x);
+                if pinned.clicked || pinned.action.is_some() {
+                    dm.clicks.select = Some((fi, hi));
+                }
+                if pinned.action.is_some() {
+                    dm.clicks.decision = pinned.action;
+                }
+                if pinned.clear {
+                    dm.clicks.clear = Some((fi, hi));
+                }
+                if pinned.toggle_note_hide {
+                    dm.clicks.toggle_hunk_note_hide = Some((fi, hi));
+                }
+                if pinned.split {
+                    dm.clicks.split = Some((fi, hi));
+                }
+                if pinned.suggest_open {
+                    dm.clicks.suggest_open = Some((fi, hi, None));
+                }
             }
-            if pinned.action.is_some() {
-                dm.clicks.decision = pinned.action;
+            if let Some((target, align)) = out.scroll_target {
+                ui.scroll_to_rect(target, align);
+                dm.focus.scroll_to_sel = false;
+                // The line jump has reached its row; stop asking for it.
+                if dm
+                    .focus
+                    .scroll_to_line
+                    .is_some_and(|(lf, lh, _)| (lf, lh) == (fi, hi))
+                {
+                    dm.focus.scroll_to_line = None;
+                }
             }
-            if pinned.clear {
-                dm.clicks.clear = Some((fi, hi));
+            if scroll_to_cursor {
+                dm.focus.scroll_to_sel = false;
             }
-            if pinned.toggle_note_hide {
-                dm.clicks.toggle_hunk_note_hide = Some((fi, hi));
+            dm.clicks.record_hunk(fi, hi, &out);
+            if selected && dm.focus.scroll_to_sel {
+                let under_file = out.rect.with_min_y(out.rect.top() - file_head_h - 12.0);
+                ui.scroll_to_rect(under_file, Some(Align::Min));
+                dm.focus.scroll_to_sel = false;
             }
-            if pinned.split {
-                dm.clicks.split = Some((fi, hi));
-            }
-            if pinned.suggest_open {
-                dm.clicks.suggest_open = Some((fi, hi, None));
-            }
-        }
-        if let Some((target, align)) = out.scroll_target {
-            ui.scroll_to_rect(target, align);
-            dm.focus.scroll_to_sel = false;
-            // The line jump has reached its row; stop asking for it.
-            if dm
-                .focus
-                .scroll_to_line
-                .is_some_and(|(lf, lh, _)| (lf, lh) == (fi, hi))
-            {
-                dm.focus.scroll_to_line = None;
-            }
-        }
-        if scroll_to_cursor {
-            dm.focus.scroll_to_sel = false;
-        }
-        dm.clicks.record_hunk(fi, hi, &out);
-        if selected && dm.focus.scroll_to_sel {
-            let under_file = out.rect.with_min_y(out.rect.top() - file_head_h - 12.0);
-            ui.scroll_to_rect(under_file, Some(Align::Min));
-            dm.focus.scroll_to_sel = false;
-        }
+        });
+        let b = Block::measured(ui, top, &ruler_marks, first_mark, fp);
+        dm.hunks.insert((fi, hi), b);
     }
     if let Some(gap) = gap_at(total) {
         ui.add_space(12.0);
@@ -2125,6 +2374,195 @@ mod tests {
             app.focus.scroll_to_line.is_none(),
             "line jump should clear once it reached its row"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Builds a review of `n` files whose every other line changed, tall enough
+    /// that most are far off an 800×400 window.
+    fn tall_review(n: usize) -> crate::review::Review {
+        let files = (0..n)
+            .map(|i| {
+                let old: String = (0..60).map(|l| format!("old {i} {l}\n")).collect();
+                let new: String = (0..60)
+                    .map(|l| {
+                        if l % 2 == 0 {
+                            format!("new {i} {l}\n")
+                        } else {
+                            format!("old {i} {l}\n")
+                        }
+                    })
+                    .collect();
+                crate::diff::build_file(crate::diff::Versions {
+                    path: format!("f{i:02}.rs"),
+                    old_path: None,
+                    status: crate::git::Status::Modified,
+                    mode: crate::git::Mode::Regular,
+                    old_mode: None,
+                    old: old.into_bytes(),
+                    new: Some(new.into_bytes()),
+                })
+                .unwrap()
+            })
+            .collect();
+        crate::review::Review::new(files, false, crate::git::Source::Worktree)
+    }
+
+    #[test]
+    fn files_far_off_screen_reuse_their_cached_layout() {
+        let dir = crate::testutil::repo("gui-file-layout-cache");
+        let mut app = super::super::App::new_test(dir.to_path_buf(), tall_review(30));
+        let ctx = eframe::egui::Context::default();
+        ctx.global_style_mut(|s| {
+            s.animation_time = 0.0;
+            s.scroll_animation = eframe::egui::style::ScrollAnimation::none();
+        });
+        let pal = super::Palette::GRAPHITE;
+        let mut t = 0.0;
+        let mut frame = |app: &mut super::super::App| {
+            t += 1.0;
+            let raw = eframe::egui::RawInput {
+                screen_rect: Some(eframe::egui::Rect::from_min_size(
+                    eframe::egui::pos2(0.0, 0.0),
+                    eframe::egui::vec2(800.0, 400.0),
+                )),
+                time: Some(t),
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(raw, |ui| app.diff_view(ui, &pal));
+            out.textures_delta.clear();
+            app.diff_scroll.file_tops.clone()
+        };
+        let last = 29;
+        let h = |app: &super::super::App, fi: usize| app.diff_scroll.layouts.get(fi).unwrap().h;
+
+        // The first frame lays out every file; the next skips the far ones but
+        // puts every file exactly where laying it out did.
+        let laid_out = frame(&mut app);
+        assert!(app.diff_scroll.layouts.files.iter().all(Option::is_some));
+        assert_eq!(frame(&mut app), laid_out);
+
+        // A far file takes its cached height without being laid out again.
+        let real = h(&app, last - 1);
+        app.diff_scroll.layouts.files[last - 1].as_mut().unwrap().h = real + 1000.0;
+        let tops = frame(&mut app);
+        assert_eq!(tops[last] - laid_out[last], 1000.0);
+        assert_eq!(h(&app, last - 1), real + 1000.0);
+
+        // A decision there changes its fingerprint, so it's laid out again.
+        app.r.files[last - 1].hunks[0].decision = crate::diff::Decision::Reject;
+        app.r.touch();
+        frame(&mut app);
+        assert!(
+            h(&app, last - 1) > real,
+            "a rejected hunk shows its note box"
+        );
+        app.r.files[last - 1].hunks[0].decision = crate::diff::Decision::Pending;
+        app.r.touch();
+        frame(&mut app);
+        assert_eq!(h(&app, last - 1), real);
+
+        // A change to the whole view (here split view) drops every cached layout.
+        app.diff_scroll.layouts.files[last - 1].as_mut().unwrap().h = real + 1000.0;
+        app.r.split = true;
+        frame(&mut app);
+        assert_ne!(h(&app, last - 1), real + 1000.0);
+        app.r.split = false;
+        frame(&mut app);
+        assert_eq!(frame(&mut app), laid_out);
+
+        // Selecting a far file lays it out and scrolls to it.
+        app.r.select_hunk(last, 0);
+        app.focus.scroll_to_sel = true;
+        frame(&mut app);
+        let tops = frame(&mut app);
+        assert_eq!(tops, laid_out);
+        assert!(app.diff_scroll.offset > laid_out[last - 1]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn hunks_far_off_screen_reuse_their_cached_layout() {
+        let dir = crate::testutil::repo("gui-hunk-layout-cache");
+        // One file of 150 hunks (a change every 10 lines), then a small one.
+        let mut r = tall_review(2);
+        let old: String = (0..1500).map(|l| format!("line {l}\n")).collect();
+        let new: String = (0..1500)
+            .map(|l| {
+                if l % 10 == 0 {
+                    format!("changed {l}\n")
+                } else {
+                    format!("line {l}\n")
+                }
+            })
+            .collect();
+        r.files[0] = crate::diff::build_file(crate::diff::Versions {
+            path: "big.rs".into(),
+            old_path: None,
+            status: crate::git::Status::Modified,
+            mode: crate::git::Mode::Regular,
+            old_mode: None,
+            old: old.into_bytes(),
+            new: Some(new.into_bytes()),
+        })
+        .unwrap();
+        let r = crate::review::Review::new(std::mem::take(&mut r.files), false, r.source);
+        let hunks = r.files[0].hunks.len();
+        assert!(hunks > 100, "{hunks} hunks");
+        let mut app = super::super::App::new_test(dir.to_path_buf(), r);
+        let ctx = eframe::egui::Context::default();
+        ctx.global_style_mut(|s| {
+            s.animation_time = 0.0;
+            s.scroll_animation = eframe::egui::style::ScrollAnimation::none();
+        });
+        let pal = super::Palette::GRAPHITE;
+        let mut t = 0.0;
+        let mut frame = |app: &mut super::super::App| {
+            t += 1.0;
+            let raw = eframe::egui::RawInput {
+                screen_rect: Some(eframe::egui::Rect::from_min_size(
+                    eframe::egui::pos2(0.0, 0.0),
+                    eframe::egui::vec2(800.0, 400.0),
+                )),
+                time: Some(t),
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(raw, |ui| app.diff_view(ui, &pal));
+            out.textures_delta.clear();
+            app.diff_scroll.file_tops[1]
+        };
+        let far = hunks - 2;
+        fn block(app: &mut super::super::App, at: (usize, usize)) -> &mut super::Block {
+            app.diff_scroll.layouts.hunks.get_mut(&at).unwrap()
+        }
+
+        // The big file is selected, so it's laid out, but its far hunks come from
+        // the cache and land exactly where laying them out put them.
+        let laid_out = frame(&mut app);
+        let cached = app.diff_scroll.layouts.hunks.keys();
+        assert_eq!(cached.filter(|k| k.0 == 0).count(), hunks);
+        assert_eq!(frame(&mut app), laid_out);
+        let real = block(&mut app, (0, far)).h;
+        block(&mut app, (0, far)).h = real + 1000.0;
+        assert_eq!(frame(&mut app), laid_out + 1000.0);
+
+        // A decision on that hunk lays out just that hunk again.
+        app.r.files[0].hunks[far].decision = crate::diff::Decision::Reject;
+        app.r.touch();
+        frame(&mut app);
+        assert!(
+            block(&mut app, (0, far)).h > real,
+            "a rejected hunk shows its note box"
+        );
+        app.r.files[0].hunks[far].decision = crate::diff::Decision::Pending;
+        app.r.touch();
+        assert_eq!(frame(&mut app), laid_out);
+
+        // Selecting it scrolls there with the hunks above it still in place.
+        app.r.select_hunk(0, far);
+        app.focus.scroll_to_sel = true;
+        frame(&mut app);
+        assert_eq!(frame(&mut app), laid_out);
+        assert!(app.diff_scroll.offset > laid_out - 2000.0);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

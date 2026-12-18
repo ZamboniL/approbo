@@ -71,8 +71,33 @@ pub(super) fn cache_gen(ctx: &egui::Context) -> u64 {
     ctx.data(|d| d.get_temp::<u64>(cache_gen_id())).unwrap_or(0)
 }
 
-/// Clear all cached diff-line galleys (call when files, highlights, gaps, or theme change).
+fn layout_gen_id() -> egui::Id {
+    egui::Id::unique("verdict_layout_gen")
+}
+
+/// Monotonic generation bumped by [`clear_galley_cache`] but not by
+/// [`recolor_galley_cache`]: a change that can move rows, so the diff view's
+/// cached file heights (see `FileLayouts` in `diff.rs`) are stale.
+pub(super) fn layout_gen(ctx: &egui::Context) -> u64 {
+    ctx.data(|d| d.get_temp::<u64>(layout_gen_id()))
+        .unwrap_or(0)
+}
+
+/// Clear all cached diff-line galleys (call when files, gaps, or theme change).
 pub(super) fn clear_galley_cache(ctx: &egui::Context) {
+    ctx.data_mut(|d| {
+        let next = d
+            .get_temp::<u64>(layout_gen_id())
+            .unwrap_or(0)
+            .wrapping_add(1);
+        d.insert_temp(layout_gen_id(), next);
+    });
+    recolor_galley_cache(ctx);
+}
+
+/// Clear the cached galleys after highlighting changed a file's colors only:
+/// its text and fonts, and so its rows' sizes, are the same.
+pub(super) fn recolor_galley_cache(ctx: &egui::Context) {
     let cache = ctx.data_mut(|d| {
         let next_gen = d
             .get_temp::<u64>(cache_gen_id())

@@ -665,6 +665,9 @@ struct DiffScrollMemo {
     /// Set by a reload: the file the view was in and how far into it, to scroll
     /// back to once the new layout is known.
     anchor: Option<(String, f32)>,
+    /// Each file's and hunk's height and overview marks as last laid out, so what's
+    /// off screen can be skipped.
+    layouts: diff::FileLayouts,
 }
 
 /// Text boxes to focus and scrolling to do on the next frame, asked for by a key or
@@ -1804,7 +1807,7 @@ impl App {
                 Ok((i, hl)) => {
                     if let Some(f) = self.r.files.get_mut(i) {
                         f.hl = Some(hl);
-                        code::clear_galley_cache(ctx);
+                        code::recolor_galley_cache(ctx);
                     }
                     self.hl_left = self.hl_left.saturating_sub(1);
                 }
