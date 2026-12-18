@@ -4,6 +4,7 @@
 //! It draws on /dev/tty rather than stdout, so the feedback printed on stdout at the
 //! end can still be piped. Long text (multi-line notes, hunk edits) goes to $EDITOR.
 
+mod bench;
 mod draw;
 mod input;
 mod render;
@@ -15,6 +16,7 @@ use crate::diff::{self, Decision};
 use crate::draft::Drafts;
 use crate::review::{Effect, Review};
 use crate::ui::{HlReceiver, Mode, Outcome, hl_jobs, spawn_highlighter};
+use bench::bench;
 use crossterm::event;
 use ratatui::layout::Rect;
 use ratatui::style::Color;
@@ -263,6 +265,73 @@ struct App {
     pending_inbox_hook: bool,
 }
 
+impl App {
+    fn new(
+        repo: PathBuf,
+        mut review: Review,
+        mode: Mode,
+        inbox: Option<crate::inbox::Inbox>,
+        bench: bool,
+    ) -> App {
+        let jobs = hl_jobs(&review.files);
+        // A bench run times the review alone: no drafts, checks or update check.
+        let (drafts, restored) = if bench {
+            (Drafts::off(), 0)
+        } else {
+            Drafts::open(&repo, &mut review)
+        };
+        if !bench {
+            review.start_checks(&repo, || {});
+        }
+        review.start_risk(&repo, || {});
+        let rx = spawn_highlighter(jobs, || {});
+        let update_rx = if bench {
+            None
+        } else {
+            crate::update::maybe_check_background(|| {})
+        };
+        let mut app = App {
+            repo,
+            r: review,
+            mode,
+            state: State::Normal,
+            scroll: 0,
+            hscroll_left: 0,
+            hscroll_right: 0,
+            split_ratio: 0.5,
+            flash: None,
+            hl_rx: rx,
+            update_rx,
+            result: None,
+            quit: false,
+            main_area: Rect::default(),
+            list_area: Rect::default(),
+            list_inner: Rect::default(),
+            visible: Vec::new(),
+            list_top: 0,
+            drafts,
+            rows_cache: Vec::new(),
+            rows_key: None,
+            line_drag: None,
+            search: crate::search::Search::default(),
+            rail: crate::rail::Rail::default(),
+            rail_rows: std::sync::Arc::default(),
+            inbox,
+            pending_inbox_reload: false,
+            pending_inbox_hook: false,
+        };
+        if restored > 0 {
+            let clear = crate::ui::keys::key(crate::ui::keys::Command::Clear)
+                .map(|k| format!(". {k} clears a hunk"))
+                .unwrap_or_default();
+            app.info(format!(
+                "restored your unsubmitted review of {restored} file(s){clear}"
+            ));
+        }
+        app
+    }
+}
+
 /// Show `review` in the terminal until it's submitted (`Some`) or quit (`None`).
 pub fn run(repo: PathBuf, review: Review, mode: Mode) -> Result<Option<Outcome>, String> {
     run_with_inbox(repo, review, mode, None)
@@ -282,54 +351,14 @@ pub fn run_inbox(mut inbox: crate::inbox::Inbox, cfg: &crate::ui::UiConfig) -> R
 
 fn run_with_inbox(
     repo: PathBuf,
-    mut review: Review,
+    review: Review,
     mode: Mode,
     inbox: Option<crate::inbox::Inbox>,
 ) -> Result<Option<Outcome>, String> {
-    let jobs = hl_jobs(&review.files);
-    let (drafts, restored) = Drafts::open(&repo, &mut review);
-    review.start_checks(&repo, || {});
-    review.start_risk(&repo, || {});
-    let rx = spawn_highlighter(jobs, || {});
-    let update_rx = crate::update::maybe_check_background(|| {});
-    let mut app = App {
-        repo,
-        r: review,
-        mode,
-        state: State::Normal,
-        scroll: 0,
-        hscroll_left: 0,
-        hscroll_right: 0,
-        split_ratio: 0.5,
-        flash: None,
-        hl_rx: rx,
-        update_rx,
-        result: None,
-        quit: false,
-        main_area: Rect::default(),
-        list_area: Rect::default(),
-        list_inner: Rect::default(),
-        visible: Vec::new(),
-        list_top: 0,
-        drafts,
-        rows_cache: Vec::new(),
-        rows_key: None,
-        line_drag: None,
-        search: crate::search::Search::default(),
-        rail: crate::rail::Rail::default(),
-        rail_rows: std::sync::Arc::default(),
-        inbox,
-        pending_inbox_reload: false,
-        pending_inbox_hook: false,
-    };
-    if restored > 0 {
-        let clear = crate::ui::keys::key(crate::ui::keys::Command::Clear)
-            .map(|k| format!(". {k} clears a hunk"))
-            .unwrap_or_default();
-        app.info(format!(
-            "restored your unsubmitted review of {restored} file(s){clear}"
-        ));
+    if crate::perf::on() {
+        return bench(App::new(repo, review, mode, inbox, true));
     }
+    let mut app = App::new(repo, review, mode, inbox, false);
     install_panic_hook();
     let mut tty = Tty::open()?;
     let io = |e: std::io::Error| e.to_string();

@@ -3,6 +3,7 @@
 
 mod backend;
 mod badge;
+mod bench;
 mod capture;
 mod chrome;
 mod code;
@@ -22,6 +23,7 @@ use crate::review::{Effect, Review};
 use crate::ui::keys::{self, Command};
 use crate::ui::{HlReceiver, Mode, Outcome, hl_jobs, spawn_highlighter_with_theme};
 use backend::event_loop_hook;
+use bench::Bench;
 use capture::Capture;
 use eframe::egui::{self, Event, Key, Stroke};
 use std::cell::RefCell;
@@ -303,7 +305,15 @@ fn run_with_inbox(
 ) -> Result<Option<Outcome>, String> {
     let result: Rc<RefCell<Option<Outcome>>> = Rc::default();
     let capture = Capture::from_env();
-    let (drafts, restored) = if capture.is_some() {
+    let bench = Bench::from_env();
+    if bench.is_some() {
+        crate::perf::mark("ui_started");
+        crate::perf::info("files", review.files.len());
+    }
+    // A scripted window (a screenshot or a bench run) looks the same everywhere and
+    // leaves the user's settings, drafts and checks alone.
+    let scripted = capture.is_some() || bench.is_some();
+    let (drafts, restored) = if scripted {
         (Drafts::off(), 0)
     } else {
         Drafts::open(&repo, &mut review)
@@ -320,12 +330,12 @@ fn run_with_inbox(
         .unwrap_or_default();
     let frame = chrome::Frame::pick();
     // Scripted screenshots always use Graphite dark, so they look the same everywhere.
-    let theme_pref = if capture.is_some() {
+    let theme_pref = if scripted {
         ThemePref::Graphite
     } else {
         ThemePref::load()
     };
-    let split_ratio = if capture.is_some() {
+    let split_ratio = if scripted {
         code::SPLIT_RATIO_DEFAULT
     } else {
         theme::load_split_ratio(
@@ -348,6 +358,11 @@ fn run_with_inbox(
                 .with_min_inner_size([680.0, 440.0]),
         ),
         event_loop_builder: event_loop_hook(),
+        // A bench run times frames back to back, not at the display's refresh rate.
+        glow_options: eframe::egui_glow::GlowConfiguration {
+            vsync: bench.is_none(),
+            ..Default::default()
+        },
         ..Default::default()
     };
     let res = result.clone();
@@ -361,12 +376,12 @@ fn run_with_inbox(
             setup_style(&cc.egui_ctx, theme.palette());
             let mut review = review;
             let wake = cc.egui_ctx.clone();
-            if capture.is_none() {
+            if !scripted {
                 review.start_checks(&repo, move || wake.request_repaint());
             }
             let wake_risk = cc.egui_ctx.clone();
             review.start_risk(&repo, move || wake_risk.request_repaint());
-            let light_syntax_theme = if capture.is_some() {
+            let light_syntax_theme = if scripted {
                 crate::settings::DEFAULT_LIGHT_THEME.to_owned()
             } else {
                 crate::settings::load_light_theme()
@@ -381,13 +396,13 @@ fn run_with_inbox(
             let rx = spawn_highlighter_with_theme(jobs, initial_syntax_theme, move || {
                 ctx.request_repaint();
             });
-            let update = if capture.is_some() {
+            let update = if scripted {
                 UpdateState::idle()
             } else {
                 let wake_upd = cc.egui_ctx.clone();
                 UpdateState::start(move || wake_upd.request_repaint())
             };
-            let setup_offer = if capture.is_some() {
+            let setup_offer = if scripted {
                 Vec::new()
             } else {
                 crate::commands::setup::offer()
@@ -416,6 +431,7 @@ fn run_with_inbox(
                 hidden_file_notes: HashSet::new(),
                 hl_left,
                 capture,
+                bench,
                 drafts,
                 notice,
                 setup_offer,
@@ -449,6 +465,9 @@ fn run_with_inbox(
         }),
     )
     .map_err(|e| format!("could not open the window: {e}"))?;
+    if crate::perf::on() {
+        crate::perf::finish("gui")?;
+    }
     if let Some(err) = capture_err.and_then(|e| e.lock().ok().and_then(|mut g| g.take())) {
         return Err(err);
     }
@@ -571,6 +590,7 @@ struct App {
     hl_left: usize,
     /// Scripted screenshot run (`VERDICT_SCREENSHOT`), for development and docs.
     capture: Option<Capture>,
+    bench: Option<Bench>,
     /// The review saved as you go, until it's submitted or skipped.
     drafts: Drafts,
     /// Something to tell the reviewer, shown above the footer until dismissed.
@@ -777,7 +797,7 @@ impl App {
     /// resolved palette changes.
     pub(super) fn set_theme_pref(&mut self, ctx: &egui::Context, pref: ThemePref) {
         self.theme_pref = pref;
-        if self.capture.is_none() {
+        if !self.scripted() {
             pref.save();
         }
         let resolved = pref.resolve(ctx.system_theme());
@@ -1539,7 +1559,7 @@ impl App {
                     let delta = if wider_left { 0.05 } else { -0.05 };
                     self.split_ratio = (self.split_ratio + delta)
                         .clamp(code::SPLIT_RATIO_MIN, code::SPLIT_RATIO_MAX);
-                    if self.capture.is_none() {
+                    if !self.scripted() {
                         theme::save_split_ratio(self.split_ratio);
                     }
                 }
@@ -1739,6 +1759,7 @@ impl App {
             hidden_file_notes: HashSet::new(),
             hl_left: 0,
             capture: None,
+            bench: None,
             drafts: Drafts::off(),
             notice: None,
             setup_offer: Vec::new(),
@@ -1770,6 +1791,11 @@ impl App {
             rule_ids: panels::RuleIdPool::default(),
         }
     }
+    /// Whether the window drives itself: a scripted screenshot or a bench run.
+    fn scripted(&self) -> bool {
+        self.capture.is_some() || self.bench.is_some()
+    }
+
     /// Drain completed background syntax-highlighting results, resetting `hl_left`
     /// once the worker channel disconnects (e.g. when remaining files have no grammar).
     fn poll_highlighter(&mut self, ctx: &egui::Context) {
@@ -1919,7 +1945,10 @@ pub(super) fn key_of(key: Key, shift: bool) -> Option<keys::Key> {
 }
 
 impl eframe::App for App {
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        if let Some(b) = &mut self.bench {
+            b.cpu(frame.info().cpu_usage);
+        }
         let ctx = ui.ctx().clone();
         if self.theme_pref == ThemePref::System {
             let resolved = self.theme_pref.resolve(ctx.system_theme());
@@ -1930,7 +1959,7 @@ impl eframe::App for App {
         self.poll_highlighter(&ctx);
         self.r.poll();
         self.update.poll();
-        if self.capture.is_none() {
+        if !self.scripted() {
             self.badge.sync(&ctx, self.r.files_pending());
         }
         if self.r.auto_reload
@@ -1946,7 +1975,7 @@ impl eframe::App for App {
             if self.pending_inbox_reload && self.git_panel.inspect_backup.is_none() {
                 self.pending_inbox_reload = false;
                 self.reload(&ctx, true);
-            } else if self.capture.is_none() {
+            } else if !self.scripted() {
                 self.reload(&ctx, false);
             }
         }
@@ -2175,6 +2204,9 @@ impl eframe::App for App {
         if let Some(c) = &mut self.capture {
             c.feed(ctx, raw, ready);
         }
+        if let Some(b) = &mut self.bench {
+            b.feed(ctx, raw, ready);
+        }
     }
 }
 
@@ -2219,6 +2251,7 @@ mod tests {
             hidden_file_notes: HashSet::new(),
             hl_left: 0,
             capture: None,
+            bench: None,
             drafts: Drafts::off(),
             notice: None,
             setup_offer: Vec::new(),
@@ -2298,6 +2331,7 @@ mod tests {
             hidden_file_notes: HashSet::new(),
             hl_left: 0,
             capture: None,
+            bench: None,
             drafts: Drafts::off(),
             notice: None,
             setup_offer: Vec::new(),

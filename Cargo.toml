@@ -107,3 +107,9 @@ harness = false
 [[test]]
 name = "agents"
 harness = false
+
+# The performance suite, timing both interfaces on large diffs:
+# `cargo bench --bench perf -- --help`.
+[[bench]]
+name = "perf"
+harness = false

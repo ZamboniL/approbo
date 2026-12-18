@@ -80,6 +80,8 @@ when it isn't the `verdict` on your `PATH`.
 | `src/ui/` | choosing and starting the interface (`config.rs`, `mod.rs`, `launch.rs`), the shared keymap, help and Command Palette (`keys.rs`), the background highlighter, and the scripted review the workflow tests drive (`script.rs`) |
 | `src/ui/gui/` | the egui window: `diff.rs` and `hunk.rs` draw the review, `code.rs` the code rows, `panels.rs` the top bar, Turn tab, file rail and footer drawers, `markdown.rs` the Markdown in the Turn tab, `theme.rs` the Graphite and Stone Light palettes and bundled Geist fonts, `widgets.rs` the Ledger controls, `capture.rs` the scripted screenshots |
 | `src/ui/tui/` | the ratatui terminal interface: `rows.rs` lays out the review, `render.rs` draws it, `draw.rs` the bars and panels, `input.rs` handles keys and the mouse, `tty.rs` owns the terminal |
+| `src/perf.rs` | bench mode (`VERDICT_BENCH`): the key script both interfaces run, and the timings they write; the terminal's side is `ui/tui/bench.rs`, the window's `ui/gui/bench.rs` |
+| `benches/perf.rs` | the performance suite, which runs bench mode on large diffs and compares with a saved baseline |
 | `tests/` | `review/` runs whole review workflows against the built binary, one file per workflow (`plain.rs`, `hook.rs`, `watch.rs`, `nav.rs`) on a shared `harness.rs`, `packs.rs` runs the language pack cases in `tests/packs/`, `agents.rs` runs the agent pack cases in `tests/agents/`, and `workflows.rs` checks the actions lockfile |
 
 ## Rules that keep it this way
@@ -278,6 +280,75 @@ verdict is licensed under the GNU GPL, version 3 or later. By submitting a
 contribution, you agree that it's licensed under the same terms.
 
 # Development tools
+
+## Performance suite
+
+`cargo bench --bench perf` times both interfaces on large diffs, so you can tell
+whether a change made verdict faster or slower. It builds the release binary,
+runs each review a few times and prints the median of every measurement, with
+the fastest and slowest run next to it.
+
+Save a baseline before you change anything, then compare with it afterwards:
+
+```sh
+cargo bench --bench perf -- --save main       # before the change
+cargo bench --bench perf -- --baseline main   # after it
+```
+
+With a baseline, each line shows the change in percent. A line says `SLOWER` or
+`faster` when it moved by more than 10% and no run of one overlaps the runs of the
+other. A bigger move inside that noise says `~ noise`; run with more `--runs` to
+settle it.
+
+| Option | Does |
+|---|---|
+| `--ui tui\|gui\|all` | which interfaces to run (default `all`) |
+| `--fixture synthetic\|verdict\|all` | which diffs to review (default `all`) |
+| `--runs N` | how many times to run each review (default 3) |
+| `--save NAME` | saves the results as baseline `NAME` |
+| `--baseline NAME` | compares with baseline `NAME`, or with a results file given by path |
+
+There are two diffs. `synthetic` is a generated repository: about 170 files in
+five languages, a 30,000-line file, a 300 KB minified line, and added, deleted and
+renamed files. `verdict` is this repository's own history, the 20 commits up to
+`5cebd87`. Its commit is fixed so the diff stays the same on every branch; in a
+shallow clone it's skipped. Both are built once under `target/perf/fixtures/`.
+The window is skipped when there's no display, and each interface is skipped
+when the binary was built without it.
+
+Each run starts `verdict --tui` or `verdict --gui` on the diff with
+`VERDICT_BENCH=FILE`, in a home directory of its own so your config and themes
+don't change the numbers. Bench mode times the start of the review, waits until
+highlighting and the risk checks are done, then presses a fixed script of keys
+(`SCENARIO` in `src/perf.rs`): 150 × `j`, 150 × PageDown, 80 × `]`, `G` and `g`
+10 times each, 6 × `s` and 100 × `a`. It writes what it measured to `FILE` and
+closes without submitting, so nothing in git or `.git/verdict` changes.
+
+| Measurement | What it is |
+|---|---|
+| `startup.diff_loaded_ms` | when the diff was read from git, counted from the start of `main` |
+| `startup.review_ready_ms` | when the review was built, before the interface opens |
+| `startup.first_frame_ms` | when the first frame was on screen |
+| `startup.ready_ms` | when highlighting and the risk checks were done |
+| `startup.script_done_ms` | when the last key of the script was handled |
+| `frame.PHASE.mean`, `.p50`, `.p95`, `.max` | how long the frames of one part of the script took, in ms |
+| `frame.ready_redraws.*` | the frames drawn while highlighting came in |
+| `frame.PHASE.cpu.*` | the window only: eframe's CPU time for those frames, without waiting on the display |
+| `process.wall_ms` | the whole run, from starting the process until it exited |
+| `process.peak_rss_mb` | the most memory the process used (Linux only) |
+| `info.bytes_drawn` | the terminal only: how many bytes of escape sequences the script drew |
+
+The terminal draws into an off-screen 200×50 terminal through the same crossterm
+backend as a real one, so a frame's time includes encoding it, but not how fast
+your terminal emulator shows it. The window runs with vsync off, one key per
+frame, and a frame's time is the time from the start of one frame to the start
+of the next. On Wayland the compositor still paces frames, so the `.cpu` numbers
+are the ones to compare there.
+
+The numbers only compare on the same machine under similar load. Results go to
+`target/perf/last.json` and baselines to `target/perf/baselines/`. When you change
+the key script, bump `SCENARIO_VERSION` in `src/perf.rs`: the suite won't compare
+results from different scripts.
 
 ## Scripted screenshots
 

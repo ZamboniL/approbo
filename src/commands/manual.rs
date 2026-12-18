@@ -121,6 +121,7 @@ pub fn run(opts: Opts) -> Result<(), String> {
         let files = diff::load(&repo, &source, None)?;
         (repo, source, files, None)
     };
+    crate::perf::mark("diff_loaded");
     let follow = if watch {
         Watch::new(&repo, &source, None, repo_paths(&pathspec, &repo))
     } else {
@@ -179,6 +180,7 @@ pub fn run(opts: Opts) -> Result<(), String> {
         None => ui::Mode::Manual,
     };
     review.prepare_fast(&repo);
+    crate::perf::mark("review_ready");
     let review_target = review.github.clone();
     let outcome = ui::run(repo.clone(), review, mode, choice, &cfg)?;
     if let Some(Some(gh)) = outcome.as_ref().map(|o| o.github.as_ref()) {

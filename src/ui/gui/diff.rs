@@ -854,7 +854,7 @@ impl App {
         }
         if self.split_ratio_dirty && !ctx.input(|i| i.pointer.any_down()) {
             self.split_ratio_dirty = false;
-            if self.capture.is_none() {
+            if !self.scripted() {
                 super::theme::save_split_ratio(self.split_ratio);
             }
         }

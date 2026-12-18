@@ -19,6 +19,7 @@ mod langs;
 mod nav;
 mod notes;
 mod packs;
+mod perf;
 mod plugins;
 mod rail;
 mod review;
@@ -525,6 +526,7 @@ pub(crate) fn complete_agents(current: &std::ffi::OsStr) -> Vec<CompletionCandid
 }
 
 fn main() -> ExitCode {
+    perf::start();
     CompleteEnv::with_factory(Cli::command).complete();
     wslg_env();
     let cli = Cli::parse();
