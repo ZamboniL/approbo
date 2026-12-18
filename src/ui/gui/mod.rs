@@ -8,6 +8,7 @@ mod capture;
 mod chrome;
 mod code;
 mod diff;
+mod glide;
 mod hunk;
 mod icons;
 mod markdown;
@@ -452,6 +453,7 @@ fn run_with_inbox(
                 peek: overlays::PeekState::default(),
                 rail: crate::rail::Rail::default(),
                 ruler_scroll_y: None,
+                glide: glide::Glide::default(),
                 diff_scroll: DiffScrollMemo::default(),
                 suggest_edit: None,
                 inbox,
@@ -632,6 +634,8 @@ struct App {
     rail: crate::rail::Rail,
     /// One-shot vertical scroll offset requested by clicking/dragging the overview ruler.
     ruler_scroll_y: Option<f32>,
+    /// The diff's smooth mouse-wheel scrolling.
+    glide: glide::Glide,
     /// Where the diff view is scrolled, by file, so a reload keeps the reader's place.
     diff_scroll: DiffScrollMemo,
     /// Active inline suggested-edit buffer (`E`).
@@ -1783,6 +1787,7 @@ impl App {
             peek: overlays::PeekState::default(),
             rail: crate::rail::Rail::default(),
             ruler_scroll_y: None,
+            glide: glide::Glide::default(),
             diff_scroll: DiffScrollMemo::default(),
             suggest_edit: None,
             inbox: None,
@@ -1951,6 +1956,7 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         if let Some(b) = &mut self.bench {
             b.cpu(frame.info().cpu_usage);
+            b.scrolled(self.diff_scroll.offset);
         }
         let ctx = ui.ctx().clone();
         if self.theme_pref == ThemePref::System {
@@ -2210,6 +2216,8 @@ impl eframe::App for App {
         if let Some(b) = &mut self.bench {
             b.feed(ctx, raw, ready);
         }
+        // After the bench, so its wheel notches glide like a real wheel's.
+        self.glide.take_wheel(ctx, raw);
     }
 }
 
@@ -2275,6 +2283,7 @@ mod tests {
             peek: overlays::PeekState::default(),
             rail: crate::rail::Rail::default(),
             ruler_scroll_y: None,
+            glide: glide::Glide::default(),
             diff_scroll: DiffScrollMemo::default(),
             suggest_edit: None,
             inbox: None,
@@ -2355,6 +2364,7 @@ mod tests {
             peek: overlays::PeekState::default(),
             rail: crate::rail::Rail::default(),
             ruler_scroll_y: None,
+            glide: glide::Glide::default(),
             diff_scroll: DiffScrollMemo::default(),
             suggest_edit: None,
             inbox: None,

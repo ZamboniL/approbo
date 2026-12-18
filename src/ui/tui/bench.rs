@@ -7,7 +7,7 @@
 
 use super::{App, Outcome};
 use crate::perf;
-use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
+use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers, MouseEvent, MouseEventKind};
 use ratatui::backend::CrosstermBackend;
 use ratatui::layout::Rect;
 use ratatui::{Terminal, TerminalOptions, Viewport};
@@ -29,6 +29,27 @@ impl Write for Sink {
     fn flush(&mut self) -> std::io::Result<()> {
         Ok(())
     }
+}
+
+/// A script step as the terminal sends it, or `None` for [`perf::IDLE`]: a
+/// terminal draws only when something happens, so it has no idle frames.
+fn step_event(name: &str) -> Result<Option<Event>, String> {
+    let wheel = |kind| {
+        // Over the middle of the terminal, where the diff is.
+        let (w, h) = perf::TUI_SIZE;
+        Event::Mouse(MouseEvent {
+            kind,
+            column: w / 2,
+            row: h / 2,
+            modifiers: KeyModifiers::NONE,
+        })
+    };
+    Ok(match name {
+        perf::WHEEL_DOWN => Some(wheel(MouseEventKind::ScrollDown)),
+        perf::WHEEL_UP => Some(wheel(MouseEventKind::ScrollUp)),
+        perf::IDLE => None,
+        _ => Some(key_event(name)?),
+    })
 }
 
 /// A script key as the terminal sends it.
@@ -127,8 +148,12 @@ pub(super) fn bench(mut app: App) -> Result<Option<Outcome>, String> {
 
     let steps = perf::steps();
     let mut frames = vec![Vec::new(); perf::SCENARIO.len()];
+    // The furthest down the wheel phases scrolled the diff, in rows.
+    let mut scrolled = 0;
     for (phase, name) in steps {
-        let ev = key_event(name)?;
+        let Some(ev) = step_event(name)? else {
+            continue;
+        };
         let t = Instant::now();
         // The script's keys never open $EDITOR, so the action is always None.
         let _ = app.handle(ev);
@@ -137,12 +162,16 @@ pub(super) fn bench(mut app: App) -> Result<Option<Outcome>, String> {
         app.poll_peek();
         draw(&mut app)?;
         frames[phase].push(perf::ms(t.elapsed()));
+        if perf::SCENARIO[phase].name.starts_with("wheel_") {
+            scrolled = scrolled.max(app.scroll);
+        }
     }
     perf::mark("script_done");
     for (p, f) in perf::SCENARIO.iter().zip(&frames) {
         perf::phase(p.name, f);
     }
     perf::info("files", app.r.files.len());
+    perf::info("wheel_scrolled", scrolled);
     perf::info("bytes_drawn", bytes.get());
     perf::finish("tui")?;
     Ok(None)
@@ -155,8 +184,16 @@ mod tests {
     #[test]
     fn every_scenario_key_is_known() {
         for (_, k) in perf::steps() {
-            key_event(k).unwrap();
+            step_event(k).unwrap();
         }
+        assert_eq!(step_event(perf::IDLE).unwrap(), None);
+        assert!(matches!(
+            step_event(perf::WHEEL_DOWN).unwrap(),
+            Some(Event::Mouse(MouseEvent {
+                kind: MouseEventKind::ScrollDown,
+                ..
+            }))
+        ));
         assert_eq!(
             key_event("G").unwrap(),
             Event::Key(KeyEvent::new(KeyCode::Char('G'), KeyModifiers::SHIFT))

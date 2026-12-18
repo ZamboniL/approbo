@@ -476,7 +476,16 @@ impl App {
             .id_salt("diff_main_scroll")
             .auto_shrink(false);
         if let Some(y) = self.ruler_scroll_y.take() {
+            self.glide.stop();
             area = area.vertical_scroll_offset(y);
+        } else {
+            let dt = ui.input(|i| i.stable_dt);
+            if let Some(y) = self.glide.step(self.diff_scroll.offset, dt) {
+                area = area.vertical_scroll_offset(y);
+            }
+            if self.glide.moving() {
+                ui.ctx().request_repaint();
+            }
         }
 
         let scroll_out = area.show(&mut scroll_ui, |ui| {
@@ -602,6 +611,11 @@ impl App {
 
         let (content_top, ruler_marks, file_tops) = scroll_out.inner;
         let offset = scroll_out.state.clamped_offset().y;
+        self.glide.shown(
+            scroll_ui.layer_id(),
+            scroll_out.inner_rect,
+            scroll_out.content_size.y - scroll_out.inner_rect.height(),
+        );
         // After a reload, scroll back to the file the reader was in, since files
         // added or dropped above it moved it.
         if let Some((path, into)) = self.diff_scroll.anchor.take()

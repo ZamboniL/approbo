@@ -78,7 +78,7 @@ when it isn't the `verdict` on your `PATH`.
 | `src/langs.rs` | which file gets which grammar, beyond what giallo knows |
 | `src/tm.rs` | reading TextMate grammars and VS Code themes |
 | `src/ui/` | choosing and starting the interface (`config.rs`, `mod.rs`, `launch.rs`), the shared keymap, help and Command Palette (`keys.rs`), the background highlighter, and the scripted review the workflow tests drive (`script.rs`) |
-| `src/ui/gui/` | the egui window: `diff.rs` and `hunk.rs` draw the review, `code.rs` the code rows, `panels.rs` the top bar, Turn tab, file rail and footer drawers, `markdown.rs` the Markdown in the Turn tab, `theme.rs` the Graphite and Stone Light palettes and bundled Geist fonts, `widgets.rs` the Ledger controls, `capture.rs` the scripted screenshots |
+| `src/ui/gui/` | the egui window: `diff.rs` and `hunk.rs` draw the review, `code.rs` the code rows, `panels.rs` the top bar, Turn tab, file rail and footer drawers, `markdown.rs` the Markdown in the Turn tab, `theme.rs` the Graphite and Stone Light palettes and bundled Geist fonts, `widgets.rs` the Ledger controls, `capture.rs` the scripted screenshots, `glide.rs` the diff's smooth mouse-wheel scrolling |
 | `src/ui/tui/` | the ratatui terminal interface: `rows.rs` lays out the review, `render.rs` draws it, `draw.rs` the bars and panels, `input.rs` handles keys and the mouse, `tty.rs` owns the terminal |
 | `src/perf.rs` | bench mode (`VERDICT_BENCH`): the key script both interfaces run, and the timings they write; the terminal's side is `ui/tui/bench.rs`, the window's `ui/gui/bench.rs` |
 | `benches/perf.rs` | the performance suite, which runs bench mode on large diffs and compares with a saved baseline |
@@ -319,9 +319,12 @@ when the binary was built without it.
 Each run starts `verdict --tui` or `verdict --gui` on the diff with
 `VERDICT_BENCH=FILE`, in a home directory of its own so your config and themes
 don't change the numbers. Bench mode times the start of the review, waits until
-highlighting and the risk checks are done, then presses a fixed script of keys
-(`SCENARIO` in `src/perf.rs`): 150 × `j`, 150 × PageDown, 80 × `]`, `G` and `g`
-10 times each, 6 × `s` and 100 × `a`. It writes what it measured to `FILE` and
+highlighting and the risk checks are done, then runs a fixed script
+(`SCENARIO` in `src/perf.rs`): 150 notches of the mouse wheel down over the diff
+and 150 back up, then the keys 150 × `j`, 150 × PageDown, 80 × `]`, `G` and `g`
+10 times each, 6 × `s` and 100 × `a`. The window turns the wheel one notch every
+third frame, so its smoothed scroll is still moving in the two frames between;
+the terminal draws only after each notch. It writes what it measured to `FILE` and
 closes without submitting, so nothing in git or `.git/verdict` changes.
 
 | Measurement | What it is |
@@ -336,12 +339,13 @@ closes without submitting, so nothing in git or `.git/verdict` changes.
 | `frame.PHASE.cpu.*` | the window only: eframe's CPU time for those frames, without waiting on the display |
 | `process.wall_ms` | the whole run, from starting the process until it exited |
 | `process.peak_rss_mb` | the most memory the process used (Linux only) |
+| `info.wheel_scrolled` | how far down the wheel phases scrolled the diff: points in the window, rows in the terminal. If the diff ends before 150 notches, the wheel frames stop scrolling and look cheaper than they are |
 | `info.bytes_drawn` | the terminal only: how many bytes of escape sequences the script drew |
 
 The terminal draws into an off-screen 200×50 terminal through the same crossterm
 backend as a real one, so a frame's time includes encoding it, but not how fast
 your terminal emulator shows it. The window runs with vsync off, one key per
-frame, and a frame's time is the time from the start of one frame to the start
+frame (or one wheel notch, or nothing), and a frame's time is the time from the start of one frame to the start
 of the next. On Wayland the compositor still paces frames, so the `.cpu` numbers
 are the ones to compare there.
 

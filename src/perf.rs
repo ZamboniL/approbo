@@ -15,9 +15,24 @@ use std::time::{Duration, Instant};
 
 /// The key script both interfaces run once the review is ready: each phase presses
 /// its keys, in order, `repeat` times. Keys are named as `VERDICT_KEYS` names them
-/// (a character, or a key name like `PageDown`). Changing it changes what every
-/// saved baseline measured, so bump [`SCENARIO_VERSION`] with it.
+/// (a character, or a key name like `PageDown`), plus three that aren't keys:
+/// [`WHEEL_DOWN`] and [`WHEEL_UP`] turn the mouse wheel one notch over the diff,
+/// and [`IDLE`] is a frame with no input, which the window spends finishing a
+/// smoothed scroll and the terminal skips. Changing it changes what every saved
+/// baseline measured, so bump [`SCENARIO_VERSION`] with it.
 pub const SCENARIO: &[Phase] = &[
+    // First, so the view is back at the top when the key phases start. A notch
+    // every third frame keeps the window's smoothed scroll moving on every frame.
+    Phase {
+        name: "wheel_down",
+        keys: &[WHEEL_DOWN, IDLE, IDLE],
+        repeat: 150,
+    },
+    Phase {
+        name: "wheel_up",
+        keys: &[WHEEL_UP, IDLE, IDLE],
+        repeat: 150,
+    },
     Phase {
         name: "next_hunk",
         keys: &["j"],
@@ -52,7 +67,14 @@ pub const SCENARIO: &[Phase] = &[
 
 /// Bumped whenever [`SCENARIO`] changes, so results from different scripts aren't
 /// compared.
-pub const SCENARIO_VERSION: u32 = 1;
+pub const SCENARIO_VERSION: u32 = 2;
+
+/// A script step that turns the mouse wheel one notch down, over the diff.
+pub const WHEEL_DOWN: &str = "WheelDown";
+/// A script step that turns the mouse wheel one notch up, over the diff.
+pub const WHEEL_UP: &str = "WheelUp";
+/// A script step with no input: one more frame of the phase.
+pub const IDLE: &str = "Idle";
 
 /// How long to wait for highlighting and the risk checks before running the
 /// script anyway.
@@ -227,7 +249,9 @@ mod tests {
         let s = steps();
         let want: usize = SCENARIO.iter().map(|p| p.keys.len() * p.repeat).sum();
         assert_eq!(s.len(), want);
-        assert_eq!(s[0], (0, "j"));
+        assert_eq!(&s[..3], &[(0, WHEEL_DOWN), (0, IDLE), (0, IDLE)]);
+        let hunk = SCENARIO.iter().position(|p| p.name == "next_hunk").unwrap();
+        assert!(s.contains(&(hunk, "j")));
         let jump = SCENARIO.iter().position(|p| p.name == "jump_ends").unwrap();
         let first = s.iter().position(|(i, _)| *i == jump).unwrap();
         assert_eq!(

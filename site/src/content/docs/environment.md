@@ -82,7 +82,7 @@ for the key syntax.
 ## `VERDICT_BENCH`
 
 Development helper that times a review in either interface, runs a fixed script
-of keys, writes the timings to the JSON file it names, and exits without
+of keys and mouse-wheel scrolls, writes the timings to the JSON file it names, and exits without
 submitting or saving drafts. The performance suite (`cargo bench --bench perf`)
 sets it. See
 [CONTRIBUTING.md](https://github.com/ZamboniL/verdict/blob/main/CONTRIBUTING.md#performance-suite)

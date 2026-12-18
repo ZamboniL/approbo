@@ -2,12 +2,12 @@
 //! Bench mode for the window (`VERDICT_BENCH`, see `crate::perf`).
 //!
 //! The window repaints continuously with vsync off, so the time between two frames
-//! is what the frame cost: the app's update, tessellation and painting. One key of
-//! the bench script goes in per frame, and each frame's time counts toward the
-//! phase of the key it handled.
+//! is what the frame cost: the app's update, tessellation and painting. One step of
+//! the bench script (a key, a wheel notch or nothing) goes in per frame, and each
+//! frame's time counts toward the phase of the step it handled.
 
 use crate::perf;
-use eframe::egui::{self, Event, Key, Modifiers};
+use eframe::egui::{self, Event, Key, Modifiers, MouseWheelSource, MouseWheelUnit, TouchPhase};
 use std::collections::VecDeque;
 use std::time::Instant;
 
@@ -21,8 +21,18 @@ enum Slot {
     None,
 }
 
+/// One step of the bench script, as the window takes it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Step {
+    Key(Key, Modifiers),
+    /// One notch of the mouse wheel over the diff: -1 down, 1 up, in egui's sense
+    /// of which way the content moves.
+    Wheel(f32),
+    Idle,
+}
+
 pub(super) struct Bench {
-    steps: VecDeque<(usize, Key, Modifiers)>,
+    steps: VecDeque<(usize, Step)>,
     started: bool,
     done: bool,
     frames_seen: usize,
@@ -36,7 +46,22 @@ pub(super) struct Bench {
     /// eframe's CPU time of each frame of a phase: the frame without waiting on the
     /// display, which is all the wall time measures on platforms that pace frames.
     cpu: Vec<Vec<f64>>,
+    /// The furthest down the diff was scrolled during the script, in points.
+    scrolled: f32,
     deadline: Instant,
+}
+
+/// A script step as the window takes it.
+fn step(name: &str) -> Result<Step, String> {
+    Ok(match name {
+        perf::WHEEL_DOWN => Step::Wheel(-1.0),
+        perf::WHEEL_UP => Step::Wheel(1.0),
+        perf::IDLE => Step::Idle,
+        _ => {
+            let (k, m) = key(name)?;
+            Step::Key(k, m)
+        }
+    })
 }
 
 /// A script key as the window takes it.
@@ -59,7 +84,7 @@ impl Bench {
         }
         let steps = perf::steps()
             .into_iter()
-            .map(|(phase, name)| key(name).map(|(k, m)| (phase, k, m)))
+            .map(|(phase, name)| step(name).map(|s| (phase, s)))
             .collect::<Result<_, _>>()
             .unwrap_or_else(|e| {
                 eprintln!("verdict: {e}");
@@ -76,6 +101,7 @@ impl Bench {
             waiting: Vec::new(),
             frames: vec![Vec::new(); perf::SCENARIO.len()],
             cpu: vec![Vec::new(); perf::SCENARIO.len()],
+            scrolled: 0.0,
             deadline: Instant::now() + perf::READY_TIMEOUT,
         })
     }
@@ -117,20 +143,41 @@ impl Bench {
             self.started = true;
         }
         match self.steps.pop_front() {
-            Some((phase, key, modifiers)) => {
-                for pressed in [true, false] {
-                    raw.events.push(Event::Key {
-                        key,
-                        physical_key: None,
-                        pressed,
-                        repeat: false,
-                        modifiers,
-                    });
+            Some((phase, step)) => {
+                match step {
+                    Step::Key(key, modifiers) => {
+                        for pressed in [true, false] {
+                            raw.events.push(Event::Key {
+                                key,
+                                physical_key: None,
+                                pressed,
+                                repeat: false,
+                                modifiers,
+                            });
+                        }
+                    }
+                    Step::Wheel(lines) => {
+                        // Over the middle of the window, where the diff is.
+                        let at = raw
+                            .screen_rect
+                            .unwrap_or_else(|| ctx.content_rect())
+                            .center();
+                        raw.events.push(Event::PointerMoved(at));
+                        raw.events.push(Event::MouseWheel {
+                            unit: MouseWheelUnit::Line,
+                            delta: egui::vec2(0.0, lines),
+                            phase: TouchPhase::Move,
+                            source: MouseWheelSource::Wheel,
+                            modifiers: Modifiers::NONE,
+                        });
+                    }
+                    Step::Idle => {}
                 }
                 self.slot = Slot::Phase(phase);
             }
             None => {
                 perf::mark("script_done");
+                perf::info("wheel_scrolled", self.scrolled);
                 for (i, p) in perf::SCENARIO.iter().enumerate() {
                     perf::phase(p.name, &self.frames[i]);
                     perf::phase(&format!("{}.cpu", p.name), &self.cpu[i]);
@@ -145,6 +192,16 @@ impl Bench {
 
 impl Bench {
     /// In the frame's update: what eframe says the frame that just ended cost.
+    /// In the frame's update: where the diff is scrolled to, while the wheel
+    /// phases run.
+    pub(super) fn scrolled(&mut self, offset: f32) {
+        if let Slot::Phase(i) = self.ended
+            && perf::SCENARIO[i].name.starts_with("wheel_")
+        {
+            self.scrolled = self.scrolled.max(offset);
+        }
+    }
+
     pub(super) fn cpu(&mut self, secs: Option<f32>) {
         if let (Slot::Phase(i), Some(s)) = (self.ended, secs) {
             self.cpu[i].push(f64::from(s) * 1000.0);
@@ -159,8 +216,10 @@ mod tests {
     #[test]
     fn every_scenario_key_is_known() {
         for (_, k) in perf::steps() {
-            key(k).unwrap();
+            step(k).unwrap();
         }
+        assert_eq!(step(perf::WHEEL_DOWN).unwrap(), Step::Wheel(-1.0));
+        assert_eq!(step(perf::IDLE).unwrap(), Step::Idle);
         assert_eq!(key("G").unwrap(), (Key::G, Modifiers::SHIFT));
         assert_eq!(key("]").unwrap(), (Key::CloseBracket, Modifiers::NONE));
     }
