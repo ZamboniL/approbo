@@ -12,6 +12,8 @@ mod git;
 #[cfg(feature = "gui")]
 mod git_history;
 mod github;
+#[cfg(all(feature = "gui", target_os = "linux"))]
+mod gpu;
 mod highlight;
 mod hook_session;
 mod inbox;
@@ -526,9 +528,15 @@ pub(crate) fn complete_agents(current: &std::ffi::OsStr) -> Vec<CompletionCandid
 }
 
 fn main() -> ExitCode {
+    #[cfg(all(feature = "gui", target_os = "linux"))]
+    if gpu::run_probe_if_asked() {
+        return ExitCode::SUCCESS;
+    }
     perf::start();
     CompleteEnv::with_factory(Cli::command).complete();
     wslg_env();
+    #[cfg(all(feature = "gui", target_os = "linux"))]
+    gpu::apply();
     let cli = Cli::parse();
     if let Err(e) = cli.validate() {
         e.exit();

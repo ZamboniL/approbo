@@ -80,6 +80,7 @@ when it isn't the `verdict` on your `PATH`.
 | `src/ui/` | choosing and starting the interface (`config.rs`, `mod.rs`, `launch.rs`), the shared keymap, help and Command Palette (`keys.rs`), the background highlighter, and the scripted review the workflow tests drive (`script.rs`) |
 | `src/ui/gui/` | the egui window: `diff.rs` and `hunk.rs` draw the review, `code.rs` the code rows, `panels.rs` the top bar, Turn tab, file rail and footer drawers, `markdown.rs` the Markdown in the Turn tab, `theme.rs` the Graphite and Stone Light palettes and bundled Geist fonts, `widgets.rs` the Ledger controls, `capture.rs` the scripted screenshots, `glide.rs` the diff's smooth mouse-wheel scrolling |
 | `src/ui/tui/` | the ratatui terminal interface: `rows.rs` lays out the review, `render.rs` draws it, `draw.rs` the bars and panels, `input.rs` handles keys and the mouse, `tty.rs` owns the terminal |
+| `src/gpu.rs` | on WSL, finding out in a throwaway process whether Mesa's `d3d12` GPU driver works, and choosing it at startup when it does |
 | `src/perf.rs` | bench mode (`VERDICT_BENCH`): the key script both interfaces run, and the timings they write; the terminal's side is `ui/tui/bench.rs`, the window's `ui/gui/bench.rs` |
 | `benches/perf.rs` | the performance suite, which runs bench mode on large diffs and compares with a saved baseline |
 | `tests/` | `review/` runs whole review workflows against the built binary, one file per workflow (`plain.rs`, `hook.rs`, `watch.rs`, `nav.rs`) on a shared `harness.rs`, `packs.rs` runs the language pack cases in `tests/packs/`, `agents.rs` runs the agent pack cases in `tests/agents/`, and `workflows.rs` checks the actions lockfile |
@@ -316,7 +317,9 @@ shallow clone it's skipped. Both are built once under `target/perf/fixtures/`.
 The window is skipped when there's no display, and each interface is skipped
 when the binary was built without it.
 
-Each run starts `verdict --tui` or `verdict --gui` on the diff with
+Before the window's runs, the suite runs verdict's GPU probe (`src/gpu.rs`) in
+the runs' home directory, so on WSL every run draws the way your windows do, and
+prints the renderer it found. Each run starts `verdict --tui` or `verdict --gui` on the diff with
 `VERDICT_BENCH=FILE`, in a home directory of its own so your config and themes
 don't change the numbers. Bench mode times the start of the review, waits until
 highlighting and the risk checks are done, then runs a fixed script

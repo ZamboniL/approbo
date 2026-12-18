@@ -42,6 +42,18 @@ tools at once. If hooks look fine, check these in order:
   `VERDICT_TITLE_BAR=system` if the custom title bar misbehaves under your
   window manager.
 
+## The window is slow on WSL2
+
+The window may be drawing on the CPU. verdict switches to the GPU by itself
+from the second window on, when Mesa's `d3d12` driver works (see
+[Platforms](install.md#platforms)). What it found is in
+`~/.config/verdict/gpu.json`: `"gpu": true` and the GPU's name as the renderer
+when it switched, or the reason it didn't. Delete the file to check again.
+
+If the window misbehaves on the GPU, set `GALLIUM_DRIVER=llvmpipe` to draw on
+the CPU. Any `GALLIUM_DRIVER`, `LIBGL_ALWAYS_SOFTWARE` or
+`MESA_LOADER_DRIVER_OVERRIDE` you set is left alone.
+
 ## CJK characters show as boxes in the window
 
 The desktop window looks for an installed system CJK font at startup:

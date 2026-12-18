@@ -366,6 +366,12 @@ fn run_with_inbox(
         },
         ..Default::default()
     };
+    // A scripted window leaves the probe to whoever runs it (the perf suite runs it
+    // first), so its runs all draw the same way.
+    #[cfg(target_os = "linux")]
+    if !scripted {
+        crate::gpu::probe_in_background();
+    }
     let res = result.clone();
     let capture_err = capture.as_ref().map(Capture::error_handle);
     eframe::run_native(

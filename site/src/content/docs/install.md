@@ -79,6 +79,12 @@ WSL2
 : verdict runs as a Linux binary and opens its window through WSLg over X11,
   avoiding Wayland resize crashes in WSLg. If neither `DISPLAY` nor
   `WAYLAND_DISPLAY` is set, verdict detects `/mnt/wslg` and sets them for you.
+  Mesa often draws WSLg windows on the CPU even when WSL can reach your GPU,
+  which makes the window much slower. When `/dev/dxg` is there, the first window
+  checks in the background whether Mesa's `d3d12` GPU driver works, without
+  opening anything, and every window after that draws on the GPU if it does. The
+  check runs again after a GPU or Mesa driver update. Setting `GALLIUM_DRIVER`
+  yourself turns it off.
 
 macOS
 : Runs natively and keeps the standard macOS window buttons in the top bar.

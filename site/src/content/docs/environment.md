@@ -55,6 +55,14 @@ diff. Runs through the shell, so flags work. Falls back to `$PAGER`, then
 Forces `x11` or `wayland` for the desktop window on Linux. Without it, verdict
 chooses automatically (see [Platforms](install.md#platforms)).
 
+## `GALLIUM_DRIVER`
+
+Mesa's variable for which driver draws OpenGL. On WSL2, verdict sets it to
+`d3d12` when it found that the GPU driver works (see
+[Platforms](install.md#platforms)). If you set it, or `LIBGL_ALWAYS_SOFTWARE` or
+`MESA_LOADER_DRIVER_OVERRIDE`, verdict keeps your choice. `GALLIUM_DRIVER=llvmpipe`
+draws on the CPU.
+
 ## `VERDICT_TITLE_BAR`
 
 Controls who draws the window title bar. Set to `system` to use your OS title

@@ -121,6 +121,9 @@ fn run() -> Result<(), String> {
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let baseline = args.baseline.as_deref().map(load_baseline).transpose()?;
 
+    if args.uis.contains(&"gui") && has_display() {
+        probe_gpu(&dir);
+    }
     let mut results = Map::new();
     for fixture in &args.fixtures {
         let Some((repo, range)) = prepare_fixture(fixture, &dir)? else {
@@ -227,6 +230,36 @@ fn git_describe() -> String {
 }
 
 // --- Running the binary -------------------------------------------------------
+
+/// Run verdict's GPU probe (`src/gpu.rs`) in the bench's home before any window
+/// opens, so every run draws the way the user's windows would, not only the runs
+/// after a probe in the background caught up. Says which renderer it found.
+fn probe_gpu(dir: &Path) {
+    let config = dir.join("home").join(".config");
+    // `--version`, so a build without the probe only prints its version.
+    let _ = Command::new(BIN)
+        .arg("--version")
+        .env("VERDICT_GL_PROBE", "1")
+        .env("XDG_CONFIG_HOME", &config)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    let found = std::fs::read_to_string(config.join("verdict").join("gpu.json"))
+        .ok()
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok());
+    if let Some(r) = found {
+        eprintln!(
+            "perf: window renderer: {} ({})",
+            r["renderer"].as_str().unwrap_or("?"),
+            if r["gpu"] == json!(true) {
+                "GPU"
+            } else {
+                "CPU"
+            }
+        );
+    }
+}
 
 /// Run one review in bench mode. Returns its measurements, flattened, or `None`
 /// when this build can't run that interface.
