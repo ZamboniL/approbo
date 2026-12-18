@@ -1812,7 +1812,12 @@ impl Review {
                 } else {
                     new_hunks.push(Hunk::placeholder(
                         "whitespace changes hidden",
-                        "Only whitespace changed in this file (press b to show)".into(),
+                        match crate::ui::keys::key(crate::ui::keys::Command::ToggleWhitespace) {
+                            Some(k) => {
+                                format!("Only whitespace changed in this file (press {k} to show)")
+                            }
+                            None => "Only whitespace changed in this file".to_owned(),
+                        },
                     ));
                 }
             }

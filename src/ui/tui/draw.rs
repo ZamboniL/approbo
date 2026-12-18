@@ -7,7 +7,7 @@ use super::{App, CommandPalette, Input, QuickOpen, State, SuggestEditor, Target,
 use crate::brief;
 use crate::diff::Decision;
 use crate::nav::{Peek, PeekHit, PeekPicker, PeekResult, PeekTab};
-use crate::ui::keys::{HELP, Where};
+use crate::ui::keys::{self, Command, HELP, Where};
 use crate::ui::{Mode, REG};
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Position, Rect};
@@ -156,16 +156,30 @@ impl App {
             spans.push(Span::styled(format!(" · session {s}"), fg(pal::ACCENT)));
         }
         if self.r.wants_commit() {
-            spans.push(Span::styled(" · commit on submit (o)", fg(pal::GREEN)));
+            spans.push(Span::styled(
+                format!(
+                    " · {}",
+                    keys::with_key("commit on submit", Command::ToggleCommit).replace("  (", " (")
+                ),
+                fg(pal::GREEN),
+            ));
         }
         if brief::has_sections(&self.r) {
-            spans.push(Span::styled(" · t: the turn", fg(pal::ACCENT)));
+            let turn = match keys::key(Command::AgentMessage) {
+                Some(k) => format!(" · {k}: the turn"),
+                None => " · the turn: open it from the palette".to_owned(),
+            };
+            spans.push(Span::styled(turn, fg(pal::ACCENT)));
         }
-        let submit = match (self.mode, self.r.will_send()) {
-            (Mode::Hook, true) => " S send feedback ",
-            (Mode::Hook, false) => " S let agent finish ",
-            (Mode::Session, true) => " S send to agent ",
-            (Mode::Session, false) | (Mode::Manual, _) => " S submit ",
+        let what = match (self.mode, self.r.will_send()) {
+            (Mode::Hook, true) => "send feedback",
+            (Mode::Hook, false) => "let agent finish",
+            (Mode::Session, true) => "send to agent",
+            (Mode::Session, false) | (Mode::Manual, _) => "submit",
+        };
+        let submit = match keys::key(Command::AskSubmit).or_else(|| keys::key(Command::Submit)) {
+            Some(k) => format!(" {k} {what} "),
+            None => format!(" {what} "),
         };
         f.buffer_mut().set_style(area, Style::new().bg(pal::PANEL));
         f.render_widget(Line::from(spans), area);
@@ -557,8 +571,11 @@ impl App {
             } else if n == 0 {
                 "no matches".into()
             } else {
+                let edit = keys::key(Command::Search)
+                    .map(|k| format!(" · {k} edit"))
+                    .unwrap_or_default();
                 format!(
-                    "{}/{n} (N next · / edit · Esc clear)",
+                    "{}/{n} (N next{edit} · Esc clear)",
                     self.search.current() + 1,
                 )
             };
@@ -588,16 +605,19 @@ impl App {
                 Span::styled(self.r.general.replace('\n', " ↵ "), fg(pal::TEXT)),
             ])
         } else {
-            hint(" m: write a general message to the agent (optional)")
+            match keys::key(Command::GeneralNote) {
+                Some(k) => hint(&format!(
+                    " {k}: write a general message to the agent (optional)"
+                )),
+                None => Line::default(),
+            }
         }
     }
 
     /// The keys that work now: line mode's, or the usual ones.
     fn key_line(&self) -> Line<'static> {
         let Some(l) = self.r.lines else {
-            return hint(
-                " j/k move · / find · Ctrl+P jump · a/r/c/w decide · p split · E suggest · ? help · S submit",
-            );
+            return hint(&normal_hint());
         };
         let (a, b) = l.range();
         let Some(what) = self
@@ -607,19 +627,14 @@ impl App {
             .and_then(|f| f.hunks.get(l.hi))
             .map(|h| h.lines_label(a, b))
         else {
-            return hint(
-                " j/k move · / find · Ctrl+P jump · a/r/c/w decide · p split · E suggest · ? help · S submit",
-            );
+            return hint(&normal_hint());
         };
         Line::from(vec![
             Span::styled(
                 format!(" Lines {what} "),
                 Style::new().fg(Color::Black).bg(pal::ACCENT),
             ),
-            Span::styled(
-                " j/k move · J/K extend · a/r/x lines · c/Enter comment · E suggest · Esc done",
-                fg(pal::DIM),
-            ),
+            Span::styled(line_mode_hint(), fg(pal::DIM)),
         ])
     }
 
@@ -663,6 +678,57 @@ impl App {
             }
         }
     }
+}
+
+/// `" keys what"` items joined with `·`, each with the keys `[keys]` gives its
+/// commands now. An item none of whose commands has a key is left out.
+fn hint_items(items: &[(&[Command], &str)]) -> String {
+    let parts: Vec<String> = items
+        .iter()
+        .filter_map(|(cmds, what)| Some(format!("{} {what}", keys::hint_keys(cmds)?)))
+        .collect();
+    format!(" {}", parts.join(" · "))
+}
+
+/// The hint bar outside line mode.
+fn normal_hint() -> String {
+    use Command as C;
+    hint_items(&[
+        (&[C::Next, C::Prev], "move"),
+        (&[C::Search], "find"),
+        (&[C::QuickOpen], "jump"),
+        (
+            &[
+                C::Decide(Decision::Approve),
+                C::Decide(Decision::Reject),
+                C::Decide(Decision::Comment),
+                C::Decide(Decision::Ask),
+            ],
+            "decide",
+        ),
+        (&[C::SplitHunk], "split"),
+        (&[C::SuggestEdit], "suggest"),
+        (&[C::Help], "help"),
+        (&[C::AskSubmit], "submit"),
+    ])
+}
+
+/// The hint bar in line mode. Line mode's own keys can't be rebound; deciding and
+/// suggesting use the usual keys.
+fn line_mode_hint() -> String {
+    use Command as C;
+    let decide = keys::hint_keys(&[
+        C::Decide(Decision::Approve),
+        C::Decide(Decision::Reject),
+        C::Clear,
+    ]);
+    let suggest = keys::hint_keys(&[C::SuggestEdit]);
+    let mut parts = vec!["j/k move".to_owned(), "J/K extend".to_owned()];
+    parts.extend(decide.map(|k| format!("{k} lines")));
+    parts.push("c/Enter comment".to_owned());
+    parts.extend(suggest.map(|k| format!("{k} suggest")));
+    parts.push("Esc done".to_owned());
+    format!(" {}", parts.join(" · "))
 }
 
 fn hint(s: &str) -> Line<'static> {
@@ -784,8 +850,8 @@ fn help(f: &mut Frame, area: Rect) {
     let keys = HELP
         .iter()
         .filter(|r| r.on != Where::Gui)
-        .map(|r| (r.keys, r.what))
-        .chain(TEXT_BOX.iter().copied());
+        .map(|r| (crate::ui::keys::help_keys(r), r.what))
+        .chain(TEXT_BOX.iter().map(|&(k, d)| (k.into(), d)));
     let lines: Vec<Line> = keys
         .map(|(k, d)| {
             Line::from(vec![
@@ -866,8 +932,8 @@ fn command_palette_box(f: &mut Frame, area: Rect, cp: &CommandPalette) {
             f.buffer_mut()
                 .set_style(row_rect, Style::new().bg(pal::SEL));
         }
-        let (cat, title_room) =
-            palette_cat_and_room(row_rect.width, entry.category, entry.shortcut);
+        let shortcut = crate::ui::keys::palette_keys(entry);
+        let (cat, title_room) = palette_cat_and_room(row_rect.width, entry.category, &shortcut);
         let title = truncate_left(entry.title, title_room);
         f.render_widget(
             Line::from(vec![
@@ -876,13 +942,9 @@ fn command_palette_box(f: &mut Frame, area: Rect, cp: &CommandPalette) {
             ]),
             row_rect,
         );
-        if !entry.shortcut.is_empty() {
+        if !shortcut.is_empty() {
             f.render_widget(
-                Line::from(Span::styled(
-                    format!("{} ", entry.shortcut),
-                    fg(pal::ACCENT),
-                ))
-                .right_aligned(),
+                Line::from(Span::styled(format!("{shortcut} "), fg(pal::ACCENT))).right_aligned(),
                 row_rect,
             );
         }

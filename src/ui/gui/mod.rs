@@ -309,9 +309,10 @@ fn run_with_inbox(
         Drafts::open(&repo, &mut review)
     };
     let notice = (restored > 0).then(|| {
-        format!(
-            "Restored your unsubmitted review of {restored} file(s). Press x on a hunk to clear it."
-        )
+        let clear = keys::key(Command::Clear)
+            .map(|k| format!(" Press {k} on a hunk to clear it."))
+            .unwrap_or_default();
+        format!("Restored your unsubmitted review of {restored} file(s).{clear}")
     });
     let name = repo
         .file_name()
@@ -1842,8 +1843,11 @@ impl App {
         } else if self.handle_inbox_active_transition(ctx, prev_active, next_active) {
         } else if changed {
             if let Some(repo_name) = newly_waiting_other {
+                let key = keys::key(Command::ToggleInbox)
+                    .map(|k| format!(" ({k})"))
+                    .unwrap_or_default();
                 self.notice = Some(format!(
-                    "New agent turn waiting in {repo_name} — open Sessions (I) to switch."
+                    "New agent turn waiting in {repo_name} — open Sessions{key} to switch."
                 ));
             }
             ctx.request_repaint();
@@ -1883,7 +1887,7 @@ impl App {
 }
 
 /// The shortcut key for a window key press, if it can be one.
-fn key_of(key: Key, shift: bool) -> Option<keys::Key> {
+pub(super) fn key_of(key: Key, shift: bool) -> Option<keys::Key> {
     use keys::Key as K;
     Some(match key {
         Key::Enter => K::Enter,

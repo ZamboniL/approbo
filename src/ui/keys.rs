@@ -142,114 +142,569 @@ pub enum Command {
     Quit,
 }
 
-/// The command for `key` (`ctrl` when Ctrl, or Cmd on macOS, is held). In line mode
-/// some keys move between lines instead; the rest keep their usual meaning.
-pub fn command(key: Key, ctrl: bool, line_mode: bool) -> Option<Command> {
-    use Command as C;
-    use Key as K;
-    if ctrl {
-        return match key {
-            K::Enter | K::Char('s') => Some(C::Submit),
-            K::Char('a') => Some(C::ApproveAllPending),
-            K::Char('d') => Some(C::ScrollPage { down: true }),
-            K::Char('u') => Some(C::ScrollPage { down: false }),
-            K::Char('c') => Some(C::Quit),
-            K::Char('f') => Some(C::Search),
-            K::Char('p') => Some(C::QuickOpen),
-            K::Char('P') => Some(C::Palette),
-            K::Char('o') => Some(C::OpenEditor),
-            K::Char('r') => Some(C::Reload),
-            K::Char(',') => Some(C::Settings),
-            _ => None,
-        };
+/// A key, with or without Ctrl (Cmd on macOS).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Binding {
+    pub key: Key,
+    pub ctrl: bool,
+}
+
+const fn k(key: Key) -> Binding {
+    Binding { key, ctrl: false }
+}
+
+const fn ch(c: char) -> Binding {
+    k(Key::Char(c))
+}
+
+const fn ctrl(c: char) -> Binding {
+    Binding {
+        key: Key::Char(c),
+        ctrl: true,
     }
-    if line_mode {
-        let line = match key {
-            K::Char('j') | K::Down => Some(C::MoveLine {
-                down: true,
-                extend: false,
-            }),
-            K::Char('k') | K::Up => Some(C::MoveLine {
-                down: false,
-                extend: false,
-            }),
-            K::Char('J') => Some(C::MoveLine {
-                down: true,
-                extend: true,
-            }),
-            K::Char('K') => Some(C::MoveLine {
-                down: false,
-                extend: true,
-            }),
-            K::Char('h') | K::Left => Some(C::SwitchLineSide { right: false }),
-            K::Char('l') | K::Right => Some(C::SwitchLineSide { right: true }),
-            K::Char('c' | 'i') | K::Enter => Some(C::CommentLines),
-            K::Esc => Some(C::LeaveLines),
+}
+
+impl Binding {
+    /// Read a key as written in `[keys]`: `a`, `A` (Shift+a), `Shift+a`, `Ctrl+s`
+    /// (or `Ctrl+S`: after Ctrl, only `Shift+` means Shift), `Ctrl+Shift+P`, `Enter`, `Esc`, `Tab`, `Shift+Tab`, `Space`, `Up`, `Down`,
+    /// `Left`, `Right`, `Home`, `End`, `PageUp`, `PageDown`, or a punctuation key.
+    pub fn parse(spec: &str) -> Result<Binding, String> {
+        let mut rest = spec.trim();
+        let (mut ctrl, mut shift) = (false, false);
+        loop {
+            let lower = rest.to_ascii_lowercase();
+            if rest.len() > 1 && (lower.starts_with("ctrl+") || lower.starts_with("cmd+")) {
+                ctrl = true;
+                rest = &rest[rest.find('+').unwrap() + 1..];
+            } else if rest.len() > 1 && lower.starts_with("shift+") {
+                shift = true;
+                rest = &rest["shift+".len()..];
+            } else {
+                break;
+            }
+        }
+        let bad = || format!("unknown key `{spec}`");
+        let named = match rest.to_ascii_lowercase().as_str() {
+            "enter" | "return" => Some(Key::Enter),
+            "esc" | "escape" => Some(Key::Esc),
+            "tab" if shift => Some(Key::BackTab),
+            "tab" => Some(Key::Tab),
+            "backtab" => Some(Key::BackTab),
+            "space" => Some(Key::Char(' ')),
+            "up" | "↑" => Some(Key::Up),
+            "down" | "↓" => Some(Key::Down),
+            "left" | "←" => Some(Key::Left),
+            "right" | "→" => Some(Key::Right),
+            "home" => Some(Key::Home),
+            "end" => Some(Key::End),
+            "pageup" => Some(Key::PageUp),
+            "pagedown" => Some(Key::PageDown),
             _ => None,
         };
-        if line.is_some() {
-            return line;
+        let key = match named {
+            Some(Key::BackTab) => Key::BackTab,
+            Some(_) if shift => {
+                return Err(format!("`{spec}`: Shift only goes with a letter or Tab"));
+            }
+            Some(key) => key,
+            None => {
+                let mut chars = rest.chars();
+                let (Some(c), None) = (chars.next(), chars.next()) else {
+                    return Err(bad());
+                };
+                if c.is_whitespace() || c.is_control() {
+                    return Err(bad());
+                }
+                if shift && !c.is_ascii_alphabetic() {
+                    return Err(format!(
+                        "`{spec}`: Shift only goes with a letter or Tab; write the shifted key itself"
+                    ));
+                }
+                Key::Char(if shift {
+                    c.to_ascii_uppercase()
+                } else if ctrl {
+                    c.to_ascii_lowercase()
+                } else {
+                    c
+                })
+            }
+        };
+        Ok(Binding { key, ctrl })
+    }
+}
+
+impl std::fmt::Display for Binding {
+    /// The key as help shows it, and as `[keys]` reads it back.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.ctrl {
+            f.write_str("Ctrl+")?;
+        }
+        match self.key {
+            Key::Char(' ') => f.write_str("Space"),
+            Key::Char(c) if self.ctrl && c.is_ascii_uppercase() => write!(f, "Shift+{c}"),
+            Key::Char(c) if self.ctrl => write!(f, "{}", c.to_ascii_uppercase()),
+            Key::Char(c) => write!(f, "{c}"),
+            Key::Enter => f.write_str("Enter"),
+            Key::Esc => f.write_str("Esc"),
+            Key::Tab => f.write_str("Tab"),
+            Key::BackTab => f.write_str("Shift+Tab"),
+            Key::Up => f.write_str("Up"),
+            Key::Down => f.write_str("Down"),
+            Key::Left => f.write_str("Left"),
+            Key::Right => f.write_str("Right"),
+            Key::Home => f.write_str("Home"),
+            Key::End => f.write_str("End"),
+            Key::PageUp => f.write_str("PageUp"),
+            Key::PageDown => f.write_str("PageDown"),
         }
     }
-    Some(match key {
-        K::Char('j') | K::Down => C::Next,
-        K::Char('k') | K::Up => C::Prev,
-        K::Char('g') | K::Home => C::First,
-        K::Char('G') | K::End => C::Last,
-        K::Char(']') | K::Tab => C::NextFile,
-        K::Char('[') | K::BackTab => C::PrevFile,
-        K::Char('n') => C::NextPending,
-        K::Char('}') => C::NextNote { forward: true },
-        K::Char('{') => C::NextNote { forward: false },
-        K::Char(')') => C::NextTourStep { forward: true },
-        K::Char('(') => C::NextTourStep { forward: false },
-        K::Char('a') => C::Decide(Decision::Approve),
-        K::Char('r') => C::Decide(Decision::Reject),
-        K::Char('c') => C::Decide(Decision::Comment),
-        K::Char('w') => C::Decide(Decision::Ask),
-        K::Char('!') => C::AddRule,
-        K::Char('z') => C::ApproveNoise,
-        K::Char('Z') => C::ApproveMechanical,
-        K::Char('M') => C::ToggleHunkFold,
-        K::Char('A') => C::File(Decision::Approve),
-        K::Char('R') => C::File(Decision::Reject),
-        K::Char('C') => C::File(Decision::Comment),
-        K::Char('x') => C::Clear,
-        K::Char('p') => C::SplitHunk,
-        K::Char('E') => C::SuggestEdit,
-        K::Char('v') => C::ToggleLines,
-        K::Char('f') => C::ToggleFull,
-        K::Char('s') => C::ToggleSplit,
-        K::Char('W') => C::ToggleWrap,
-        K::Char('b') => C::ToggleWhitespace,
-        K::Char('<') => C::ResizeSplit { wider_left: false },
-        K::Char('>') => C::ResizeSplit { wider_left: true },
-        K::Char(' ') => C::ToggleFold,
-        K::Char('t') => C::AgentMessage,
-        K::Enter | K::Char('i') => C::Note,
-        K::Char('m') => C::GeneralNote,
-        K::Char('o') => C::ToggleCommit,
-        K::Char('e') => C::OpenEditor,
-        K::Char('d') => C::PeekSymbol,
-        K::Char('h') | K::Left => C::ScrollSideways { right: false },
-        K::Char('l') | K::Right => C::ScrollSideways { right: true },
-        K::Char('0') => C::ScrollHome,
-        K::PageDown => C::ScrollPage { down: true },
-        K::PageUp => C::ScrollPage { down: false },
-        K::Char('?') => C::Help,
-        K::Char(',') => C::Settings,
-        K::Char('/') => C::Search,
-        K::Char('T') => C::ToggleFileTree,
-        K::Char('I') => C::ToggleInbox,
-        K::Char('U') => C::FilterUndecided,
-        K::Char('F') => C::FilterFlagged,
-        K::Char('\\') => C::FilterPath,
+}
+
+/// The default keys of each command, outside line mode. A key is listed once.
+const DEFAULTS: &[(Binding, Command)] = {
+    use Command as C;
+    use Key as K;
+    &[
+        (ctrl('s'), C::Submit),
+        (
+            Binding {
+                key: K::Enter,
+                ctrl: true,
+            },
+            C::Submit,
+        ),
+        (ctrl('a'), C::ApproveAllPending),
+        (ctrl('d'), C::ScrollPage { down: true }),
+        (ctrl('u'), C::ScrollPage { down: false }),
+        (ctrl('c'), C::Quit),
+        (ctrl('f'), C::Search),
+        (ctrl('p'), C::QuickOpen),
+        (ctrl('P'), C::Palette),
+        (ctrl('o'), C::OpenEditor),
+        (ctrl('r'), C::Reload),
+        (ctrl(','), C::Settings),
+        (ch('j'), C::Next),
+        (k(K::Down), C::Next),
+        (ch('k'), C::Prev),
+        (k(K::Up), C::Prev),
+        (ch('g'), C::First),
+        (k(K::Home), C::First),
+        (ch('G'), C::Last),
+        (k(K::End), C::Last),
+        (ch(']'), C::NextFile),
+        (k(K::Tab), C::NextFile),
+        (ch('['), C::PrevFile),
+        (k(K::BackTab), C::PrevFile),
+        (ch('n'), C::NextPending),
+        (ch('}'), C::NextNote { forward: true }),
+        (ch('{'), C::NextNote { forward: false }),
+        (ch(')'), C::NextTourStep { forward: true }),
+        (ch('('), C::NextTourStep { forward: false }),
+        (ch('a'), C::Decide(Decision::Approve)),
+        (ch('r'), C::Decide(Decision::Reject)),
+        (ch('c'), C::Decide(Decision::Comment)),
+        (ch('w'), C::Decide(Decision::Ask)),
+        (ch('!'), C::AddRule),
+        (ch('z'), C::ApproveNoise),
+        (ch('Z'), C::ApproveMechanical),
+        (ch('M'), C::ToggleHunkFold),
+        (ch('A'), C::File(Decision::Approve)),
+        (ch('R'), C::File(Decision::Reject)),
+        (ch('C'), C::File(Decision::Comment)),
+        (ch('x'), C::Clear),
+        (ch('p'), C::SplitHunk),
+        (ch('E'), C::SuggestEdit),
+        (ch('v'), C::ToggleLines),
+        (ch('f'), C::ToggleFull),
+        (ch('s'), C::ToggleSplit),
+        (ch('W'), C::ToggleWrap),
+        (ch('b'), C::ToggleWhitespace),
+        (ch('<'), C::ResizeSplit { wider_left: false }),
+        (ch('>'), C::ResizeSplit { wider_left: true }),
+        (ch(' '), C::ToggleFold),
+        (ch('t'), C::AgentMessage),
+        (k(K::Enter), C::Note),
+        (ch('i'), C::Note),
+        (ch('m'), C::GeneralNote),
+        (ch('o'), C::ToggleCommit),
+        (ch('e'), C::OpenEditor),
+        (ch('d'), C::PeekSymbol),
+        (ch('h'), C::ScrollSideways { right: false }),
+        (k(K::Left), C::ScrollSideways { right: false }),
+        (ch('l'), C::ScrollSideways { right: true }),
+        (k(K::Right), C::ScrollSideways { right: true }),
+        (ch('0'), C::ScrollHome),
+        (k(K::PageDown), C::ScrollPage { down: true }),
+        (k(K::PageUp), C::ScrollPage { down: false }),
+        (ch('?'), C::Help),
+        (ch(','), C::Settings),
+        (ch('/'), C::Search),
+        (ch('T'), C::ToggleFileTree),
+        (ch('I'), C::ToggleInbox),
+        (ch('U'), C::FilterUndecided),
+        (ch('F'), C::FilterFlagged),
+        (ch('\\'), C::FilterPath),
         // Next to A (approve file), so it asks first. Ctrl+S submits at once.
-        K::Char('S') => C::AskSubmit,
-        K::Char('q') => C::Quit,
-        K::Esc => C::ClearHighlight,
+        (ch('S'), C::AskSubmit),
+        (ch('q'), C::Quit),
+        (k(K::Esc), C::ClearHighlight),
+    ]
+};
+
+/// An action that `[keys]` in config.toml can rebind.
+pub struct Action {
+    /// Its name in `[keys]`.
+    pub name: &'static str,
+    pub title: &'static str,
+    pub command: Command,
+}
+
+const fn action(name: &'static str, title: &'static str, command: Command) -> Action {
+    Action {
+        name,
+        title,
+        command,
+    }
+}
+
+/// Every action `[keys]` can rebind, in the order Settings lists them.
+pub const ACTIONS: &[Action] = {
+    use Command as C;
+    &[
+        action("next", "Next hunk", C::Next),
+        action("prev", "Previous hunk", C::Prev),
+        action("first", "First hunk", C::First),
+        action("last", "Last hunk", C::Last),
+        action("next-file", "Next file", C::NextFile),
+        action("prev-file", "Previous file", C::PrevFile),
+        action("next-pending", "Next undecided hunk", C::NextPending),
+        action(
+            "next-note",
+            "Next agent note",
+            C::NextNote { forward: true },
+        ),
+        action(
+            "prev-note",
+            "Previous agent note",
+            C::NextNote { forward: false },
+        ),
+        action(
+            "next-tour-step",
+            "Next guided tour step",
+            C::NextTourStep { forward: true },
+        ),
+        action(
+            "prev-tour-step",
+            "Previous guided tour step",
+            C::NextTourStep { forward: false },
+        ),
+        action("approve", "Approve hunk", C::Decide(Decision::Approve)),
+        action("reject", "Reject hunk", C::Decide(Decision::Reject)),
+        action("comment", "Comment on hunk", C::Decide(Decision::Comment)),
+        action("ask", "Ask about hunk", C::Decide(Decision::Ask)),
+        action("clear", "Clear hunk decision", C::Clear),
+        action(
+            "approve-file",
+            "Approve whole file",
+            C::File(Decision::Approve),
+        ),
+        action(
+            "reject-file",
+            "Reject whole file",
+            C::File(Decision::Reject),
+        ),
+        action(
+            "comment-file",
+            "Comment on whole file",
+            C::File(Decision::Comment),
+        ),
+        action(
+            "approve-all",
+            "Approve all pending hunks",
+            C::ApproveAllPending,
+        ),
+        action(
+            "approve-noise",
+            "Approve lockfiles & generated files",
+            C::ApproveNoise,
+        ),
+        action(
+            "approve-mechanical",
+            "Approve moved & mechanical hunks",
+            C::ApproveMechanical,
+        ),
+        action("split-hunk", "Split hunk", C::SplitHunk),
+        action("suggest-edit", "Suggest an edit", C::SuggestEdit),
+        action("line-mode", "Line mode", C::ToggleLines),
+        action("note", "Note on hunk or file", C::Note),
+        action("message", "General message to the agent", C::GeneralNote),
+        action("turn", "Turn overview", C::AgentMessage),
+        action("add-rule", "Make the note a project rule", C::AddRule),
+        action("toggle-commit", "Ask the agent to commit", C::ToggleCommit),
+        action(
+            "toggle-hunk-fold",
+            "Expand or collapse mechanical hunk",
+            C::ToggleHunkFold,
+        ),
+        action("toggle-fold", "Fold or unfold the file", C::ToggleFold),
+        action("full-file", "Full file context", C::ToggleFull),
+        action("split-view", "Split view", C::ToggleSplit),
+        action("wrap", "Wrap long lines", C::ToggleWrap),
+        action(
+            "whitespace",
+            "Ignore whitespace changes",
+            C::ToggleWhitespace,
+        ),
+        action("sync-scroll", "Sync split scrolling", C::ToggleSyncScroll),
+        action("theme", "Light / dark theme", C::ToggleTheme),
+        action(
+            "split-narrower",
+            "Resize split pane narrower",
+            C::ResizeSplit { wider_left: false },
+        ),
+        action(
+            "split-wider",
+            "Resize split pane wider",
+            C::ResizeSplit { wider_left: true },
+        ),
+        action(
+            "scroll-left",
+            "Scroll left",
+            C::ScrollSideways { right: false },
+        ),
+        action(
+            "scroll-right",
+            "Scroll right",
+            C::ScrollSideways { right: true },
+        ),
+        action("scroll-home", "Scroll back to the start", C::ScrollHome),
+        action(
+            "page-down",
+            "Scroll half a page down",
+            C::ScrollPage { down: true },
+        ),
+        action(
+            "page-up",
+            "Scroll half a page up",
+            C::ScrollPage { down: false },
+        ),
+        action("search", "Find in diff", C::Search),
+        action(
+            "next-match",
+            "Next search match",
+            C::SearchMatch { forward: true },
+        ),
+        action(
+            "prev-match",
+            "Previous search match",
+            C::SearchMatch { forward: false },
+        ),
+        action("quick-open", "Quick-open file or @symbol", C::QuickOpen),
+        action("palette", "Command palette", C::Palette),
+        action("peek", "Peek definition & references", C::PeekSymbol),
+        action("open-editor", "Open in external editor", C::OpenEditor),
+        action(
+            "clear-highlight",
+            "Stop highlighting the identifier",
+            C::ClearHighlight,
+        ),
+        action("file-tree", "File tree / flat list", C::ToggleFileTree),
+        action("inbox", "Multi-session inbox", C::ToggleInbox),
+        action(
+            "filter-undecided",
+            "Filter: undecided files",
+            C::FilterUndecided,
+        ),
+        action("filter-flagged", "Filter: flagged files", C::FilterFlagged),
+        action("filter-path", "Filter files by path", C::FilterPath),
+        action("clear-filters", "Clear file filters", C::ClearFilters),
+        action("help", "Keyboard help", C::Help),
+        action("settings", "Settings", C::Settings),
+        action("reload", "Reload the diff", C::Reload),
+        action("ask-submit", "Submit (asks first)", C::AskSubmit),
+        action("submit", "Submit at once", C::Submit),
+        action("skip", "Skip & discard review", C::SkipReview),
+        action("quit", "Quit without applying", C::Quit),
+    ]
+};
+
+/// The [`ACTIONS`] entry named `name`.
+pub fn action_named(name: &str) -> Option<&'static Action> {
+    ACTIONS.iter().find(|a| a.name == name)
+}
+
+/// The keys in use: the defaults, with the actions `[keys]` rebinds replaced.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Keymap {
+    /// Rebound commands and their keys, in config order. A rebound command loses
+    /// its default keys, and a key given here no longer does its default command.
+    custom: Vec<(Command, Vec<Binding>)>,
+}
+
+impl Keymap {
+    /// The keymap for `[keys]` entries (`action name -> key specs`), and a message
+    /// for each entry it had to skip.
+    pub fn from_entries(entries: &[(String, Vec<String>)]) -> (Keymap, Vec<String>) {
+        let mut map = Keymap::default();
+        let mut warnings = Vec::new();
+        for (name, specs) in entries {
+            let Some(a) = action_named(name.trim()) else {
+                warnings.push(format!("[keys] `{name}` isn't an action verdict knows"));
+                continue;
+            };
+            let mut keys = Vec::new();
+            for spec in specs {
+                match Binding::parse(spec) {
+                    Ok(b) if !keys.contains(&b) => keys.push(b),
+                    Ok(_) => {}
+                    Err(e) => warnings.push(format!("[keys] {name}: {e}")),
+                }
+            }
+            map.custom.retain(|(c, _)| *c != a.command);
+            map.custom.push((a.command, keys));
+        }
+        (map, warnings)
+    }
+
+    /// The keymap `config.toml`'s `[keys]` table describes, and what it skipped.
+    pub fn parse(text: &str) -> (Keymap, Vec<String>) {
+        Keymap::from_entries(&entries(text))
+    }
+
+    /// Whether `[keys]` rebinds `cmd`.
+    pub fn is_custom(&self, cmd: Command) -> bool {
+        self.custom.iter().any(|(c, _)| *c == cmd)
+    }
+
+    fn custom_command(&self, b: Binding) -> Option<Command> {
+        self.custom
+            .iter()
+            .find(|(_, keys)| keys.contains(&b))
+            .map(|(c, _)| *c)
+    }
+
+    /// The keys that do `cmd` outside line mode.
+    pub fn bindings(&self, cmd: Command) -> Vec<Binding> {
+        if let Some((_, keys)) = self.custom.iter().find(|(c, _)| *c == cmd) {
+            return keys.clone();
+        }
+        DEFAULTS
+            .iter()
+            .filter(|(b, c)| *c == cmd && self.custom_command(*b).is_none())
+            .map(|(b, _)| *b)
+            .collect()
+    }
+
+    /// The keys that do `cmd`, as help shows them (`""` when nothing does).
+    pub fn label(&self, cmd: Command) -> String {
+        let keys: Vec<String> = self.bindings(cmd).iter().map(Binding::to_string).collect();
+        keys.join(", ")
+    }
+
+    /// The command for `key` (`ctrl` when Ctrl, or Cmd on macOS, is held). In line
+    /// mode some keys move between lines instead; the rest keep their usual meaning.
+    /// Line mode's own keys can't be rebound.
+    pub fn command(&self, key: Key, ctrl: bool, line_mode: bool) -> Option<Command> {
+        if line_mode
+            && !ctrl
+            && let Some(c) = line_command(key)
+        {
+            return Some(c);
+        }
+        let b = Binding { key, ctrl };
+        if let Some(c) = self.custom_command(b) {
+            return Some(c);
+        }
+        DEFAULTS
+            .iter()
+            .find(|(d, _)| *d == b)
+            .map(|(_, c)| *c)
+            .filter(|c| !self.is_custom(*c))
+    }
+}
+
+/// The `[keys]` table of `config.toml` as `action name -> key specs`, in name order.
+/// A key can be one string or an array of them.
+pub fn entries(text: &str) -> Vec<(String, Vec<String>)> {
+    let Ok(table) = text.parse::<toml::Table>() else {
+        return Vec::new();
+    };
+    let Some(keys) = table.get("keys").and_then(toml::Value::as_table) else {
+        return Vec::new();
+    };
+    let mut out: Vec<(String, Vec<String>)> = keys
+        .iter()
+        .map(|(name, v)| {
+            let specs = match v {
+                toml::Value::String(s) => vec![s.clone()],
+                toml::Value::Array(a) => a
+                    .iter()
+                    .filter_map(|x| x.as_str().map(String::from))
+                    .collect(),
+                _ => Vec::new(),
+            };
+            (name.clone(), specs)
+        })
+        .collect();
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    out
+}
+
+static KEYMAP: std::sync::RwLock<Keymap> = std::sync::RwLock::new(Keymap { custom: Vec::new() });
+
+/// The keymap in use.
+pub fn keymap() -> Keymap {
+    KEYMAP.read().map(|m| m.clone()).unwrap_or_default()
+}
+
+/// Use `map` from now on.
+pub fn set_keymap(map: Keymap) {
+    if let Ok(mut m) = KEYMAP.write() {
+        *m = map;
+    }
+}
+
+/// Read `[keys]` from `config.toml` and use it. Returns what it had to skip.
+pub fn load_keymap() -> Vec<String> {
+    let text = std::fs::read_to_string(crate::highlight::config_dir().join("config.toml"))
+        .unwrap_or_default();
+    let (map, warnings) = Keymap::parse(&text);
+    set_keymap(map);
+    warnings
+}
+
+/// Line mode's own keys.
+fn line_command(key: Key) -> Option<Command> {
+    use Command as C;
+    use Key as K;
+    Some(match key {
+        K::Char('j') | K::Down => C::MoveLine {
+            down: true,
+            extend: false,
+        },
+        K::Char('k') | K::Up => C::MoveLine {
+            down: false,
+            extend: false,
+        },
+        K::Char('J') => C::MoveLine {
+            down: true,
+            extend: true,
+        },
+        K::Char('K') => C::MoveLine {
+            down: false,
+            extend: true,
+        },
+        K::Char('h') | K::Left => C::SwitchLineSide { right: false },
+        K::Char('l') | K::Right => C::SwitchLineSide { right: true },
+        K::Char('c' | 'i') | K::Enter => C::CommentLines,
+        K::Esc => C::LeaveLines,
         _ => return None,
     })
+}
+
+/// The command for `key` in the keymap in use (see [`Keymap::command`]).
+pub fn command(key: Key, ctrl: bool, line_mode: bool) -> Option<Command> {
+    KEYMAP.read().ok()?.command(key, ctrl, line_mode)
 }
 
 /// Which interface a row of [`HELP`] applies to.
@@ -388,6 +843,110 @@ pub const HELP: &[HelpRow] = {
         row("Esc", "leave a text box, close a drawer or Turn tab", Gui),
     ]
 };
+
+/// Whether `map` gives `cmd` other keys than the defaults.
+fn moved(map: &Keymap, cmd: Command) -> bool {
+    map.bindings(cmd) != Keymap::default().bindings(cmd)
+}
+
+/// The commands a help row's keys do by default, in order.
+fn row_commands(keys: &str) -> Vec<Command> {
+    let mut out = Vec::new();
+    for token in keys.split(", ").flat_map(|t| t.split(" / ")) {
+        let Ok(b) = Binding::parse(token) else {
+            continue;
+        };
+        if let Some((_, c)) = DEFAULTS.iter().find(|(d, _)| *d == b)
+            && !out.contains(c)
+        {
+            out.push(*c);
+        }
+    }
+    out
+}
+
+/// The keys a help row shows: as written, unless `[keys]` moved one of its
+/// commands, and then the keys each of its commands has now.
+pub fn help_keys(r: &HelpRow) -> std::borrow::Cow<'static, str> {
+    help_keys_in(&keymap(), r)
+}
+
+fn help_keys_in(map: &Keymap, r: &HelpRow) -> std::borrow::Cow<'static, str> {
+    // Line mode's keys can't be rebound, and Esc closing things isn't a command.
+    if r.keys.starts_with("  ") || (r.keys == "Esc" && r.on == Where::Gui) {
+        return r.keys.into();
+    }
+    let cmds = row_commands(r.keys);
+    if !cmds.iter().any(|c| moved(map, *c)) {
+        return r.keys.into();
+    }
+    let parts: Vec<String> = cmds
+        .iter()
+        .map(|c| match map.label(*c) {
+            l if l.is_empty() => "—".to_owned(),
+            l => l,
+        })
+        .collect();
+    parts.join(" / ").into()
+}
+
+/// The first key that does `cmd` now, as help shows it, or `None` when nothing does.
+pub fn key(cmd: Command) -> Option<String> {
+    keymap().bindings(cmd).first().map(Binding::to_string)
+}
+
+/// `text` followed by the key that does `cmd` in parentheses, the way tooltips show
+/// it (`"Approve this hunk  (a)"`), or just `text` when nothing does `cmd`. An
+/// uppercase letter is spelled out with Shift: `"Approve the whole file  (Shift+A)"`.
+pub fn with_key(text: &str, cmd: Command) -> String {
+    with_key_in(&keymap(), text, cmd)
+}
+
+fn with_key_in(map: &Keymap, text: &str, cmd: Command) -> String {
+    match map.bindings(cmd).first() {
+        Some(Binding {
+            key: Key::Char(c),
+            ctrl: false,
+        }) if c.is_ascii_uppercase() => format!("{text}  (Shift+{c})"),
+        Some(b) => format!("{text}  ({b})"),
+        None => text.to_owned(),
+    }
+}
+
+/// The first key of each of `cmds`, joined with `/` the way the terminal's hint
+/// bar shows them (`a/r/c/w`), following `[keys]`. A command with no key shows as
+/// `—`, and `None` means none of them has a key.
+pub fn hint_keys(cmds: &[Command]) -> Option<String> {
+    hint_keys_in(&keymap(), cmds)
+}
+
+fn hint_keys_in(map: &Keymap, cmds: &[Command]) -> Option<String> {
+    let keys: Vec<Option<String>> = cmds
+        .iter()
+        .map(|c| map.bindings(*c).first().map(Binding::to_string))
+        .collect();
+    if keys.iter().all(Option::is_none) {
+        return None;
+    }
+    let keys: Vec<String> = keys
+        .into_iter()
+        .map(|k| k.unwrap_or_else(|| "—".to_owned()))
+        .collect();
+    Some(keys.join("/"))
+}
+
+/// The keys a palette entry shows, following `[keys]`.
+pub fn palette_keys(e: &PaletteEntry) -> std::borrow::Cow<'static, str> {
+    palette_keys_in(&keymap(), e)
+}
+
+fn palette_keys_in(map: &Keymap, e: &PaletteEntry) -> std::borrow::Cow<'static, str> {
+    if moved(map, e.command) {
+        map.label(e.command).into()
+    } else {
+        e.shortcut.into()
+    }
+}
 
 /// One discoverable action in the Command Palette (`Ctrl+Shift+P`).
 pub struct PaletteEntry {
@@ -1006,5 +1565,179 @@ mod tests {
             let line = r.keys.starts_with("  ");
             assert!(command(key, false, line).is_some(), "{}", r.keys);
         }
+    }
+
+    fn map(entries: &[(&str, &[&str])]) -> Keymap {
+        let entries: Vec<(String, Vec<String>)> = entries
+            .iter()
+            .map(|(n, k)| (n.to_string(), k.iter().map(|s| s.to_string()).collect()))
+            .collect();
+        let (m, warnings) = Keymap::from_entries(&entries);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        m
+    }
+
+    #[test]
+    fn key_specs_parse_and_print_back() {
+        for (spec, key, ctrl) in [
+            ("a", Key::Char('a'), false),
+            ("A", Key::Char('A'), false),
+            ("Shift+a", Key::Char('A'), false),
+            ("Ctrl+s", Key::Char('s'), true),
+            ("Ctrl+S", Key::Char('s'), true),
+            ("cmd+s", Key::Char('s'), true),
+            ("Ctrl+Shift+p", Key::Char('P'), true),
+            ("Ctrl++", Key::Char('+'), true),
+            ("+", Key::Char('+'), false),
+            ("Space", Key::Char(' '), false),
+            ("Shift+Tab", Key::BackTab, false),
+            ("Ctrl+Enter", Key::Enter, true),
+            ("pagedown", Key::PageDown, false),
+            ("↑", Key::Up, false),
+        ] {
+            let b = Binding::parse(spec).unwrap();
+            assert_eq!(b, Binding { key, ctrl }, "{spec}");
+            assert_eq!(Binding::parse(&b.to_string()).unwrap(), b, "{spec}");
+        }
+        assert_eq!(
+            Binding::parse("Ctrl+Shift+p").unwrap().to_string(),
+            "Ctrl+Shift+P"
+        );
+        for bad in ["", "ab", "Shift+1", "Shift+Enter", "F13", "Ctrl+"] {
+            assert!(Binding::parse(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn defaults_match_the_old_bindings() {
+        let m = Keymap::default();
+        assert_eq!(m.command(Key::Enter, true, false), Some(Command::Submit));
+        assert_eq!(m.command(Key::Char('s'), true, true), Some(Command::Submit));
+        assert_eq!(m.command(Key::Char('z'), true, false), None);
+        assert_eq!(m.label(Command::Next), "j, Down");
+        // Every action has a unique name, and every default key's command is an action.
+        for (i, a) in ACTIONS.iter().enumerate() {
+            assert!(ACTIONS[..i].iter().all(|b| b.name != a.name), "{}", a.name);
+            assert!(
+                ACTIONS[..i].iter().all(|b| b.command != a.command),
+                "{}",
+                a.name
+            );
+        }
+        for (b, c) in DEFAULTS {
+            assert!(ACTIONS.iter().any(|a| a.command == *c), "{b}");
+            assert_eq!(DEFAULTS.iter().filter(|(d, _)| d == b).count(), 1, "{b}");
+        }
+    }
+
+    #[test]
+    fn rebinding_replaces_the_defaults_both_ways() {
+        let m = map(&[("approve", &["y"]), ("next", &["s", "Down"])]);
+        let approve = Command::Decide(Decision::Approve);
+        assert_eq!(m.command(Key::Char('y'), false, false), Some(approve));
+        // The old key no longer approves.
+        assert_eq!(m.command(Key::Char('a'), false, false), None);
+        // `s` moved to next, so split view has no key left.
+        assert_eq!(m.command(Key::Char('s'), false, false), Some(Command::Next));
+        assert!(m.bindings(Command::ToggleSplit).is_empty());
+        assert_eq!(m.command(Key::Char('j'), false, false), None);
+        assert_eq!(m.command(Key::Down, false, false), Some(Command::Next));
+        // Line mode keeps its own keys.
+        assert_eq!(
+            m.command(Key::Down, false, true),
+            Some(Command::MoveLine {
+                down: true,
+                extend: false
+            })
+        );
+        // An empty list unbinds.
+        let m = map(&[("quit", &[])]);
+        assert_eq!(m.command(Key::Char('q'), false, false), None);
+        assert_eq!(m.command(Key::Char('c'), true, false), None);
+    }
+
+    #[test]
+    fn bad_entries_are_skipped_with_a_warning() {
+        let (m, warnings) =
+            Keymap::parse("[keys]\napprove = [\"y\", \"Shift+1\"]\nfly = \"f\"\nreject = \"R\"\n");
+        assert_eq!(warnings.len(), 2, "{warnings:?}");
+        assert!(warnings.iter().any(|w| w.contains("fly")));
+        assert_eq!(
+            m.bindings(Command::Decide(Decision::Approve)),
+            [Binding::parse("y").unwrap()]
+        );
+        assert_eq!(
+            m.command(Key::Char('R'), false, false),
+            Some(Command::Decide(Decision::Reject))
+        );
+    }
+
+    #[test]
+    fn help_and_palette_follow_rebinding() {
+        let m = map(&[("approve", &["y"]), ("next", &["Ctrl+n"])]);
+        let row = |k: &str| HELP.iter().find(|r| r.keys == k).unwrap();
+        assert_eq!(help_keys_in(&m, row("a")), "y");
+        assert_eq!(help_keys_in(&m, row("j / k, ↓ / ↑")), "Ctrl+N / k, Up");
+        // Untouched rows keep their hand-written keys.
+        assert_eq!(
+            help_keys_in(&m, row("Ctrl+S, Ctrl+Enter")),
+            "Ctrl+S, Ctrl+Enter"
+        );
+        assert_eq!(help_keys_in(&m, row("  j / k")), "  j / k");
+        let e = |c: Command| PALETTE.iter().find(|e| e.command == c).unwrap();
+        assert_eq!(palette_keys_in(&m, e(Command::Next)), "Ctrl+N");
+        assert_eq!(palette_keys_in(&m, e(Command::Prev)), "k / ↑");
+    }
+
+    #[test]
+    fn hint_keys_follow_rebinding() {
+        let decide = [
+            Command::Decide(Decision::Approve),
+            Command::Decide(Decision::Reject),
+            Command::Decide(Decision::Comment),
+            Command::Decide(Decision::Ask),
+        ];
+        let d = Keymap::default();
+        assert_eq!(hint_keys_in(&d, &decide).unwrap(), "a/r/c/w");
+        assert_eq!(hint_keys_in(&d, &[Command::QuickOpen]).unwrap(), "Ctrl+P");
+        let m = map(&[("approve", &["y", "Y"]), ("reject", &[]), ("help", &[])]);
+        assert_eq!(hint_keys_in(&m, &decide).unwrap(), "y/—/c/w");
+        assert_eq!(hint_keys_in(&m, &[Command::Help]), None);
+    }
+
+    #[test]
+    fn with_key_shows_the_current_key_or_nothing() {
+        let approve = Command::Decide(Decision::Approve);
+        assert_eq!(
+            with_key_in(&Keymap::default(), "Approve", approve),
+            "Approve  (a)"
+        );
+        assert_eq!(
+            with_key_in(&Keymap::default(), "Submit", Command::Submit),
+            "Submit  (Ctrl+S)"
+        );
+        let file = Command::File(Decision::Approve);
+        assert_eq!(
+            with_key_in(&Keymap::default(), "Approve file", file),
+            "Approve file  (Shift+A)"
+        );
+        assert_eq!(
+            with_key_in(&Keymap::default(), "Suggest", Command::SuggestEdit),
+            "Suggest  (Shift+E)"
+        );
+        let m = map(&[
+            ("approve", &["y"]),
+            ("reject", &[]),
+            ("approve-file", &["Ctrl+Y"]),
+        ]);
+        assert_eq!(
+            with_key_in(&m, "Approve file", file),
+            "Approve file  (Ctrl+Y)"
+        );
+        assert_eq!(with_key_in(&m, "Approve", approve), "Approve  (y)");
+        assert_eq!(
+            with_key_in(&m, "Reject", Command::Decide(Decision::Reject)),
+            "Reject"
+        );
     }
 }

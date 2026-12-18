@@ -11,7 +11,7 @@ mod config;
 #[cfg(feature = "gui")]
 mod gui;
 mod highlighter;
-mod keys;
+pub(crate) mod keys;
 mod launch;
 mod script;
 #[cfg(feature = "tui")]
@@ -139,6 +139,13 @@ fn want_tui(c: Choice) -> bool {
     }
 }
 
+/// Use the `[keys]` of config.toml, saying on stderr what it skips.
+fn load_keys() {
+    for w in keys::load_keymap() {
+        eprintln!("verdict: {w}");
+    }
+}
+
 /// Run the review in the chosen interface.
 pub fn run(
     repo: PathBuf,
@@ -147,6 +154,7 @@ pub fn run(
     choice: Choice,
     cfg: &UiConfig,
 ) -> Result<Option<Outcome>, String> {
+    load_keys();
     if let Some(dir) = script::dir() {
         return script::run(repo, review, mode, dir);
     }
@@ -171,6 +179,7 @@ pub fn run(
 
 /// Run the multi-session inbox in the chosen interface.
 pub fn run_inbox(inbox: crate::inbox::Inbox, choice: Choice, cfg: &UiConfig) -> Result<(), String> {
+    load_keys();
     if let Some(dir) = script::dir() {
         return script::run_inbox(inbox, cfg, dir);
     }

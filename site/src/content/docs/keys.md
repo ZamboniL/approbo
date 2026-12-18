@@ -7,6 +7,9 @@ The desktop window and terminal interface share the same keybindings. Keys that
 only apply to one interface are noted in the last column. Press `?` at any time
 to see the key list. On macOS, `Cmd` works in place of `Ctrl`.
 
+These are the default keys. To change them, see
+[Changing the keys](#changing-the-keys).
+
 ## Moving
 
 | Key | Action | Where |
@@ -105,3 +108,32 @@ In the window, `Ctrl+Click` or right-clicking an identifier also opens Peek.
 | `Ctrl+W` | delete the previous word | terminal |
 | `Ctrl+D`, `F2` / `Esc` | save suggested edit diff / cancel | terminal (suggest) |
 | `Ctrl+O` / `Ctrl+R` | edit suggestion in `$EDITOR` / reset to original code | terminal (suggest) |
+
+## Changing the keys
+
+Every action on this page outside line mode and text boxes can be rebound. In
+the window, open Settings (`Ctrl+,`) and pick **Shortcuts**: click an action's
+key, then press the new one, or `Esc` to cancel. **Reset** puts the default keys
+back. The change applies right away and is saved to `config.toml`.
+
+In the terminal, or by hand, add a `[keys]` table to `config.toml`:
+
+```toml
+[keys]
+approve = "y"
+reject = ["n", "N"]
+```
+
+Run `verdict keys` to list every action's name and its keys now. Rebound ones
+are marked `*`:
+
+```
+  next                j, Down                 Next hunk
+  prev                k, Up                   Previous hunk
+...
+* approve             y                       Approve hunk
+```
+
+The help (`?`), the command palette and the terminal's hint bar show your keys. The rules for writing a
+key, and what happens to the keys you move, are under
+[`[keys]`](configuration.md#keys).

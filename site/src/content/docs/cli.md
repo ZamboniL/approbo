@@ -366,6 +366,12 @@ marked `[user]`), and any grammar or `[languages]` warnings.
 
 Lists available syntax highlighting themes, marking the active one with `*`.
 
+### `verdict keys`
+
+Lists every action the `[keys]` table can rebind, with its name, the keys it has
+now, and what it does. Rebound actions are marked `*`. See
+[Changing the keys](keys.md#changing-the-keys).
+
 ### `verdict lang`
 
 ```text

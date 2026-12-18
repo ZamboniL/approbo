@@ -9,7 +9,7 @@ use super::widgets::{primary_button, text_link};
 use super::{App, UpdatePhase};
 use crate::settings::{self, Settings};
 use crate::ui::REG;
-use crate::ui::keys::{HELP, Where};
+use crate::ui::keys::{ACTIONS, Action, Binding, Command, Keymap, PALETTE, Where, action_named};
 use eframe::egui::{
     self, Align, Color32, CornerRadius, FontId, Key, Rect, RichText, Sense, Stroke, TextFormat,
     pos2, text::LayoutJob, vec2,
@@ -63,7 +63,7 @@ impl Section {
                 "Manage automatic review checks and quick-pick feedback reasons."
             }
             Section::Languages => "Map file path globs to syntax highlighting languages.",
-            Section::Shortcuts => "Keyboard shortcuts available in the review window.",
+            Section::Shortcuts => "Rebind the review's keyboard shortcuts.",
         }
     }
 }
@@ -109,6 +109,8 @@ pub(super) struct SettingsModal {
     focus_search: bool,
     /// Last draft snapshot whose save failed, so we don't retry disk I/O every frame.
     last_failed: Option<settings::Settings>,
+    /// The `[keys]` action waiting for its new key, if any.
+    capturing: Option<&'static str>,
 }
 
 impl SettingsModal {
@@ -151,6 +153,7 @@ impl SettingsModal {
             status: None,
             focus_search: true,
             last_failed: None,
+            capturing: None,
         }
     }
 
@@ -228,6 +231,7 @@ impl App {
         };
         let mut close = false;
         let screen = ctx.content_rect();
+        modal.capture_key(ctx);
 
         // Escape closes the theme picker first before the modal consumes it.
         if modal.theme_picker.is_some()
@@ -330,6 +334,7 @@ impl App {
         let saved_now = modal.persist();
         if saved_now {
             self.apply_review_settings(ctx, &modal.draft);
+            crate::ui::keys::set_keymap(Keymap::from_entries(&modal.draft.keys).0);
         }
         if let Some(pref) = changes.set_theme {
             self.set_theme_pref(ctx, pref);
@@ -691,7 +696,7 @@ fn draw_content(
                     Section::Review => draw_review(ui, modal, pal),
                     Section::ChecksAndReasons => draw_checks_and_reasons(ui, modal, pal),
                     Section::Languages => draw_languages(ui, modal, pal),
-                    Section::Shortcuts => draw_shortcuts(ui, pal, ""),
+                    Section::Shortcuts => draw_shortcuts(ui, modal, pal, ""),
                 }
             }
             ui.add_space(12.0);
@@ -711,7 +716,10 @@ fn draw_general(
     group_heading(
         ui,
         "Diff Layout",
-        Some("How hunks open by default. Press s to toggle while reviewing."),
+        Some(&match crate::ui::keys::key(Command::ToggleSplit) {
+            Some(k) => format!("How hunks open by default. Press {k} to toggle while reviewing."),
+            None => "How hunks open by default.".to_owned(),
+        }),
         pal,
     );
     ui.columns(3, |cols| {
@@ -771,16 +779,18 @@ fn draw_general(
                 );
             },
         );
-        setting_row(
-            ui,
-            "External editor",
-            "Opened on e / Ctrl+O (e.g. code, nvim, zed, or template with {file} {line}).",
-            pal,
-            true,
-            |ui| {
-                text_input(ui, &mut modal.draft.editor, "code, nvim, zed…", 220.0, pal);
-            },
-        );
+        let open_keys = crate::ui::keys::keymap().label(Command::OpenEditor);
+        let editor_desc = if open_keys.is_empty() {
+            "Opens files from the review (e.g. code, nvim, zed, or template with {file} {line})."
+                .to_owned()
+        } else {
+            format!(
+                "Opened on {open_keys} (e.g. code, nvim, zed, or template with {{file}} {{line}})."
+            )
+        };
+        setting_row(ui, "External editor", &editor_desc, pal, true, |ui| {
+            text_input(ui, &mut modal.draft.editor, "code, nvim, zed…", 220.0, pal);
+        });
         setting_row(
             ui,
             "tmux placement",
@@ -1391,51 +1401,207 @@ fn draw_languages(ui: &mut egui::Ui, modal: &mut SettingsModal, pal: &Palette) {
     });
 }
 
-fn draw_shortcuts(ui: &mut egui::Ui, pal: &Palette, query: &str) {
-    let rows: Vec<_> = HELP
+/// Whether `a` matches the Settings search `query` (already lowercase).
+fn action_matches(a: &Action, map: &Keymap, query: &str) -> bool {
+    query.is_empty()
+        || a.name.contains(query)
+        || a.title.to_ascii_lowercase().contains(query)
+        || map.label(a.command).to_ascii_lowercase().contains(query)
+}
+
+/// Where an action works, when that isn't both interfaces.
+fn action_scope(cmd: Command) -> Option<&'static str> {
+    match PALETTE.iter().find(|e| e.command == cmd)?.on {
+        Where::Tui => Some("terminal only"),
+        Where::Gui => Some("window only"),
+        Where::Both => None,
+    }
+}
+
+/// Give the action `name` the keys `specs` in the draft (`None`: its defaults).
+fn set_action_keys(draft: &mut Settings, name: &str, specs: Option<Vec<String>>) {
+    draft.keys.retain(|(n, _)| n != name);
+    let Some(specs) = specs else {
+        return;
+    };
+    if let Some(a) = action_named(name) {
+        let defaults: Vec<String> = Keymap::default()
+            .bindings(a.command)
+            .iter()
+            .map(Binding::to_string)
+            .collect();
+        if defaults == specs {
+            return;
+        }
+    }
+    draft.keys.push((name.to_owned(), specs));
+    draft.keys.sort_by(|a, b| a.0.cmp(&b.0));
+}
+
+impl SettingsModal {
+    /// While waiting for a new key, take this frame's first key press for it. Esc
+    /// cancels. Every key event is swallowed so nothing else acts on it.
+    fn capture_key(&mut self, ctx: &egui::Context) {
+        let Some(name) = self.capturing else {
+            return;
+        };
+        let pressed = ctx.input(|i| {
+            i.events.iter().find_map(|e| match e {
+                egui::Event::Key {
+                    key,
+                    pressed: true,
+                    modifiers,
+                    ..
+                } if !modifiers.alt => Some((*key, *modifiers)),
+                _ => None,
+            })
+        });
+        ctx.input_mut(|i| {
+            i.events
+                .retain(|e| !matches!(e, egui::Event::Key { .. } | egui::Event::Text(_)));
+        });
+        let Some((key, mods)) = pressed else {
+            return;
+        };
+        if key == Key::Escape && !mods.command {
+            self.capturing = None;
+            return;
+        }
+        let Some(k) = super::key_of(key, mods.shift) else {
+            return;
+        };
+        let b = Binding {
+            key: k,
+            ctrl: mods.command,
+        };
+        set_action_keys(&mut self.draft, name, Some(vec![b.to_string()]));
+        self.capturing = None;
+    }
+}
+
+fn draw_shortcuts(ui: &mut egui::Ui, modal: &mut SettingsModal, pal: &Palette, query: &str) {
+    let (map, warnings) = Keymap::from_entries(&modal.draft.keys);
+    let actions: Vec<&Action> = ACTIONS
         .iter()
-        .filter(|r| r.on != Where::Tui)
-        .filter(|r| {
-            query.is_empty()
-                || r.keys.to_ascii_lowercase().contains(query)
-                || r.what.to_ascii_lowercase().contains(query)
-        })
+        .filter(|a| action_matches(a, &map, query))
         .collect();
-    if rows.is_empty() {
+    if query.is_empty() {
+        group_heading(
+            ui,
+            "Key bindings",
+            Some(
+                "Click a key and press the new one; Esc cancels. Saved under [keys] in \
+                 config.toml. Line mode's keys can't be changed.",
+            ),
+            pal,
+        );
+        for w in &warnings {
+            ui.label(
+                RichText::new(w)
+                    .font(FontId::proportional(12.0))
+                    .color(pal.red),
+            );
+        }
+    }
+    if actions.is_empty() {
         return;
     }
+    let mut change: Option<(&'static str, Option<Vec<String>>)> = None;
     setting_card(ui, pal, |ui| {
-        for (i, r) in rows.iter().enumerate() {
+        for (i, a) in actions.iter().enumerate() {
             if i > 0 {
                 row_divider(ui, pal);
             }
+            let keys = map.bindings(a.command);
+            let custom = map.is_custom(a.command);
+            let capturing = modal.capturing == Some(a.name);
+            // A key another action took through [keys] does that one instead.
+            let clash: Vec<&str> = keys
+                .iter()
+                .filter_map(|b| map.command(b.key, b.ctrl, false))
+                .filter(|c| *c != a.command)
+                .filter_map(|c| ACTIONS.iter().find(|x| x.command == c))
+                .map(|x| x.title)
+                .collect();
             egui::Frame::new()
-                .inner_margin(egui::Margin::symmetric(14, 8))
+                .inner_margin(egui::Margin::symmetric(14, 7))
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
-                        ui.label(
-                            RichText::new(r.what.trim())
-                                .font(FontId::proportional(12.5))
-                                .color(pal.text),
-                        );
+                        ui.vertical(|ui| {
+                            ui.spacing_mut().item_spacing.y = 1.0;
+                            ui.label(
+                                RichText::new(a.title)
+                                    .font(FontId::proportional(12.5))
+                                    .color(pal.text),
+                            );
+                            let mut sub = a.name.to_owned();
+                            if let Some(scope) = action_scope(a.command) {
+                                sub = format!("{sub} · {scope}");
+                            }
+                            ui.label(RichText::new(sub).font(mono_light(10.5)).color(pal.faint));
+                            if !clash.is_empty() {
+                                ui.label(
+                                    RichText::new(format!("Also bound to {}", clash.join(", ")))
+                                        .font(FontId::proportional(11.0))
+                                        .color(pal.red),
+                                );
+                            }
+                        });
                         ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                            egui::Frame::new()
-                                .fill(pal.subtle)
-                                .stroke(Stroke::new(1.0, pal.border))
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                            if custom
+                                && text_link(ui, "Reset", pal.muted, pal.text)
+                                    .on_hover_text("Back to the default keys")
+                                    .clicked()
+                            {
+                                change = Some((a.name, None));
+                            }
+                            let label = if capturing {
+                                "Press a key…".to_owned()
+                            } else if keys.is_empty() {
+                                "Unbound".to_owned()
+                            } else {
+                                keys.iter()
+                                    .map(Binding::to_string)
+                                    .collect::<Vec<_>>()
+                                    .join("  ")
+                            };
+                            let (fill, stroke, color) = if capturing {
+                                (pal.subtle, pal.blue, pal.blue)
+                            } else if custom {
+                                (pal.subtle, pal.border, pal.blue)
+                            } else {
+                                (pal.subtle, pal.border, pal.muted)
+                            };
+                            let resp = egui::Frame::new()
+                                .fill(fill)
+                                .stroke(Stroke::new(1.0, stroke))
                                 .corner_radius(CornerRadius::same(5))
                                 .inner_margin(egui::Margin::symmetric(7, 2))
                                 .show(ui, |ui| {
                                     ui.label(
-                                        RichText::new(r.keys.trim())
-                                            .font(mono_light(11.0))
-                                            .color(pal.muted),
+                                        RichText::new(label).font(mono_light(11.0)).color(color),
                                     );
-                                });
+                                })
+                                .response
+                                .interact(Sense::click())
+                                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                .on_hover_text("Click, then press the new key");
+                            if resp.clicked() {
+                                modal.capturing = if capturing { None } else { Some(a.name) };
+                                ui.ctx().memory_mut(|m| m.stop_text_input());
+                            }
                         });
                     });
                 });
         }
     });
+    if let Some((name, specs)) = change {
+        set_action_keys(&mut modal.draft, name, specs);
+        if modal.capturing == Some(name) {
+            modal.capturing = None;
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1572,14 +1738,11 @@ fn draw_search_results(
         shown = true;
         draw_languages(ui, modal, pal);
     }
-    let has_shortcut = HELP.iter().any(|r| {
-        r.on != Where::Tui
-            && (r.keys.to_ascii_lowercase().contains(q) || r.what.to_ascii_lowercase().contains(q))
-    });
-    if has_shortcut {
+    let map = Keymap::from_entries(&modal.draft.keys).0;
+    if ACTIONS.iter().any(|a| action_matches(a, &map, q)) {
         shown = true;
         group_heading(ui, "Shortcuts", None, pal);
-        draw_shortcuts(ui, pal, q);
+        draw_shortcuts(ui, modal, pal, q);
     }
 
     if !shown {

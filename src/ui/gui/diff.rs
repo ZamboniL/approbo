@@ -18,6 +18,7 @@ use crate::followup::{Asked, Linked};
 use crate::notes::{Note, Placed};
 use crate::review::{LineSel, Review};
 use crate::risk::{Flag, Insight};
+use crate::ui::keys::{self, Command};
 use eframe::egui::{
     self, Align, FontId, Rect, RichText, Sense, Stroke, TextFormat, TextStyle, pos2,
     text::LayoutJob, vec2,
@@ -172,7 +173,15 @@ fn tour_note(step: &crate::notes::PlacedTourStep, total: usize, pal: &Palette) -
         icon: Icon::Message,
         color: pal.blue,
         text,
-        tip: Some("Guided tour step (press ) / ( to step through the tour)".to_owned()),
+        tip: Some(
+            match keys::hint_keys(&[
+                Command::NextTourStep { forward: true },
+                Command::NextTourStep { forward: false },
+            ]) {
+                Some(k) => format!("Guided tour step (press {k} to step through the tour)"),
+                None => "Guided tour step".to_owned(),
+            },
+        ),
     }
 }
 
@@ -314,14 +323,20 @@ impl App {
                     );
                     ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                         if text_link(ui, "Next ›", pal.blue, pal.text)
-                            .on_hover_text("Next tour step — press )")
+                            .on_hover_text(keys::with_key(
+                                "Next tour step",
+                                Command::NextTourStep { forward: true },
+                            ))
                             .clicked()
                         {
                             step_dir = Some(true);
                         }
                         ui.add_space(8.0);
                         if text_link(ui, "‹ Prev", pal.muted, pal.text)
-                            .on_hover_text("Previous tour step — press (")
+                            .on_hover_text(keys::with_key(
+                                "Previous tour step",
+                                Command::NextTourStep { forward: false },
+                            ))
                             .clicked()
                         {
                             step_dir = Some(false);
@@ -925,9 +940,12 @@ fn file_section(
             ui.add_space(24.0);
             ui.label(
                 RichText::new(format!(
-                    "{} hunk{} folded — click filename or press Space to expand.",
+                    "{} hunk{} folded — click filename{} to expand.",
                     f.hunks.len(),
-                    if f.hunks.len() == 1 { "" } else { "s" }
+                    if f.hunks.len() == 1 { "" } else { "s" },
+                    keys::key(Command::ToggleFold)
+                        .map(|k| format!(" or press {k}"))
+                        .unwrap_or_default()
                 ))
                 .font(sans_light(12.0))
                 .color(pal.faint),
@@ -1029,24 +1047,25 @@ fn file_header_row(
                     "Comment",
                     f.file_mode == Some(Decision::Comment),
                     pal.amber,
-                    "Comment on the whole file  (Shift+C)",
+                    "Comment on the whole file",
                 ),
                 (
                     Decision::Reject,
                     "Reject",
                     f.all(Decision::Reject),
                     pal.red,
-                    "Reject the whole file, with one reason  (Shift+R)",
+                    "Reject the whole file, with one reason",
                 ),
                 (
                     Decision::Approve,
                     "Approve file",
                     f.all(Decision::Approve),
                     pal.green,
-                    "Approve the whole file  (Shift+A)",
+                    "Approve the whole file",
                 ),
             ] {
                 let fg = if on { col } else { pal.faint };
+                let tip = keys::with_key(tip, Command::File(d));
                 if text_link(ui, label, fg, col).on_hover_text(tip).clicked() {
                     clicks.file_action = Some((fi, d));
                 }
@@ -1057,7 +1076,10 @@ fn file_header_row(
                 let label = if is_full { "Diff only" } else { "Full file" };
                 let col = if is_full { pal.text } else { pal.faint };
                 if text_link(ui, label, col, pal.text)
-                    .on_hover_text("Show or hide unchanged code around the hunks  (f)")
+                    .on_hover_text(keys::with_key(
+                        "Show or hide unchanged code around the hunks",
+                        Command::ToggleFull,
+                    ))
                     .clicked()
                 {
                     clicks.full = Some(fi);

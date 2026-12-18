@@ -281,10 +281,11 @@ impl App {
                                 pal.blue,
                             );
                             rui.label(job);
-                            if !entry.shortcut.is_empty() {
+                            let shortcut = crate::ui::keys::palette_keys(entry);
+                            if !shortcut.is_empty() {
                                 rui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                                     ui.label(
-                                        RichText::new(entry.shortcut)
+                                        RichText::new(shortcut)
                                             .font(mono_light(11.0))
                                             .color(pal.muted),
                                     );

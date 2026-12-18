@@ -242,12 +242,13 @@ pub(super) fn decision_bar(
                     (
                         Decision::Ask,
                         "Ask",
-                        "Ask the agent about this hunk: it answers, the code stays  (w)",
+                        "Ask the agent about this hunk: it answers, the code stays",
                     ),
-                    (Decision::Comment, "Comment", "Comment on this hunk  (c)"),
-                    (Decision::Reject, "Reject", "Reject this hunk  (r)"),
-                    (Decision::Approve, "Approve", "Approve this hunk  (a)"),
+                    (Decision::Comment, "Comment", "Comment on this hunk"),
+                    (Decision::Reject, "Reject", "Reject this hunk"),
+                    (Decision::Approve, "Approve", "Approve this hunk"),
                 ] {
+                    let tip = crate::ui::keys::with_key(tip, crate::ui::keys::Command::Decide(d));
                     let on = current == d;
                     let col = pal.decision_color(d);
                     let font = if on {

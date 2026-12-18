@@ -50,6 +50,9 @@ light_theme = "light-plus"
 "*.mdx" = "markdown"
 "docker/**/*.env" = "shellscript"
 
+[keys]
+approve = "y"
+
 [update]
 check = true
 ```
@@ -255,6 +258,45 @@ repository root. Longest matching glob wins.
 
 See [Choose a file's language](highlighting.md#choose-a-files-language) for
 valid values.
+
+## `[keys]`
+
+Rebinds the review's keyboard shortcuts, in both the window and the terminal.
+Each key is an action name and the keys that should do it now: one string, or
+a list. `verdict keys` lists every action name with the keys it has.
+
+```toml
+[keys]
+approve = "y"
+next = ["j", "Down"]
+submit = "Ctrl+Enter"
+quit = []
+```
+
+A rebound action loses its default keys, so `approve = "y"` means `a` stops
+approving. A key you give an action stops doing whatever it did by default, so
+`next = ["s"]` leaves split view without a key. An empty list (`quit = []`)
+leaves the action with no key at all.
+
+Write a key the way the help shows it:
+
+- a letter, digit or punctuation key: `a`, `0`, `/`. Case matters: `A` is
+  Shift+a, and so is `Shift+a`.
+- `Ctrl+` before any key, for example `Ctrl+S`. After `Ctrl+`, case doesn't
+  matter, so write `Shift+` for Shift: `Ctrl+Shift+P`. On macOS `Cmd` works the
+  same way, and you can write `Cmd+S` too.
+- a named key: `Enter`, `Esc`, `Tab`, `Shift+Tab`, `Space`, `Up`, `Down`,
+  `Left`, `Right`, `Home`, `End`, `PageUp`, `PageDown`.
+
+Line mode's own keys (`j` / `k`, `J` / `K`, `h` / `l`, `c`, `Enter` and `Esc`
+while you pick lines) can't be rebound, and neither can the keys inside a text
+box. The help (`?`), the command palette and the terminal's hint bar show the
+keys you set.
+
+verdict skips an entry it can't read, such as an unknown action or key, and
+says why on stderr when the review opens. `verdict doctor` lists the same
+problems. You can also rebind keys in the window's Settings, under
+**Shortcuts**: click an action's key and press the new one.
 
 ## `[update]`
 

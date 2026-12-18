@@ -90,8 +90,10 @@ when it isn't the `verdict` on your `PATH`.
   in one interface needs a good reason, written in the pull request.
 - Keys are the same in both interfaces. The bindings and their help live in
   `ui/keys.rs`, and both interfaces build their help from it. A new or changed
-  key goes there, in [keys.md](site/src/content/docs/keys.md), and in the terminal's
-  hint bar (`ui/tui/draw.rs`).
+  key goes there (`DEFAULTS` for the key, `ACTIONS` for the name `[keys]` rebinds
+  it by, `HELP` and `PALETTE` for the help), in
+  [keys.md](site/src/content/docs/keys.md), and in the terminal's hint bar
+  (`normal_hint` in `ui/tui/draw.rs`, by command, so it follows `[keys]`).
 - Git goes through `git.rs`, which calls the `git` CLI. Don't add libgit2 or
   another git library.
 - A review never changes the user's files, git's index or HEAD. Submitting only

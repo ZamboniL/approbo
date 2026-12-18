@@ -45,7 +45,8 @@ else:
 - [Your first review](https://verdict-two-peach.vercel.app/docs/quick-start/)
 - [Set up Claude Code](https://verdict-two-peach.vercel.app/docs/claude-code/)
 - [Reviewing a change](https://verdict-two-peach.vercel.app/docs/reviewing/)
-  and the [keys](https://verdict-two-peach.vercel.app/docs/keys/)
+  and the [keys](https://verdict-two-peach.vercel.app/docs/keys/), which you
+  can rebind
 - [Configuration](https://verdict-two-peach.vercel.app/docs/configuration/)
   and [plugins](https://verdict-two-peach.vercel.app/docs/plugins/)
 - [Command line](https://verdict-two-peach.vercel.app/docs/cli/)

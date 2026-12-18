@@ -248,7 +248,11 @@ fn check_global_config(path: &Path, fix: bool, report: &mut Report) {
             ),
         );
     }
-    if !info.needs_migration() && info.unknown_keys.is_empty() {
+    let (_, key_warnings) = ui::keys::Keymap::parse(&text);
+    for w in &key_warnings {
+        report.warn("config", format!("{}: {w}", path.display()));
+    }
+    if !info.needs_migration() && info.unknown_keys.is_empty() && key_warnings.is_empty() {
         report.ok(
             "config",
             format!("{} (version = {})", path.display(), config::CONFIG_VERSION),

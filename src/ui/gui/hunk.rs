@@ -10,6 +10,7 @@ use super::widgets::{
     decision_bar, icon_button, measure_width, note_box_id, reason_chips, text_link,
 };
 use crate::diff::{self, Decision, FileHl, Hunk};
+use crate::ui::keys::{self, Command};
 use eframe::egui::{self, Align, FontId, Rect, RichText, Sense, Stroke, pos2, vec2};
 
 #[derive(Clone)]
@@ -247,10 +248,10 @@ pub(super) fn hunk_ui(
                 ui.set_width(c.content_w - 2.0);
                 ui.spacing_mut().item_spacing.y = 0.0;
                 if let Some(banner) = &c.mechanical_banner {
-                    let action_text = if c.collapsed {
-                        "Click or press M to expand"
-                    } else {
-                        "Click or press M to collapse"
+                    let verb = if c.collapsed { "expand" } else { "collapse" };
+                    let action_text = match keys::key(Command::ToggleHunkFold) {
+                        Some(k) => format!("Click or press {k} to {verb}"),
+                        None => format!("Click to {verb}"),
                     };
                     let resp = egui::Frame::new()
                         .fill(pal.subtle)
@@ -456,14 +457,20 @@ fn hunk_header(ui: &mut egui::Ui, h: &Hunk, c: &HunkCtx, hdr: &mut HeaderOut) ->
                         }
                         if c.can_split
                             && text_link(ui, "Split", pal.faint, pal.text)
-                                .on_hover_text("Split multi-change hunk at internal context  (p)")
+                                .on_hover_text(keys::with_key(
+                                    "Split multi-change hunk at internal context",
+                                    Command::SplitHunk,
+                                ))
                                 .clicked()
                         {
                             split_clicked = true;
                         }
                         if has_code
                             && text_link(ui, "Suggest", pal.faint, pal.text)
-                                .on_hover_text("Suggest an inline edit without touching disk  (E)")
+                                .on_hover_text(keys::with_key(
+                                    "Suggest an inline edit without touching disk",
+                                    Command::SuggestEdit,
+                                ))
                                 .clicked()
                         {
                             suggest_clicked = true;
@@ -744,7 +751,7 @@ fn hunk_note(
                 ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 12.0;
                     if text_link(ui, "Clear", pal.faint, pal.text)
-                        .on_hover_text("Clear this hunk's decision  (x)")
+                        .on_hover_text(keys::with_key("Clear this hunk's decision", Command::Clear))
                         .clicked()
                     {
                         *clear = true;
@@ -796,7 +803,7 @@ fn suggested_card_ui(
                     out.suggest_remove = Some(si);
                 }
                 if text_link(ui, "Edit", pal.muted, pal.text)
-                    .on_hover_text("Edit this suggestion  (E)")
+                    .on_hover_text(keys::with_key("Edit this suggestion", Command::SuggestEdit))
                     .clicked()
                 {
                     out.suggest_open = Some(Some(si));
@@ -979,11 +986,10 @@ pub(super) fn fold_arrow(ui: &mut egui::Ui, collapsed: bool, pal: &Palette) -> e
     let col = if arrow.hovered() { pal.text } else { pal.faint };
     ui.painter()
         .add(egui::Shape::convex_polygon(pts, col, Stroke::NONE));
-    let tip = if collapsed {
-        "Unfold (Space)"
-    } else {
-        "Fold (Space)"
-    };
+    let tip = keys::with_key(
+        if collapsed { "Unfold" } else { "Fold" },
+        Command::ToggleFold,
+    );
     arrow
         .on_hover_text(tip)
         .on_hover_cursor(egui::CursorIcon::PointingHand)

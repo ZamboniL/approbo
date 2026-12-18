@@ -85,7 +85,10 @@ impl Rows<'_> {
     fn note(&mut self, hi: Option<usize>, indent: u16, label: &str, note: &str, col: Color) {
         let note = note.trim();
         if note.is_empty() {
-            let text = format!("{label}(empty, press Enter to write it)");
+            let text = match crate::ui::keys::key(crate::ui::keys::Command::Note) {
+                Some(k) => format!("{label}(empty, press {k} to write it)"),
+                None => format!("{label}(empty)"),
+            };
             self.text(hi, indent, text, fg(pal::DIM));
             return;
         }
@@ -237,10 +240,10 @@ impl App {
             if let Some(mech) = &h.mechanical {
                 let collapsed = self.r.collapsed_hunks.contains(&(rows.fi, hi));
                 let banner = mech.banner(&f.path);
-                let hint = if collapsed {
-                    format!("{banner}  [M to expand]")
-                } else {
-                    format!("{banner}  [M to collapse]")
+                let verb = if collapsed { "expand" } else { "collapse" };
+                let hint = match crate::ui::keys::key(crate::ui::keys::Command::ToggleHunkFold) {
+                    Some(k) => format!("{banner}  [{k} to {verb}]"),
+                    None => banner.to_string(),
                 };
                 rows.wrapped(Some(hi), 4, &hint, fg(pal::DIM));
                 if !collapsed {

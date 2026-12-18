@@ -163,6 +163,14 @@ theme = "dark-plus"
 # "*.conf" = "ini"
 # "docker/**/*.env" = "shellscript"
 
+# Rebind shortcuts: an action name from `verdict keys`, and one key or a list.
+# A rebound action loses its default keys, and its new keys stop doing their
+# default action. Line mode's keys stay as they are.
+[keys]
+# approve = "y"
+# next = ["j", "Down"]
+# submit = "Ctrl+Enter"
+
 [update]
 # Check GitHub Releases for newer versions and show update notifications.
 # Set to false to silence all update notifications in the CLI and UI.

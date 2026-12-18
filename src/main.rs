@@ -333,6 +333,8 @@ enum Command {
     Langs,
     /// List syntax themes (* marks the active one)
     Themes,
+    /// List the actions [keys] in config.toml can rebind, and their keys (* marks rebound ones)
+    Keys,
     /// Show which language FILE is highlighted as
     Lang {
         /// File path to inspect
@@ -618,6 +620,7 @@ fn dispatch(cli: Cli) -> ExitCode {
         Some(Command::Init) => info::init(),
         Some(Command::Langs) => info::langs(),
         Some(Command::Themes) => info::themes(),
+        Some(Command::Keys) => info::keys(),
         Some(Command::Plugins) => info::plugins(),
         Some(Command::Lang { file }) => info::lang(&file.to_string_lossy()),
         Some(Command::Update(args)) => commands::update::run(args),

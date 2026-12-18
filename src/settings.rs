@@ -62,6 +62,8 @@ pub struct Settings {
     pub languages: Vec<(String, String)>,
     /// `[update] check`: check GitHub Releases for updates and show notifications.
     pub update_check: bool,
+    /// `[keys]`: action name -> the keys that replace its defaults, by name.
+    pub keys: Vec<(String, Vec<String>)>,
 }
 
 impl Default for Settings {
@@ -88,6 +90,7 @@ impl Default for Settings {
             reasons: review.reasons,
             languages: Vec::new(),
             update_check: crate::update::UpdateConfig::default().check,
+            keys: Vec::new(),
         }
     }
 }
@@ -199,6 +202,7 @@ pub fn parse(text: &str, fallback_theme: &str) -> Settings {
         reasons: review.reasons,
         languages,
         update_check: update.check,
+        keys: crate::ui::keys::entries(text),
     }
 }
 
@@ -376,6 +380,26 @@ pub fn apply(text: &str, old: &Settings, new: &Settings) -> Result<String, Strin
 
     if old.update_check != new.update_check {
         set(&mut doc, "update", "check", new.update_check.into())?;
+    }
+
+    if old.keys != new.keys {
+        if let Some(t) = doc.get_mut("keys").and_then(Item::as_table_like_mut) {
+            for (k, _) in &old.keys {
+                if !new.keys.iter().any(|(n, _)| n == k) {
+                    t.remove(k);
+                }
+            }
+        }
+        for (name, specs) in &new.keys {
+            if old.keys.iter().any(|(o, s)| o == name && s == specs) {
+                continue;
+            }
+            let v = match specs.as_slice() {
+                [one] => one.as_str().into(),
+                many => array(many),
+            };
+            set(&mut doc, "keys", name, v)?;
+        }
     }
 
     Ok(doc.to_string())
@@ -611,5 +635,31 @@ check = false
             .terminal,
             vec!["kitty", "--title", ""]
         );
+    }
+
+    #[test]
+    fn keys_round_trip_as_strings_or_lists() {
+        let text = "[keys]\n# mine\napprove = \"y\"\nnext = [\"j\", \"Down\"]\n";
+        let old = parse(text, "dark-plus");
+        assert_eq!(
+            old.keys,
+            vec![
+                ("approve".to_owned(), vec!["y".to_owned()]),
+                ("next".to_owned(), vec!["j".to_owned(), "Down".to_owned()]),
+            ]
+        );
+        let mut new = old.clone();
+        new.keys.retain(|(n, _)| n != "next");
+        new.keys[0].1 = vec!["Y".into()];
+        new.keys.push(("quit".into(), Vec::new()));
+        new.keys
+            .push(("reject".into(), vec!["n".into(), "N".into()]));
+        let out = apply(text, &old, &new).unwrap();
+        assert!(out.contains("# mine"), "{out}");
+        assert!(out.contains("approve = \"Y\""), "{out}");
+        assert!(!out.contains("next ="), "{out}");
+        assert!(out.contains("quit = []"), "{out}");
+        assert!(out.contains("reject = [\"n\", \"N\"]"), "{out}");
+        assert_eq!(parse(&out, "dark-plus").keys, new.keys);
     }
 }

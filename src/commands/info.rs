@@ -47,6 +47,26 @@ pub fn themes() -> ExitCode {
     ExitCode::SUCCESS
 }
 
+/// `verdict keys`: every action `[keys]` can rebind, with the keys it has now.
+pub fn keys() -> ExitCode {
+    use crate::ui::keys::{ACTIONS, load_keymap};
+    let warnings = load_keymap();
+    let map = crate::ui::keys::keymap();
+    let width = ACTIONS.iter().map(|a| a.name.len()).max().unwrap_or(0);
+    for a in ACTIONS {
+        let mark = if map.is_custom(a.command) { "*" } else { " " };
+        let keys = match map.label(a.command) {
+            k if k.is_empty() => "(none)".to_owned(),
+            k => k,
+        };
+        println!("{mark} {:<width$}  {:<22}  {}", a.name, keys, a.title);
+    }
+    for w in warnings {
+        eprintln!("verdict: {w}");
+    }
+    ExitCode::SUCCESS
+}
+
 /// `verdict lang FILE`: the language `file` is highlighted as.
 pub fn lang(file: &str) -> ExitCode {
     let reg = highlight::Registry::load();

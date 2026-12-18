@@ -323,8 +323,11 @@ fn run_with_inbox(
         pending_inbox_hook: false,
     };
     if restored > 0 {
+        let clear = crate::ui::keys::key(crate::ui::keys::Command::Clear)
+            .map(|k| format!(". {k} clears a hunk"))
+            .unwrap_or_default();
         app.info(format!(
-            "restored your unsubmitted review of {restored} file(s). x clears a hunk"
+            "restored your unsubmitted review of {restored} file(s){clear}"
         ));
     }
     install_panic_hook();
@@ -769,7 +772,7 @@ impl App {
                 self.open_input(Target::Hunk(fi, hi));
             }
             _ if f.file_mode.is_some() => self.open_input(Target::File(fi)),
-            _ => self.info("press r to reject, c to comment or w to ask first"),
+            _ => self.info(decide_first_hint()),
         }
     }
 
@@ -880,6 +883,24 @@ impl App {
             }
             Err(e) => self.error(format!("could not apply: {e}")),
         }
+    }
+}
+
+/// What to press to give a hunk a reason, comment or question, following `[keys]`.
+fn decide_first_hint() -> String {
+    use crate::ui::keys::{Command, key};
+    let parts: Vec<String> = [
+        (Decision::Reject, "reject"),
+        (Decision::Comment, "comment"),
+        (Decision::Ask, "ask"),
+    ]
+    .into_iter()
+    .filter_map(|(d, what)| Some(format!("{} to {what}", key(Command::Decide(d))?)))
+    .collect();
+    match parts.as_slice() {
+        [] => "reject, comment on or ask about the hunk first".to_owned(),
+        [one] => format!("press {one} first"),
+        [rest @ .., last] => format!("press {} or {last} first", rest.join(", ")),
     }
 }
 

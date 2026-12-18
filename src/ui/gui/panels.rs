@@ -14,7 +14,7 @@ use super::widgets::{
 use super::{App, FooterDrawer, GitCommitsFilter, SidebarPane, Tab, UpdatePhase, chrome};
 use crate::brief::{self, Section, Tone};
 use crate::diff::{Decision, FileDiff};
-use crate::ui::keys::{HELP, Where};
+use crate::ui::keys::{self, Command, HELP, Where};
 use crate::ui::{Mode, REG};
 use eframe::egui::{
     self, Align, Color32, FontId, Rect, RichText, Sense, Stroke, TextFormat, pos2, text::LayoutJob,
@@ -98,12 +98,19 @@ impl App {
                 };
                 (text, bg)
             });
+            let inbox_key = keys::key(Command::ToggleInbox);
             let tip = if has_live {
-                format!("Sessions ({count}) — live agent waiting  (I)")
+                keys::with_key(
+                    &format!("Sessions ({count}) — live agent waiting"),
+                    Command::ToggleInbox,
+                )
             } else if sessions_active {
-                format!("Sessions ({count})  (I, click to collapse)")
+                match &inbox_key {
+                    Some(k) => format!("Sessions ({count})  ({k}, click to collapse)"),
+                    None => format!("Sessions ({count})  (click to collapse)"),
+                }
             } else {
-                format!("Sessions ({count})  (I)")
+                keys::with_key(&format!("Sessions ({count})"), Command::ToggleInbox)
             };
             if activity_bar_button(
                 ui,
@@ -146,7 +153,7 @@ impl App {
                 Icon::Settings,
                 settings_open,
                 None,
-                "Settings  (Ctrl+, or ,)",
+                &keys::with_key("Settings", Command::Settings),
                 pal,
             )
             .clicked()
@@ -584,7 +591,10 @@ impl App {
                     ""
                 };
                 if primary_button(ui, label, pal)
-                    .on_hover_text(format!("{tip}  (Ctrl+Enter){commit}"))
+                    .on_hover_text(format!(
+                        "{}{commit}",
+                        keys::with_key(tip, Command::Submit)
+                    ))
                     .clicked()
                 {
                     self.submit(ui.ctx());
@@ -685,12 +695,15 @@ impl App {
             } else {
                 headline.as_ref().map(|(tone, _)| pal.tone_color(*tone))
             };
-            let turn_tip = match (&headline, unaddressed) {
-                (Some((_, h)), 0) => format!("Turn overview: {h}  (t)"),
-                (Some((_, h)), n) => format!("Turn overview: {h} · {n} not addressed  (t)"),
-                (None, n) if n > 0 => format!("Turn overview: {n} not addressed  (t)"),
-                _ => "Turn overview: prompt, checks, and agent summary  (t)".into(),
-            };
+            let turn_tip = keys::with_key(
+                &match (&headline, unaddressed) {
+                    (Some((_, h)), 0) => format!("Turn overview: {h}"),
+                    (Some((_, h)), n) => format!("Turn overview: {h} · {n} not addressed"),
+                    (None, n) if n > 0 => format!("Turn overview: {n} not addressed"),
+                    _ => "Turn overview: prompt, checks, and agent summary".into(),
+                },
+                Command::AgentMessage,
+            );
             let sw_w = SWITCH_W;
             let sw_h = 28.0;
             let cx = full_rect.center().x;
@@ -719,7 +732,7 @@ impl App {
                         self.tab == Tab::Review,
                         pal,
                     )
-                    .on_hover_text("Code diff review  (t)")
+                    .on_hover_text(keys::with_key("Code diff review", Command::AgentMessage))
                     .clicked()
                     {
                         self.tab = Tab::Review;
@@ -940,10 +953,16 @@ impl App {
                             pal.muted
                         };
                         if text_link(ui, &fb_label, fb_col, pal.text)
-                            .on_hover_text(format!(
-                                "General feedback and lasting rules for {}  (m / !)",
-                                self.r.cfg.rules_file
-                            ))
+                            .on_hover_text({
+                                let text = format!(
+                                    "General feedback and lasting rules for {}",
+                                    self.r.cfg.rules_file
+                                );
+                                match keys::hint_keys(&[Command::GeneralNote, Command::AddRule]) {
+                                    Some(k) => format!("{text}  ({k})"),
+                                    None => text,
+                                }
+                            })
                             .clicked()
                         {
                             self.drawer = (!fb_open).then_some(FooterDrawer::Feedback);
@@ -1232,7 +1251,10 @@ impl App {
         ui.horizontal(|ui| {
             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                 if text_link(ui, "+ Add rule", pal.text, pal.muted)
-                    .on_hover_text(format!("Add a rule to {rules_file}  (!)"))
+                    .on_hover_text(keys::with_key(
+                        &format!("Add a rule to {rules_file}"),
+                        Command::AddRule,
+                    ))
                     .clicked()
                 {
                     let i = self.r.add_rule();
@@ -1340,9 +1362,11 @@ impl App {
                                             ui.add_sized(
                                                 vec2(88.0, 16.0),
                                                 egui::Label::new(
-                                                    RichText::new(r.keys.trim())
-                                                        .font(mono_medium(11.0))
-                                                        .color(pal.text),
+                                                    RichText::new(
+                                                        crate::ui::keys::help_keys(r).trim(),
+                                                    )
+                                                    .font(mono_medium(11.0))
+                                                    .color(pal.text),
                                                 ),
                                             );
                                             ui.label(
@@ -1383,7 +1407,10 @@ impl App {
             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                 ui.add_space(4.0);
                 if toggle_button(ui, "Tree", None, self.rail.tree, true, pal)
-                    .on_hover_text("Toggle flat list / collapsible directory tree  (T)")
+                    .on_hover_text(keys::with_key(
+                        "Toggle flat list / collapsible directory tree",
+                        Command::ToggleFileTree,
+                    ))
                     .clicked()
                 {
                     self.rail.tree = !self.rail.tree;
@@ -1409,7 +1436,10 @@ impl App {
                 true,
                 pal,
             )
-            .on_hover_text("Show only files with pending hunks  (U)")
+            .on_hover_text(keys::with_key(
+                "Show only files with pending hunks",
+                Command::FilterUndecided,
+            ))
             .clicked()
             {
                 self.rail.filter.undecided_only = !self.rail.filter.undecided_only;
@@ -1422,7 +1452,10 @@ impl App {
                 true,
                 pal,
             )
-            .on_hover_text("Show only files with risk flags  (F)")
+            .on_hover_text(keys::with_key(
+                "Show only files with risk flags",
+                Command::FilterFlagged,
+            ))
             .clicked()
             {
                 self.rail.filter.flagged_only = !self.rail.filter.flagged_only;
@@ -1815,7 +1848,10 @@ impl App {
                 true,
                 pal,
             )
-            .on_hover_text("Approve every undecided hunk  (Ctrl+A)")
+            .on_hover_text(keys::with_key(
+                "Approve every undecided hunk",
+                Command::ApproveAllPending,
+            ))
             .clicked()
             {
                 self.r.approve_all_pending();

@@ -7,6 +7,7 @@ use super::hunk::HunkCtx;
 use super::theme::{Palette, mono_light, tint};
 use crate::diff::{self, DLine, Kind};
 use crate::highlight::Span;
+use crate::ui::keys::{self, Command};
 use eframe::egui::{
     self, Color32, FontId, PointerButton, Rect, Sense, Stroke, TextFormat, pos2,
     text::{CCursor, LayoutJob},
@@ -1876,7 +1877,10 @@ fn code_context_menu(resp: &egui::Response, target_id: egui::Id) {
         };
         if let Some(sym) = t.ident {
             if ui
-                .button(format!("Peek Definition `{sym}`  (Ctrl+Click / d)"))
+                .button(match keys::key(Command::PeekSymbol) {
+                    Some(k) => format!("Peek Definition `{sym}`  (Ctrl+Click / {k})"),
+                    None => format!("Peek Definition `{sym}`  (Ctrl+Click)"),
+                })
                 .clicked()
             {
                 push_code_nav(ctx, CodeNavAction::PeekDef(sym.clone()));
@@ -1894,7 +1898,10 @@ fn code_context_menu(resp: &egui::Response, target_id: egui::Id) {
         }
         if let Some(lno) = t.line
             && ui
-                .button(format!("Open in external editor (:{lno})  (e)"))
+                .button(keys::with_key(
+                    &format!("Open in external editor (:{lno})"),
+                    Command::OpenEditor,
+                ))
                 .clicked()
         {
             push_code_nav(ctx, CodeNavAction::OpenEditor(t.fi, lno));
