@@ -1,6 +1,12 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32">
   <rect x="0.5" y="0.5" width="31" height="31" rx="7" fill="#14171e" stroke="#242936"/>
-  <text x="15.5" y="22.5" text-anchor="middle" fill="#e5e8ef" font-family="Georgia, 'Times New Roman', serif" font-style="italic" font-weight="700" font-size="20">A</text>
+  <g fill="#e5e8ef">
+    <polygon points="14.55,5.8 16.55,5.8 22.45,21.5 19.25,21.5"/>
+    <polygon points="14.55,5.8 16.05,6.6 11.35,21.5 9.85,21.5"/>
+    <polygon points="12.25,15.5 18.85,15.5 18.85,16.7 12.25,16.7"/>
+    <polygon points="7.65,22.2 13.45,22.2 12.55,21.2 11.35,20.6 9.75,20.6 8.55,21.2"/>
+    <polygon points="17.45,22.2 24.35,22.2 23.45,21.2 21.95,20.6 20.05,20.6 18.45,21.2"/>
+  </g>
   <rect x="5" y="27" width="11" height="2" rx="1" fill="#4fc88d"/>
   <rect x="17" y="27" width="6" height="2" rx="1" fill="#eb6e7a"/>
   <rect x="24" y="27" width="3" height="2" rx="1" fill="#e2b354"/>

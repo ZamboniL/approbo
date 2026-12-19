@@ -148,20 +148,55 @@ fn block(px: &mut [u8], x: usize, y: usize, size: usize) {
     }
 }
 
-/// The A, and under it the three bars, as in the logo. The A sits left of
-/// center so the badge in the top right corner doesn't cover its apex.
+/// The logo's A, a Roman inscriptional capital: a hairline left leg, a thick
+/// right leg, a thin crossbar and bracketed serifs, as polygons in icon pixels.
+/// It's the logo's A (`site/src/assets/logo.svg`) shifted left, so the badge in
+/// the top right corner doesn't cover its apex.
+const LETTER_SHAPES: [&[(f32, f32)]; 5] = [
+    &[(19.6, 11.6), (23.6, 11.6), (35.4, 43.0), (29.0, 43.0)],
+    &[(19.6, 11.6), (22.6, 13.2), (13.2, 43.0), (10.2, 43.0)],
+    &[(15.0, 31.0), (28.2, 31.0), (28.2, 33.4), (15.0, 33.4)],
+    &[
+        (5.8, 44.4),
+        (17.4, 44.4),
+        (15.6, 42.4),
+        (13.2, 41.2),
+        (10.0, 41.2),
+        (7.6, 42.4),
+    ],
+    &[
+        (25.4, 44.4),
+        (39.2, 44.4),
+        (37.4, 42.4),
+        (34.4, 41.2),
+        (30.6, 41.2),
+        (27.4, 42.4),
+    ],
+];
+
+/// Samples per pixel side when drawing the letter, so its thin strokes and
+/// slanted edges are smoothed instead of stair-stepped.
+const SAMPLES: usize = 4;
+
+/// The A, and under it the three bars, as in the logo.
 fn logo(px: &mut [u8]) {
-    let thick = 3.4;
-    let strokes = [
-        ((10.0, 43.0), (22.0, 15.0)),
-        ((22.0, 15.0), (34.0, 43.0)),
-        ((14.0, 35.0), (30.0, 35.0)),
-    ];
-    fill(
-        px,
-        |x, y| strokes.iter().any(|&(a, b)| distance(x, y, a, b) <= thick),
-        LETTER,
-    );
+    for y in 0..SIZE {
+        for x in 0..SIZE {
+            let mut hits = 0;
+            for sy in 0..SAMPLES {
+                for sx in 0..SAMPLES {
+                    let fx = x as f32 + (sx as f32 + 0.5) / SAMPLES as f32;
+                    let fy = y as f32 + (sy as f32 + 0.5) / SAMPLES as f32;
+                    if LETTER_SHAPES.iter().any(|s| in_polygon(fx, fy, s)) {
+                        hits += 1;
+                    }
+                }
+            }
+            if hits > 0 {
+                blend(px, x, y, LETTER, hits as f32 / (SAMPLES * SAMPLES) as f32);
+            }
+        }
+    }
     // Each bar is a segment with round ends: (start, end) along the row at y = 56.
     let bars = [(11.0, 31.0), (35.0, 45.0), (49.0, 53.0)];
     for (&(a, b), color) in bars.iter().zip(BARS) {
@@ -170,6 +205,26 @@ fn logo(px: &mut [u8]) {
             |x, y| distance(x, y, (a, 56.0), (b, 56.0)) <= 2.0,
             color,
         );
+    }
+}
+
+/// Whether the point is inside the polygon (even-odd rule).
+fn in_polygon(x: f32, y: f32, points: &[(f32, f32)]) -> bool {
+    let mut inside = false;
+    for (i, &(x1, y1)) in points.iter().enumerate() {
+        let (x2, y2) = points[(i + 1) % points.len()];
+        if (y1 > y) != (y2 > y) && x < x1 + (y - y1) * (x2 - x1) / (y2 - y1) {
+            inside = !inside;
+        }
+    }
+    inside
+}
+
+/// Mixes `color` into the pixel by `amount` (0 leaves it, 1 replaces it).
+fn blend(px: &mut [u8], x: usize, y: usize, color: [u8; 4], amount: f32) {
+    let i = (y * SIZE + x) * 4;
+    for (c, &target) in px[i..i + 3].iter_mut().zip(&color) {
+        *c = (*c as f32 + (target as f32 - *c as f32) * amount).round() as u8;
     }
 }
 
@@ -190,6 +245,21 @@ mod tests {
         assert_eq!(glyphs(42), vec![DIGITS[4], DIGITS[2]]);
         assert_eq!(glyphs(99), vec![DIGITS[9], DIGITS[9]]);
         assert_eq!(glyphs(100), vec![DIGITS[9], PLUS]);
+    }
+
+    #[test]
+    fn the_letter_has_a_solid_thick_leg_and_an_open_counter() {
+        let px = icon(0).rgba;
+        let at = |x: usize, y: usize| -> [u8; 4] {
+            let i = (y * SIZE + x) * 4;
+            px[i..i + 4].try_into().unwrap()
+        };
+        // Inside the thick right leg.
+        assert_eq!(at(27, 30), LETTER);
+        // The counter, between the legs above the crossbar.
+        assert_eq!(at(21, 25), BASE);
+        // The crossbar, between the legs.
+        assert_eq!(at(21, 32), LETTER);
     }
 
     #[test]
