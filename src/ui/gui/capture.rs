@@ -81,6 +81,11 @@ impl Capture {
     ) {
         self.frames += 1;
         ctx.request_repaint();
+        // The window opens under wherever the real pointer is, and hovering
+        // changes what's drawn (underlined links, scrollbars that widen), so the
+        // picture would depend on the mouse. The script only uses keys.
+        raw.events.retain(|e| !is_pointer(e));
+        raw.events.push(Event::PointerGone);
         if !self.ready(highlighted) {
             return;
         }
@@ -131,6 +136,19 @@ impl Capture {
         });
         ctx.request_repaint();
     }
+}
+
+/// Input from the real mouse or touchpad.
+fn is_pointer(e: &Event) -> bool {
+    matches!(
+        e,
+        Event::PointerMoved(_)
+            | Event::MouseMoved(_)
+            | Event::PointerButton { .. }
+            | Event::MouseWheel { .. }
+            | Event::Touch { .. }
+            | Event::Zoom(_)
+    )
 }
 
 fn handle_screenshot_result(
@@ -213,6 +231,19 @@ mod tests {
         );
         assert!(parse_steps("Ctrl+Enter").is_err());
         assert!(parse_steps(r#""open"#).is_err());
+    }
+
+    #[test]
+    fn ignores_the_real_pointer() {
+        assert!(is_pointer(&Event::PointerMoved(egui::pos2(10.0, 10.0))));
+        assert!(is_pointer(&Event::PointerButton {
+            pos: egui::pos2(10.0, 10.0),
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: Modifiers::NONE,
+        }));
+        assert!(!is_pointer(&Event::Text("x".into())));
+        assert!(!is_pointer(&Event::PointerGone));
     }
 
     #[test]
