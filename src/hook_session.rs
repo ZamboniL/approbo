@@ -1007,9 +1007,23 @@ pub fn load_diffs(
     }
     all_keys.sort();
 
+    // Each repository's `.approboignore` leaves its files out of the review.
+    let mut ignores: HashMap<PathBuf, crate::ignore::Ignore> = HashMap::new();
+    let mut ignored = |k: &str| {
+        let Some(root) = roots.get(k) else {
+            return false;
+        };
+        let Ok(rel) = Path::new(k).strip_prefix(root) else {
+            return false;
+        };
+        ignores
+            .entry(root.clone())
+            .or_insert_with(|| crate::ignore::Ignore::load(root))
+            .ignores(&slash_path(rel))
+    };
     let keys: Vec<String> = all_keys
         .iter()
-        .filter(|k| !only_turn || state.turn_touched.contains(*k))
+        .filter(|k| (!only_turn || state.turn_touched.contains(*k)) && !ignored(k))
         .cloned()
         .collect();
     if keys.is_empty() {
@@ -2047,6 +2061,29 @@ mod tests {
 
         remove(&id);
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn load_diffs_leaves_out_approboignored_files() {
+        let repo = testutil::repo("hook-approboignore");
+        std::fs::write(repo.join(".approboignore"), "*.lock\n").unwrap();
+        let lock = repo.join("Cargo.lock");
+        let code = repo.join("main.rs");
+        let id = unique_session_id("approboignore");
+        prompt_submit(&id, "claude", &repo, None, "ignore test");
+        pre_edit(&id, &repo, &lock.to_string_lossy());
+        std::fs::write(&lock, "generated\n").unwrap();
+
+        // Only an ignored file changed: nothing to review.
+        assert!(load_diffs(&id, true, None).is_none());
+
+        pre_edit(&id, &repo, &code.to_string_lossy());
+        std::fs::write(&code, "fn main() {}\n").unwrap();
+        let (_, diffs) = load_diffs(&id, true, None).unwrap();
+        let paths: Vec<_> = diffs.iter().map(|d| d.path.as_str()).collect();
+        assert_eq!(paths, ["main.rs"]);
+
+        remove(&id);
     }
 
     #[test]

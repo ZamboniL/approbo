@@ -48,9 +48,10 @@ fn load_inner(
             )));
         }
     };
+    let mut ignore = crate::ignore::Ignore::load(repo);
     let entries: Vec<git::Entry> = changed
         .into_iter()
-        .filter(|e| only.is_none_or(|o| o.contains(&e.path)))
+        .filter(|e| only.is_none_or(|o| o.contains(&e.path)) && !ignore.ignores(&e.path))
         .collect();
     let paths = |skip: Status| -> Vec<&str> {
         entries
@@ -504,6 +505,47 @@ mod tests {
         assert_eq!(load(&dir, &tri, None).unwrap().len(), 3);
         assert!(git::parse_range(&dir, "nope..").is_err());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn approboignore_leaves_files_out() {
+        let dir = testutil::repo("approboignore");
+        std::fs::write(dir.join("keep.rs"), "one\n").unwrap();
+        std::fs::write(dir.join("gen.lock"), "one\n").unwrap();
+        git(&dir, &["add", "."]);
+        git(&dir, &["commit", "-qm", "init"]);
+        std::fs::write(dir.join("keep.rs"), "two\n").unwrap();
+        std::fs::write(dir.join("gen.lock"), "two\n").unwrap();
+        std::fs::create_dir_all(dir.join("snap")).unwrap();
+        std::fs::write(dir.join("snap/a.snap"), "new\n").unwrap();
+        std::fs::write(dir.join(".approboignore"), "*.lock\nsnap/\n").unwrap();
+        // A nested file leaves out paths relative to its own directory.
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        std::fs::write(dir.join("sub/.approboignore"), "/gen.txt\n").unwrap();
+        std::fs::write(dir.join("sub/gen.txt"), "new\n").unwrap();
+        std::fs::write(dir.join("gen.txt"), "new\n").unwrap();
+
+        let paths = |source: &git::Source| -> Vec<String> {
+            let mut p: Vec<_> = load(&dir, source, None)
+                .unwrap()
+                .into_iter()
+                .map(|f| f.path)
+                .collect();
+            p.sort();
+            p
+        };
+        assert_eq!(
+            paths(&git::Source::Worktree),
+            [".approboignore", "gen.txt", "keep.rs", "sub/.approboignore"]
+        );
+        // The worktree's file applies to commits too.
+        git(&dir, &["add", "."]);
+        git(&dir, &["commit", "-qm", "two"]);
+        let range = git::parse_range(&dir, "HEAD~1..HEAD").unwrap();
+        assert_eq!(
+            paths(&range),
+            [".approboignore", "gen.txt", "keep.rs", "sub/.approboignore"]
+        );
     }
 
     #[test]

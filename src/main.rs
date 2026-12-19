@@ -16,6 +16,7 @@ mod github;
 mod gpu;
 mod highlight;
 mod hook_session;
+mod ignore;
 mod inbox;
 mod langs;
 mod nav;
@@ -57,6 +58,9 @@ else the terminal.
 Config lives in ~/.config/approbo (or $XDG_CONFIG_HOME/approbo; %APPDATA%\\approbo
 on Windows). Add TextMate grammars to grammars/, VS Code themes to themes/,
 unpacked VS Code extensions to extensions/, and plugins to plugins/.
+
+.approboignore files in a repository, at its root or in any directory below it,
+leave files out of every review of it, in .gitignore's syntax.
 
 Documentation: https://approbo.app/docs/";
 

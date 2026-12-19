@@ -168,7 +168,8 @@ decisions on hunks whose lines didn't change.
 
 Extra path globs (relative to the repository root) to treat as noise. Default
 `[]`. Noise files sort last, start folded, and can be approved in one go with
-`z`.
+`z`. To leave files out of reviews entirely, list them in
+[`.approboignore`](#leaving-files-out-with-approboignore).
 
 ```toml
 noise = ["docs/api/**", "**/*.snap"]
@@ -329,6 +330,44 @@ If approbo can't read `trusted.json` (say a hand edit left invalid JSON), it
 trusts no repository's checks, and `approbo trust` stops with an error rather
 than overwriting the file. Fix the file, or delete it to start over with no
 trusted repositories.
+
+## Leaving files out with `.approboignore`
+
+A `.approboignore` file lists files that never show up in a review, in the same
+syntax as `.gitignore`. Put one at the root of a repository, in any directory
+below it, or both:
+
+```gitignore
+# Generated, and checked by CI instead
+*.lock
+/docs/api/
+**/__snapshots__/
+# but still review this one
+!package-lock.json
+```
+
+Each pattern matches paths relative to the directory its file is in: `#` starts
+a comment, `!` brings back a file an earlier pattern left out, a trailing `/`
+matches only directories, and a pattern with a `/` at the start or in the middle
+matches from that directory only, while one without matches at any depth below
+it. When several files have a matching pattern, the one closest to the path
+decides, so `web/.approboignore` can bring back with `!` what the root's file
+leaves out; within one file, the last matching pattern decides. As in git, a
+file inside a left-out directory can't be brought back with `!`, and a
+`.approboignore` inside it isn't read; leave out `dir/*` instead of `dir/` to
+bring files back.
+
+It applies to every review of the repository's changes: plain `approbo`,
+`--staged`, commit ranges, `approbo show`, pull requests, and the reviews the
+agent hooks open. When every file the agent changed is left out, the Stop hook
+doesn't open a review at all. Diffs read from a patch, a pager, `difftool` or
+`jj` aren't filtered. approbo reads the files from the working tree, so a change
+to one takes effect on the next review or reload, and each file is reviewed like
+any other unless it lists itself.
+
+Unlike [`noise`](#noise), which sorts files last and folds them, a left-out
+file is gone from the review: it can't be approved, and nothing about it reaches
+the agent.
 
 ## Config versions and migration
 

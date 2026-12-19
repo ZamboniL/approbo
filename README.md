@@ -70,8 +70,9 @@ else:
 - [Reviewing a change](https://approbo.app/docs/reviewing/)
   and the [keys](https://approbo.app/docs/keys/), which you
   can rebind
-- [Configuration](https://approbo.app/docs/configuration/)
-  and [plugins](https://approbo.app/docs/plugins/)
+- [Configuration](https://approbo.app/docs/configuration/),
+  [`.approboignore`](https://approbo.app/docs/configuration/#leaving-files-out-with-approboignore)
+  to leave files out of reviews, and [plugins](https://approbo.app/docs/plugins/)
 - [Command line](https://approbo.app/docs/cli/)
 - [Troubleshooting](https://approbo.app/docs/troubleshooting/)
 

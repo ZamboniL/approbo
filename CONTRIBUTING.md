@@ -74,6 +74,7 @@ when it isn't the `approbo` on your `PATH`.
 | `src/notes.rs` | the agent's notes: the file format, placing notes on hunks, picking up new ones live |
 | `src/watch.rs` | watch mode: noticing that the diff under review changed |
 | `src/github.rs` | turning a review into a GitHub pull request review |
+| `src/ignore.rs` | `.approboignore`: the files every review leaves out, matched in `.gitignore`'s syntax |
 | `src/store.rs` | where approbo keeps its state (`.git/approbo`), written atomically |
 | `src/config.rs` | the `[review]` table of `config.toml` |
 | `src/risk.rs` | the risk flags, and the checks that hold for any file (secrets, TODO markers, paths, deletions, callers) |
