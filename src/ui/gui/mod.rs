@@ -32,7 +32,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::mpsc;
-use theme::{ThemeKind, ThemePref, setup_fonts, setup_style};
+use theme::{Palette, ThemeKind, ThemePref, setup_fonts, setup_style, syntax_palette};
 
 /// Active top-level page in the window.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -380,7 +380,6 @@ fn run_with_inbox(
         Box::new(move |cc| {
             let theme = theme_pref.resolve(cc.egui_ctx.system_theme());
             setup_fonts(&cc.egui_ctx);
-            setup_style(&cc.egui_ctx, theme.palette());
             let mut review = review;
             let wake = cc.egui_ctx.clone();
             if !scripted {
@@ -397,6 +396,8 @@ fn run_with_inbox(
                 ThemeKind::Graphite => None,
                 ThemeKind::StoneLight => Some(light_syntax_theme.clone()),
             };
+            let pal = syntax_palette(theme, initial_syntax_theme.as_deref());
+            setup_style(&cc.egui_ctx, pal);
             let ctx = cc.egui_ctx.clone();
             let jobs = hl_jobs(&review.files);
             let hl_left = jobs.len();
@@ -433,6 +434,7 @@ fn run_with_inbox(
                 drawer: None,
                 theme_pref,
                 theme,
+                pal,
                 expanded_notes: HashSet::new(),
                 hidden_hunk_notes: HashSet::new(),
                 hidden_file_notes: HashSet::new(),
@@ -586,8 +588,10 @@ struct App {
     drawer: Option<FooterDrawer>,
     /// User's theme preference (System default, Graphite, or Stone Light).
     theme_pref: ThemePref,
-    /// Resolved active palette: Graphite (dark) or Stone Light (light).
+    /// Resolved active mode: Graphite (dark) or Stone Light (light).
     theme: ThemeKind,
+    /// The window's colors, drawn from the syntax theme `theme` uses.
+    pal: Palette,
     /// Hunks whose single-line context strip is expanded (`(fi, hi)`).
     expanded_notes: HashSet<(usize, usize)>,
     /// Hunks whose inline/sticky note composer the user collapsed (`(fi, hi)`).
@@ -823,8 +827,14 @@ impl App {
             return;
         }
         self.theme = theme;
-        setup_style(ctx, self.theme.palette());
+        self.refresh_palette(ctx);
         self.rehighlight(ctx);
+    }
+
+    /// Recolor the window from the syntax theme now in effect.
+    fn refresh_palette(&mut self, ctx: &egui::Context) {
+        self.pal = syntax_palette(self.theme, self.effective_syntax_theme().as_deref());
+        setup_style(ctx, self.pal);
     }
 
     /// Switch between Graphite (dark) and Stone Light (light).
@@ -840,6 +850,7 @@ impl App {
     pub(super) fn set_syntax_theme(&mut self, ctx: &egui::Context, theme: String) {
         self.syntax_theme_override = Some(theme);
         if self.theme == ThemeKind::Graphite {
+            self.refresh_palette(ctx);
             self.rehighlight(ctx);
         }
     }
@@ -848,6 +859,7 @@ impl App {
     pub(super) fn set_light_syntax_theme(&mut self, ctx: &egui::Context, theme: String) {
         self.light_syntax_theme = theme;
         if self.theme == ThemeKind::StoneLight {
+            self.refresh_palette(ctx);
             self.rehighlight(ctx);
         }
     }
@@ -1767,6 +1779,7 @@ impl App {
             drawer: None,
             theme_pref: ThemePref::default(),
             theme: ThemeKind::default(),
+            pal: Palette::GRAPHITE,
             expanded_notes: HashSet::new(),
             hidden_hunk_notes: HashSet::new(),
             hidden_file_notes: HashSet::new(),
@@ -1969,7 +1982,7 @@ impl eframe::App for App {
             let resolved = self.theme_pref.resolve(ctx.system_theme());
             self.apply_resolved_theme(&ctx, resolved);
         }
-        let pal = self.theme.palette();
+        let pal = self.pal;
 
         self.poll_highlighter(&ctx);
         self.r.poll();
@@ -2034,7 +2047,7 @@ impl eframe::App for App {
                 self.bottom_bar(ui, &pal);
             });
 
-        let pal = self.theme.palette();
+        let pal = self.pal;
         if self.tab == Tab::Turn && !has_turn {
             self.tab = Tab::Review;
         }
@@ -2258,6 +2271,7 @@ mod tests {
             drawer: None,
             theme_pref: ThemePref::default(),
             theme: ThemeKind::default(),
+            pal: Palette::GRAPHITE,
             expanded_notes: HashSet::new(),
             hidden_hunk_notes: HashSet::new(),
             hidden_file_notes: HashSet::new(),
@@ -2339,6 +2353,7 @@ mod tests {
             drawer: None,
             theme_pref: ThemePref::default(),
             theme: ThemeKind::default(),
+            pal: Palette::GRAPHITE,
             expanded_notes: HashSet::new(),
             hidden_hunk_notes: HashSet::new(),
             hidden_file_notes: HashSet::new(),

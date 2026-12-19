@@ -4,7 +4,10 @@
 //! cards, grouped setting rows, and automatic in-place saving to `config.toml`.
 
 use super::icons::{self, Icon};
-use super::theme::{Palette, ThemePref, mono_light, mono_medium, sans_medium, sans_semibold, tint};
+use super::theme::{
+    Palette, ThemeKind, ThemePref, mono_light, mono_medium, sans_medium, sans_semibold,
+    syntax_palette, tint,
+};
 use super::widgets::{primary_button, text_link};
 use super::{App, UpdatePhase};
 use crate::settings::{self, Settings};
@@ -961,7 +964,9 @@ fn draw_appearance(
     group_heading(
         ui,
         "Syntax Highlighting",
-        Some("Any built-in theme or custom VS Code theme in ~/.config/approbo/themes/."),
+        Some(
+            "Colors the code and the whole window. Any built-in theme or custom VS Code theme in ~/.config/approbo/themes/.",
+        ),
         pal,
     );
     setting_card(ui, pal, |ui| {
@@ -990,7 +995,7 @@ fn draw_appearance(
         syntax_preview(
             ui,
             &dark_preview_name,
-            &Palette::GRAPHITE,
+            &syntax_palette(ThemeKind::Graphite, Some(&dark_preview_name)),
             &mut modal.preview_cache,
         );
         if modal.theme_picker == Some(ThemePicker::Dark) {
@@ -1036,7 +1041,7 @@ fn draw_appearance(
         syntax_preview(
             ui,
             &light_preview_name,
-            &Palette::STONE_LIGHT,
+            &syntax_palette(ThemeKind::StoneLight, Some(&light_preview_name)),
             &mut modal.preview_cache,
         );
         if modal.theme_picker == Some(ThemePicker::Light) {

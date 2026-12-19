@@ -833,6 +833,35 @@ impl Registry {
         let spans = self.highlight_with_theme(&lang, &lines, lines.len(), theme);
         (!spans.is_empty()).then_some(spans)
     }
+
+    /// The editor colors of `theme` (or the configured theme when `None` or
+    /// unknown), which the window builds its whole palette from.
+    #[cfg_attr(not(feature = "gui"), allow(dead_code))]
+    pub fn editor_colors(&self, theme: Option<&str>) -> Option<EditorColors> {
+        let name = theme
+            .filter(|t| self.hl.contains_theme(t))
+            .unwrap_or(&self.theme_name);
+        let opts = HighlightOptions::new(giallo::PLAIN_GRAMMAR_NAME, ThemeVariant::Single(name));
+        let hl = self.hl.highlight(" ", &opts).ok()?;
+        let ThemeVariant::Single(t) = hl.theme else {
+            return None;
+        };
+        Some(EditorColors {
+            background: hex_rgb(&t.default_style.background.as_hex()),
+            foreground: hex_rgb(&t.default_style.foreground.as_hex()),
+            line_number: t.line_number_foreground.map(|c| hex_rgb(&c.as_hex())),
+        })
+    }
+}
+
+/// A syntax theme's `editor.background`, `editor.foreground` and
+/// `editorLineNumber.foreground`.
+#[cfg_attr(not(feature = "gui"), allow(dead_code))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EditorColors {
+    pub background: [u8; 3],
+    pub foreground: [u8; 3],
+    pub line_number: Option<[u8; 3]>,
 }
 
 /// Names user grammars get inside giallo, so they never clash with a builtin.
@@ -1070,6 +1099,17 @@ mod tests {
             Some("shellscript")
         );
         assert_eq!(r.lang_for("x.env", None).as_deref(), Some("ini"));
+    }
+
+    #[test]
+    fn editor_colors_come_from_the_theme() {
+        let r = builtin();
+        let dark = r.editor_colors(None).unwrap();
+        assert_eq!(dark.background, [0x1e, 0x1e, 0x1e]);
+        assert_eq!(dark.foreground, [0xd4, 0xd4, 0xd4]);
+        let light = r.editor_colors(Some("light-plus")).unwrap();
+        assert_eq!(light.background, [0xff, 0xff, 0xff]);
+        assert_eq!(r.editor_colors(Some("no-such-theme")), Some(dark));
     }
 
     #[test]

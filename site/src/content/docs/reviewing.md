@@ -105,7 +105,8 @@ this is window-only.
 
 In the window, the sun/moon button in the top bar toggles between the dark
 **Graphite** and light **Stone Light** themes and remembers your choice between
-runs.
+runs. Each mode takes its colors from its syntax theme (`theme` for Graphite,
+`light_theme` for Stone Light), so the sidebar, bars and panels match the code.
 
 ## Messages and rules
 

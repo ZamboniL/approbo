@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The window's palettes (Graphite dark and Stone Light), bundled Geist / Geist Mono
-//! font weights, serif wordmark setup, and egui style.
+//! The window's palettes (Graphite dark and Stone Light, recolored from the
+//! active syntax theme), bundled Geist / Geist Mono font weights, serif wordmark
+//! setup, and egui style.
 
 use crate::diff::Decision;
 use eframe::egui::{
@@ -180,6 +181,8 @@ pub(super) struct Palette {
     pub blue: Color32,
     /// Text on a filled semantic decision button.
     pub on_accent: Color32,
+    /// Behind selected text.
+    pub selection: Color32,
 }
 
 const fn hex(v: u32) -> Color32 {
@@ -222,6 +225,7 @@ impl Palette {
         violet: hex(0xb894eb),
         blue: hex(0x6cb4f5),
         on_accent: hex(0x0f1116),
+        selection: hex(0x28334d),
     };
 
     pub const STONE_LIGHT: Palette = Palette {
@@ -259,7 +263,72 @@ impl Palette {
         violet: hex(0x6d28d9),
         blue: hex(0x1d4ed8),
         on_accent: hex(0xffffff),
+        selection: hex(0xd8e4f8),
     };
+
+    /// The palette for a syntax theme with these editor colors: surfaces, borders
+    /// and text follow the theme's background and foreground, so the whole window
+    /// matches the code, and the signal colors come from Graphite or Stone Light,
+    /// whichever suits the background.
+    pub fn from_editor(c: &crate::highlight::EditorColors) -> Palette {
+        let rgb = |[r, g, b]: [u8; 3]| Color32::from_rgb(r, g, b);
+        let bg = rgb(c.background);
+        let fg = rgb(c.foreground);
+        let is_light = luminance(bg) > 0.5;
+        let base = if is_light {
+            Palette::STONE_LIGHT
+        } else {
+            Palette::GRAPHITE
+        };
+        // Recessed surfaces sit darker than the code; raised ones lean toward the text.
+        let recess = |t: f32| {
+            if is_light {
+                tint(bg, fg, t * 0.5)
+            } else {
+                tint(bg, Color32::BLACK, t)
+            }
+        };
+        let raise = |t: f32| tint(bg, fg, t);
+        let wash = |c: Color32, t: f32| tint(bg, c, t);
+        let (soft, mid, strong) = if is_light {
+            (0.07, 0.13, 0.27)
+        } else {
+            (0.10, 0.15, 0.30)
+        };
+        Palette {
+            is_light,
+            canvas: recess(0.12),
+            surface: bg,
+            sidebar: recess(0.08),
+            subtle: raise(0.025),
+            hover: raise(0.07),
+            border: raise(0.10),
+            border_soft: raise(0.055),
+            gutter: recess(0.04),
+            gap: recess(0.10),
+            empty: recess(0.14),
+            text: fg,
+            muted: tint(fg, bg, 0.38),
+            faint: c.line_number.map(rgb).unwrap_or(tint(fg, bg, 0.6)),
+            ink_bg: fg,
+            ink_fg: bg,
+            add_bg: wash(base.green, soft),
+            add_gutter: wash(base.green, mid),
+            add_emph: wash(base.green, strong),
+            del_bg: wash(base.red, soft),
+            del_gutter: wash(base.red, mid),
+            del_emph: wash(base.red, strong),
+            green_bg: wash(base.green, soft),
+            green_bd: wash(base.green, strong),
+            red_bg: wash(base.red, soft),
+            red_bd: wash(base.red, strong),
+            amber_bg: wash(base.amber, soft),
+            amber_bd: wash(base.amber, strong),
+            on_accent: if is_light { Color32::WHITE } else { bg },
+            selection: wash(base.blue, if is_light { 0.15 } else { 0.2 }),
+            ..base
+        }
+    }
 
     pub fn decision_color(&self, d: Decision) -> Color32 {
         match d {
@@ -299,6 +368,29 @@ impl Palette {
             Tone::Text | Tone::Dim => (self.muted, self.subtle, self.border),
         }
     }
+}
+
+/// Relative luminance of `c`, 0 (black) to 1 (white).
+fn luminance(c: Color32) -> f32 {
+    let lin = |v: u8| {
+        let v = f32::from(v) / 255.0;
+        if v <= 0.04045 {
+            v / 12.92
+        } else {
+            ((v + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * lin(c.r()) + 0.7152 * lin(c.g()) + 0.0722 * lin(c.b())
+}
+
+/// The window palette for `kind` drawn with the syntax theme `syntax` (the
+/// configured one when `None`), or the plain `kind` palette if the theme has no
+/// colors to give.
+pub(super) fn syntax_palette(kind: ThemeKind, syntax: Option<&str>) -> Palette {
+    crate::highlight::registry()
+        .editor_colors(syntax)
+        .map(|c| Palette::from_editor(&c))
+        .unwrap_or_else(|| kind.palette())
 }
 
 /// `c` mixed into `base`, opaque.
@@ -493,11 +585,7 @@ pub(super) fn setup_style(ctx: &egui::Context, pal: Palette) {
     v.extreme_bg_color = pal.canvas;
     v.faint_bg_color = pal.subtle;
     v.override_text_color = Some(pal.text);
-    v.selection.bg_fill = if pal.is_light {
-        Color32::from_rgb(0xd8, 0xe4, 0xf8)
-    } else {
-        Color32::from_rgb(0x28, 0x33, 0x4d)
-    };
+    v.selection.bg_fill = pal.selection;
     v.selection.stroke = Stroke::new(1.0, pal.muted);
     v.hyperlink_color = pal.blue;
     v.window_corner_radius = CornerRadius::same(8);
@@ -572,6 +660,33 @@ mod tests {
                 "{code:?} is {w} wide, not {cells} cells of {cell}"
             );
         }
+    }
+
+    #[test]
+    fn the_palette_follows_the_syntax_theme() {
+        use crate::highlight::EditorColors;
+        let dark = Palette::from_editor(&EditorColors {
+            background: [0x28, 0x2a, 0x36],
+            foreground: [0xf8, 0xf8, 0xf2],
+            line_number: Some([0x62, 0x72, 0xa4]),
+        });
+        assert!(!dark.is_light);
+        assert_eq!(dark.surface, hex(0x282a36));
+        assert_eq!(dark.text, hex(0xf8f8f2));
+        assert_eq!(dark.faint, hex(0x6272a4));
+        assert_eq!(dark.green, Palette::GRAPHITE.green);
+        assert!(luminance(dark.canvas) < luminance(dark.surface));
+        assert!(luminance(dark.border) > luminance(dark.surface));
+
+        let light = Palette::from_editor(&EditorColors {
+            background: [0xfd, 0xf6, 0xe3],
+            foreground: [0x65, 0x7b, 0x83],
+            line_number: None,
+        });
+        assert!(light.is_light);
+        assert_eq!(light.surface, hex(0xfdf6e3));
+        assert_eq!(light.red, Palette::STONE_LIGHT.red);
+        assert!(luminance(light.canvas) < luminance(light.surface));
     }
 
     #[test]
