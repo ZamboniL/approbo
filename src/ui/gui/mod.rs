@@ -2002,7 +2002,6 @@ impl eframe::App for App {
         let sections = crate::brief::sections(&self.r);
         let has_turn = !sections.is_empty();
 
-        // Top bar with 1px bottom hairline + 2px progress line
         let top_resp = egui::Panel::top("top")
             .frame(
                 egui::Frame::new()
@@ -2028,7 +2027,6 @@ impl eframe::App for App {
         );
         self.paint_header_progress(ui, top_rect, &pal);
 
-        // Slim 36px footer + optional expandable drawer
         egui::Panel::bottom("bottom")
             .frame(egui::Frame::new().fill(pal.surface))
             .show(ui, |ui| {
@@ -2036,13 +2034,11 @@ impl eframe::App for App {
                 self.bottom_bar(ui, &pal);
             });
 
-        // Recompute palette in case theme toggle clicked in top bar
         let pal = self.theme.palette();
         if self.tab == Tab::Turn && !has_turn {
             self.tab = Tab::Review;
         }
 
-        // Slim far-left activity bar (Files, Sessions in inbox mode, Settings at bottom)
         let activity = egui::Panel::left("activity_bar")
             .resizable(false)
             .exact_size(44.0)
@@ -2064,7 +2060,6 @@ impl eframe::App for App {
             Stroke::new(1.0, pal.border),
         );
 
-        // Single collapsible sidebar pane (never two sidebars side-by-side)
         let active_pane = match self.sidebar {
             Some(SidebarPane::Sessions) if self.inbox.is_some() => Some(SidebarPane::Sessions),
             Some(SidebarPane::Git) => Some(SidebarPane::Git),

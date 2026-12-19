@@ -555,7 +555,6 @@ fn classify_hits(
         ..Default::default()
     };
 
-    // Cache file contents so we only read each matched file once for snippets.
     let mut file_lines: HashMap<String, Vec<String>> = HashMap::new();
     let max_defs = 50usize;
     let max_refs = 120usize;
@@ -1382,7 +1381,6 @@ pub fn build_editor_plan(editor_spec: &str, target: &EditorTarget) -> Option<Edi
             args.push(file_str);
         }
         _ => {
-            // Unknown editor: pass file path directly.
             args.push(file_str);
         }
     }

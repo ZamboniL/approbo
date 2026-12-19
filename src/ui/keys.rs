@@ -978,7 +978,6 @@ pub const PALETTE: &[PaletteEntry] = {
     use Command as C;
     use Where::*;
     &[
-        // Navigation
         entry("Navigate", "Next hunk", "j / ↓", Both, C::Next),
         entry("Navigate", "Previous hunk", "k / ↑", Both, C::Prev),
         entry("Navigate", "Next file", "] / Tab", Both, C::NextFile),
@@ -1027,7 +1026,6 @@ pub const PALETTE: &[PaletteEntry] = {
             Both,
             C::OpenEditor,
         ),
-        // Decisions
         entry(
             "Decision",
             "Approve hunk",
@@ -1120,7 +1118,6 @@ pub const PALETTE: &[PaletteEntry] = {
             Both,
             C::ToggleHunkFold,
         ),
-        // Notes & Rules
         entry(
             "Notes",
             "Toggle line selection mode",
@@ -1158,7 +1155,6 @@ pub const PALETTE: &[PaletteEntry] = {
             Both,
             C::NextTourStep { forward: false },
         ),
-        // Search & Filter
         entry("Search", "Find in diff", "Ctrl+F / /", Both, C::Search),
         entry(
             "Search",
@@ -1216,7 +1212,6 @@ pub const PALETTE: &[PaletteEntry] = {
             Both,
             C::ClearFilters,
         ),
-        // View
         entry("View", "Toggle full file context", "f", Both, C::ToggleFull),
         entry(
             "View",
@@ -1279,7 +1274,6 @@ pub const PALETTE: &[PaletteEntry] = {
         entry("View", "Reset horizontal scroll", "0", Both, C::ScrollHome),
         entry("View", "Show keyboard shortcuts help", "?", Both, C::Help),
         entry("View", "Open settings", "Ctrl+, / ,", Gui, C::Settings),
-        // Session
         entry("Review", "Reload diff from git", "Ctrl+R", Both, C::Reload),
         entry(
             "Review",

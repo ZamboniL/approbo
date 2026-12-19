@@ -904,7 +904,6 @@ fn pair_block(lines: &[DLine], dels: &[usize], adds: &[usize], out: &mut Vec<Pai
     let del_toks: Vec<Vec<&str>> = dels.iter().map(|&i| solid_tokens(&lines[i].text)).collect();
     let add_toks: Vec<Vec<&str>> = adds.iter().map(|&i| solid_tokens(&lines[i].text)).collect();
 
-    // Precompute pairwise similarity scores.
     let mut sim = vec![0u32; m * n];
     for (di, dt) in del_toks.iter().enumerate() {
         for (ai, at) in add_toks.iter().enumerate() {
@@ -1028,7 +1027,6 @@ mod tests {
             rows,
             [("a", "a"), ("b", "B"), ("c", "C"), ("", "X"), ("d", "d")]
         );
-        // only removals
         let g = file("a\nb\nc\n", "a\nc\n");
         let pairs = split_pairs(&g.hunks[0].lines);
         assert_eq!(pairs.iter().filter(|p| p.1.is_none()).count(), 1);

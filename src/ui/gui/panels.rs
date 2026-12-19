@@ -62,7 +62,6 @@ impl App {
     pub(super) fn activity_bar(&mut self, ui: &mut egui::Ui, pal: &Palette) {
         ui.spacing_mut().item_spacing.y = 4.0;
 
-        // Top group: Files + (in inbox mode) Sessions
         let files_active = self.sidebar == Some(SidebarPane::Files) && self.tab == Tab::Review;
         let files_tip = if files_active {
             "Files  (click to collapse)"
@@ -130,7 +129,6 @@ impl App {
             }
         }
 
-        // Git history tab (branch commits, file history, branches, worktrees)
         let git_active = self.sidebar == Some(SidebarPane::Git);
         let git_tip = if git_active {
             "Git history  (click to collapse)"
@@ -145,7 +143,6 @@ impl App {
             };
         }
 
-        // Bottom group: Settings gear pinned to the bottom edge
         ui.with_layout(egui::Layout::bottom_up(Align::Center), |ui| {
             let settings_open = self.settings.is_some();
             if activity_bar_button(
@@ -262,7 +259,6 @@ impl App {
         });
         ui.add_space(6.0);
 
-        // Multi-repo switcher when the active session spans 2+ git repositories.
         if available_repos.len() > 1 {
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
@@ -314,7 +310,6 @@ impl App {
             return;
         };
 
-        // Active repo + branch header badge
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 5.0;
             icons::label(ui, Icon::GitBranch, pal.blue);
@@ -343,7 +338,6 @@ impl App {
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 4.0;
 
-                // ── Commits ──
                 if self.git_panel.commits_filter == GitCommitsFilter::Branch
                     && snap.base_ref.is_none()
                 {
@@ -413,7 +407,6 @@ impl App {
 
                 ui.add_space(8.0);
 
-                // ── File History ──
                 let file_title = match snap.file_path.as_deref() {
                     Some(p) => {
                         let base = p.rsplit('/').next().unwrap_or(p);
@@ -450,7 +443,6 @@ impl App {
 
                 ui.add_space(8.0);
 
-                // ── Branches ──
                 if git_section_header(
                     ui,
                     "Branches",
@@ -498,7 +490,6 @@ impl App {
 
                 ui.add_space(8.0);
 
-                // ── Worktrees ──
                 if snap.worktrees.len() > 1
                     && git_section_header(
                         ui,
@@ -600,7 +591,6 @@ impl App {
                     self.submit(ui.ctx());
                 }
 
-                // Left zone: Serif "Approbo" / repo (+ subtle read-only or warning pills)
                 let mut left_w = ui.available_width();
                 if switcher {
                     left_w = left_w.min(full_rect.center().x - SWITCH_W / 2.0 - 12.0 - ui.max_rect().left());
@@ -755,7 +745,6 @@ impl App {
     }
 
     pub(super) fn bottom_bar(&mut self, ui: &mut egui::Ui, pal: &Palette) {
-        // 1. Optional transient error / notice banners
         if let Some(e) = &self.error {
             egui::Frame::new()
                 .fill(pal.red_bg)
@@ -806,7 +795,6 @@ impl App {
         self.update_banner(ui, pal);
         self.setup_banner(ui, pal);
 
-        // 2. Active line-selection bar (when picking lines with `v` or line clicks)
         if let Some(l) = self.r.lines {
             let (a, b) = l.range();
             let what = self.r.files[l.fi].hunks[l.hi].lines_label(a, b);
@@ -867,14 +855,12 @@ impl App {
             }
         }
 
-        // 3. Expandable drawer (General feedback & rules, OR Keyboard shortcuts)
         match self.drawer {
             Some(FooterDrawer::Feedback) => self.feedback_drawer(ui, pal),
             Some(FooterDrawer::Keys) => self.keys_drawer(ui, pal),
             None => {}
         }
 
-        // 4. Slim 36px footer ledger bar
         let sep_y = ui.cursor().top();
         ui.painter()
             .hline(ui.max_rect().x_range(), sep_y, Stroke::new(1.0, pal.border));
@@ -891,7 +877,6 @@ impl App {
                     ui.set_min_height(24.0);
                     ui.spacing_mut().item_spacing.x = 10.0;
 
-                    // Left: progress + stats + session
                     ui.label(
                         RichText::new(format!("{decided}/{} decided", c.total))
                             .font(FontId::monospace(11.5))
@@ -913,7 +898,6 @@ impl App {
                         .on_hover_text(format!("Your feedback goes back to agent session {s}"));
                     }
 
-                    // Right: General note & rules, Commit after
                     ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = 12.0;
 
@@ -1391,7 +1375,6 @@ impl App {
         let (rows, shown) = self.rail.rows(&self.r);
         let filtered = self.rail.filter.is_active();
 
-        // Top heading: Files count + Tree toggle + decided/total
         ui.horizontal(|ui| {
             ui.add_space(4.0);
             let title = if filtered {
@@ -1424,7 +1407,6 @@ impl App {
         });
         ui.add_space(5.0);
 
-        // Quick filters: Undecided, Flagged, Clear
         ui.horizontal(|ui| {
             ui.add_space(2.0);
             ui.spacing_mut().item_spacing.x = 4.0;
@@ -1474,7 +1456,6 @@ impl App {
         });
         ui.add_space(4.0);
 
-        // Path / glob filter input
         let filter_id = egui::Id::unique("rail_path_filter");
         let filter_resp = ui.add(
             egui::TextEdit::singleline(&mut self.rail.filter.path_query)
@@ -1495,7 +1476,6 @@ impl App {
         }
         ui.add_space(6.0);
 
-        // Reserve bottom space for rail actions
         let bottom_h = 42.0;
         let list_h = (ui.available_height() - bottom_h).max(80.0);
 
@@ -1633,11 +1613,9 @@ impl App {
                                 ui.painter().rect_filled(rect, 5, pal.subtle);
                             }
 
-                            // Folder action buttons on the right when hovered (fold & approve)
                             let mut right_edge = rect.right() - 6.0;
                             if hovered {
                                 let has_pending = *decided < *total;
-                                // Approve folder button
                                 if has_pending {
                                     let btn = Rect::from_min_max(
                                         pos2(right_edge - 20.0, rect.top() + 3.0),
@@ -1669,7 +1647,6 @@ impl App {
                                     }
                                     right_edge -= 22.0;
                                 }
-                                // Fold/unfold folder files button
                                 let btn = Rect::from_min_max(
                                     pos2(right_edge - 20.0, rect.top() + 3.0),
                                     pos2(right_edge, rect.bottom() - 3.0),
@@ -1701,7 +1678,6 @@ impl App {
                                 }
                                 right_edge -= 24.0;
                             } else {
-                                // Show decided/total count on right when not hovering actions
                                 let prog = format!("{decided}/{total}");
                                 let prog_col = if *has_reject {
                                     pal.red
@@ -1727,7 +1703,6 @@ impl App {
                                 }
                             }
 
-                            // Clickable folder label area to collapse/expand tree node
                             let main_rect = Rect::from_min_max(
                                 rect.min,
                                 pos2(right_edge.max(rect.left() + 16.0), rect.bottom()),
@@ -1837,7 +1812,6 @@ impl App {
             self.tab = Tab::Review;
         }
 
-        // Bottom rail actions
         ui.with_layout(egui::Layout::bottom_up(Align::Min), |ui| {
             ui.spacing_mut().item_spacing.y = 5.0;
             if rail_action_button(
@@ -2346,7 +2320,6 @@ fn file_row(
     let row1_y = rect.top() + 13.0;
     let row2_y = rect.top() + 30.0;
 
-    // Row 1 right: decision pips + optional risk icon
     let mut pips_w = paint_pips(p, f, right, row1_y, pal);
     if let Some(s) = risk {
         let c = pos2(right - pips_w - 8.0, row1_y);
@@ -2354,7 +2327,6 @@ fn file_row(
         pips_w += 18.0;
     }
 
-    // Row 1 left: filename
     let (dir, name) = split_path(&f.path);
     let (name_col, name_font) = if noise {
         (pal.faint, sans_light(12.5))
@@ -2372,7 +2344,6 @@ fn file_row(
         name_col,
     );
 
-    // Row 2 right: compact +added -removed
     let stats = f.line_stats();
     let mut stats_job = LayoutJob::default();
     let mono_fmt = |c: Color32| TextFormat {
@@ -2395,7 +2366,6 @@ fn file_row(
         pal.faint,
     );
 
-    // Row 2 left: directory or "generated"
     let sub = if noise {
         "generated"
     } else if dir.is_empty() {

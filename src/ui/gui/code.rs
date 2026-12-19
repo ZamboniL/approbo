@@ -1154,11 +1154,11 @@ fn split_pane(
         split_code_width(side.widest, c.char_w, code_view_w)
     };
 
-    // 1. Fixed line-number gutter (stays visible while code scrolls horizontally).
+    // Fixed line-number gutter (stays visible while code scrolls horizontally).
     let (gutter_rect, gutter_resp) = split_gutter(ui, &b, pairs, commented, side);
 
-    // 2. Code column: wrapped directly when wrap is on, or independent horizontal
-    //    ScrollArea (synced across segments of the same hunk) when unwrapped.
+    // Code column: wrapped directly when wrap is on, or independent horizontal
+    // ScrollArea (synced across segments of the same hunk) when unwrapped.
     let code = |ui: &mut egui::Ui| split_code(ui, &b, pairs, side.is_right, code_w);
     let salt = (
         c.id_salt.0,

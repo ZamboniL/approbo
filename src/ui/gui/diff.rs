@@ -455,7 +455,6 @@ impl App {
         let hscroll_cmd = self.hscroll_cmd.take();
         let line_sel = self.r.lines;
 
-        // Reserve a slim right-edge overview ruler when there is room.
         let show_ruler = ui.available_width() >= 520.0;
         let ruler_w = if show_ruler { 14.0 } else { 0.0 };
         let full_area = ui.available_rect_before_wrap();
@@ -492,7 +491,6 @@ impl App {
             let content_top = ui.cursor().top();
             let mut ruler_marks = Vec::new();
             let avail = ui.available_width();
-            // Airy centered reading measure in unified view; full width in split view.
             let gutter_pad = if avail >= 900.0 { 44.0 } else { 20.0 };
             let max_col = if split_on {
                 (avail - gutter_pad * 2.0).max(360.0)
@@ -1131,7 +1129,6 @@ fn file_section(
 
             head_row = file_header_row(ui, f, sec, view, dm.clicks);
 
-            // Calm file-level notes (summary, sub-agent, file flags, prior review)
             let notes = sec.file_notes(pal);
             for n in &notes {
                 ui.horizontal(|ui| {

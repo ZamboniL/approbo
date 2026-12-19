@@ -340,7 +340,6 @@ impl App {
         // The palette's query, when one typed here asks for it with `>`.
         let mut to_palette: Option<String> = None;
 
-        // Keyboard navigation while open.
         let (up, down, enter) = ctx.input(|i| {
             let up = i.key_pressed(Key::ArrowUp) || (i.modifiers.ctrl && i.key_pressed(Key::P));
             let down = i.key_pressed(Key::ArrowDown) || (i.modifiers.ctrl && i.key_pressed(Key::N));
@@ -369,7 +368,6 @@ impl App {
                 ui.set_width(w - 24.0);
                 ui.spacing_mut().item_spacing.y = 8.0;
 
-                // Input row
                 let input_id = egui::Id::unique("quick_open_input");
                 let resp = ui.add(
                     egui::TextEdit::singleline(&mut qo.query)
@@ -396,7 +394,6 @@ impl App {
                     pick = Some(qo.selected());
                 }
 
-                // Mode hint strip
                 ui.horizontal(|ui| {
                     let mode = if qo.symbols() {
                         format!("Symbols in diff ({count})")
@@ -695,7 +692,6 @@ impl App {
                 ui.set_height(h - 28.0);
                 ui.spacing_mut().item_spacing.y = 10.0;
 
-                // Header bar: symbol name + tabs + close
                 ui.horizontal(|ui| {
                     ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = 12.0;
@@ -781,7 +777,6 @@ impl App {
                     return;
                 }
 
-                // Split body: left list of locations, right code snippet preview.
                 let body_h = ui.available_height().max(160.0);
                 let list_w = ((w - 28.0) * 0.42).clamp(200.0, 340.0);
                 let preview_w = (w - 28.0 - list_w - 14.0).max(200.0);
@@ -789,7 +784,6 @@ impl App {
                 ui.horizontal_top(|ui| {
                     ui.spacing_mut().item_spacing.x = 12.0;
 
-                    // Left: locations list
                     ui.allocate_ui_with_layout(
                         vec2(list_w, body_h),
                         egui::Layout::top_down(Align::Min),
@@ -890,7 +884,6 @@ impl App {
                         },
                     );
 
-                    // Right: code snippet preview
                     ui.allocate_ui_with_layout(
                         vec2(preview_w, body_h),
                         egui::Layout::top_down(Align::Min),

@@ -53,12 +53,10 @@ impl App {
         if !matches!(self.state, State::Normal) {
             return self.modal_key(k);
         }
-        // Esc in normal mode dismisses an active in-diff search.
         if k.code == KeyCode::Esc && self.search.is_active() && self.r.lines.is_none() {
             self.search.close();
             return Action::None;
         }
-        // N steps through active search matches in normal mode.
         if k.code == KeyCode::Char('N') && !ctrl && self.search.is_active() {
             self.step_search(1);
             return Action::None;

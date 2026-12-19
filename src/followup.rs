@@ -443,7 +443,6 @@ mod tests {
             },
         ];
         // Line 7 (0-based at = 6) is 1 line after empty ctx_new 5..5 and 1 line before 7..8.
-        // Before the fix, 6 + 1 - 5 = 2 beat 7 - 6 = 1 and linked to hunk 1 instead of hunk 0.
         let asked = vec![Asked {
             path: "a.txt".into(),
             kind: AskKind::Comment,

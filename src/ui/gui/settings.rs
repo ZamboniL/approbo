@@ -224,7 +224,7 @@ impl App {
         self.settings = Some(SettingsModal::open(self.syntax_theme_override.as_deref()));
     }
 
-    /// Render the Antigravity-inspired Settings modal when open.
+    /// Render the Settings modal when open.
     pub(super) fn settings_overlay(&mut self, ctx: &egui::Context, pal: &Palette) {
         let Some(mut modal) = self.settings.take() else {
             return;
@@ -279,7 +279,6 @@ impl App {
                     inner_rect.max,
                 );
 
-                // Paint left sidebar background with matching left rounded corners.
                 ui.painter().rect_filled(
                     sidebar_rect,
                     CornerRadius {
@@ -296,7 +295,6 @@ impl App {
                     Stroke::new(1.0, pal.border),
                 );
 
-                // ── Left Sidebar ──
                 let mut side_ui = ui.new_child(
                     egui::UiBuilder::new()
                         .max_rect(sidebar_rect.shrink2(vec2(12.0, 14.0)))
@@ -304,7 +302,6 @@ impl App {
                 );
                 draw_sidebar(&mut side_ui, &mut modal, pal, &mut changes);
 
-                // ── Right Content Pane ──
                 let mut body_ui = ui.new_child(
                     egui::UiBuilder::new()
                         .max_rect(content_rect.shrink2(vec2(28.0, 22.0)))
@@ -330,7 +327,6 @@ impl App {
             close = true;
         }
 
-        // Persist any changes to config.toml and apply live updates to the open review.
         let saved_now = modal.persist();
         if saved_now {
             self.apply_review_settings(ctx, &modal.draft);
@@ -451,7 +447,6 @@ fn draw_sidebar(
     let nav_rect = Rect::from_min_max(full.min, pos2(full.right(), full.bottom() - footer_h));
     let footer_rect = Rect::from_min_max(pos2(full.left(), full.bottom() - footer_h), full.max);
 
-    // Top search + nav list
     let mut nav_ui = ui.new_child(
         egui::UiBuilder::new()
             .max_rect(nav_rect)
@@ -459,7 +454,6 @@ fn draw_sidebar(
     );
     nav_ui.spacing_mut().item_spacing.y = 4.0;
 
-    // Rounded pill search box with leading magnifying glass icon
     egui::Frame::new()
         .fill(pal.subtle)
         .stroke(Stroke::new(1.0, pal.border))
@@ -538,7 +532,6 @@ fn draw_sidebar(
         }
     }
 
-    // Bottom footer: save status + config.toml link
     let mut foot_ui = ui.new_child(
         egui::UiBuilder::new()
             .max_rect(footer_rect)
@@ -599,7 +592,6 @@ fn draw_content(
     let query = modal.search.trim().to_ascii_lowercase();
     let searching = !query.is_empty();
 
-    // Header row: Title + subtitle on left, × close button on right
     ui.horizontal(|ui| {
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = 3.0;
@@ -712,7 +704,6 @@ fn draw_general(
     update_phase: &UpdatePhase,
     changes: &mut LiveChanges,
 ) {
-    // 1. Visual Interface Layout cards (inspired by Antigravity's layout cards)
     group_heading(
         ui,
         "Diff Layout",
@@ -756,7 +747,6 @@ fn draw_general(
         }
     });
 
-    // 2. Application & External Tools card
     group_heading(
         ui,
         "Interface & Tools",
@@ -837,7 +827,6 @@ fn draw_general(
         );
     });
 
-    // 3. Updates card
     group_heading(
         ui,
         "Updates",
@@ -924,7 +913,6 @@ fn draw_appearance(
     cur_tree: bool,
     changes: &mut LiveChanges,
 ) {
-    // 1. Window Theme visual cards
     group_heading(
         ui,
         "Window Theme",
@@ -970,7 +958,6 @@ fn draw_appearance(
         }
     });
 
-    // 2. Syntax Highlighting card
     group_heading(
         ui,
         "Syntax Highlighting",
@@ -1071,7 +1058,6 @@ fn draw_appearance(
         }
     });
 
-    // 3. Current Session View toggles
     group_heading(
         ui,
         "Current Session View",
@@ -1756,8 +1742,6 @@ fn draw_search_results(
     }
 }
 
-// ── Reusable Antigravity-style Settings Widgets ─────────────────────────────
-
 fn group_heading(ui: &mut egui::Ui, title: &str, subtitle: Option<&str>, pal: &Palette) {
     ui.vertical(|ui| {
         ui.spacing_mut().item_spacing.y = 2.0;
@@ -1861,8 +1845,7 @@ fn setting_row(
     });
 }
 
-/// Visual selection card with icon, title, and description (like Antigravity's
-/// Interface Layout cards).
+/// Visual selection card with icon, title, and description.
 fn choice_card(
     ui: &mut egui::Ui,
     icon: Icon,
@@ -1930,8 +1913,7 @@ fn choice_card(
     resp
 }
 
-/// Pill-style segmented control (like Antigravity's `Queue | Send Immediately`
-/// and `Enter | Ctrl+Enter` controls).
+/// Pill-style segmented control.
 fn segmented_control(
     ui: &mut egui::Ui,
     value: &mut String,

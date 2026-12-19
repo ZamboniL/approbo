@@ -99,17 +99,14 @@ impl Report {
 pub fn run(args: DoctorArgs) -> ExitCode {
     let mut report = Report::new();
 
-    // 1. Binary & version.
     let exe = std::env::current_exe()
         .map(|p| p.display().to_string())
         .unwrap_or_else(|_| "unknown".into());
     report.ok("approbo", format!("v{} ({exe})", update::CURRENT_VERSION));
 
-    // 2. Global config.toml (+ optional --fix migration).
     let cfg_path = highlight::config_dir().join("config.toml");
     check_global_config(&cfg_path, args.fix, &mut report);
 
-    // 3. Repo .approbo.toml and trust status.
     let target = args.path.as_deref().unwrap_or(Path::new("."));
     if let Some(repo) = git::toplevel(target) {
         check_repo_config(&repo, &mut report);
@@ -120,16 +117,12 @@ pub fn run(args: DoctorArgs) -> ExitCode {
         );
     }
 
-    // 4. Agent hooks & skills.
     check_hooks(Some(target), &mut report);
 
-    // 5. Plugins and syntax grammars.
     check_plugins_and_grammars(&mut report);
 
-    // 6. External tools.
     check_tools(&mut report);
 
-    // 7. Interface support.
     check_interfaces(&mut report);
 
     report.print();

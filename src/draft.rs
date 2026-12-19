@@ -923,7 +923,6 @@ mod tests {
         let before: HashSet<String> = r.files.iter().map(|f| f.path.clone()).collect();
         let mut reloaded = r.reloaded_fast(&dir, vec![file("a.txt", OLD, &NEW.replace('L', "Z"))]);
         d.reloaded(&mut reloaded, &before);
-        // Clear the carried decision after reload and save.
         reloaded.files[0].hunks[0].decision = Decision::Pending;
         reloaded.files[0].hunks[0].note.clear();
         d.save(&reloaded);

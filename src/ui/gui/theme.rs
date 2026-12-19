@@ -447,18 +447,15 @@ pub(super) fn setup_fonts(ctx: &egui::Context) {
         .insert(FontFamily::Name("icons".into()), vec!["lucide".into()]);
 
     let candidates = [
-        // Linux / WSL common serif fonts (italic preferred for the editorial wordmark)
         "/usr/share/fonts/truetype/liberation/LiberationSerif-BoldItalic.ttf",
         "/usr/share/fonts/truetype/liberation2/LiberationSerif-BoldItalic.ttf",
         "/usr/share/fonts/truetype/dejavu/DejaVuSerif-BoldItalic.ttf",
         "/usr/share/fonts/truetype/noto/NotoSerif-BoldItalic.ttf",
         "/usr/share/fonts/truetype/liberation/LiberationSerif-Italic.ttf",
         "/usr/share/fonts/truetype/dejavu/DejaVuSerif-Bold.ttf",
-        // macOS
         "/System/Library/Fonts/Supplemental/Georgia Bold Italic.ttf",
         "/System/Library/Fonts/Supplemental/Georgia Italic.ttf",
         "/System/Library/Fonts/NewYorkItalic.ttf",
-        // Windows
         r"C:\Windows\Fonts\georgiaz.ttf",
         r"C:\Windows\Fonts\georgiai.ttf",
         r"C:\Windows\Fonts\timesbi.ttf",

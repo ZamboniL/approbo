@@ -458,7 +458,6 @@ fn is_homebrew_install(exe: &Path) -> bool {
 }
 
 fn record_installed(info: &ReleaseInfo) {
-    // Clear dismissed_until and refresh cache timestamp.
     write_cache(&UpdateCache {
         checked_at: now_secs(),
         latest: info.version.clone(),

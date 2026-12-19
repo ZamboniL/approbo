@@ -209,7 +209,6 @@ impl App {
 
         let (rows, shown) = self.rail.rows(&self.r);
 
-        // Header line: count, tree badge, and active filter badges
         let mut hdr = vec![Span::styled(
             if self.rail.filter.is_active() {
                 format!(" Files {shown}/{}", self.r.files.len())

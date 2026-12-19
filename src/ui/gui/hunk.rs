@@ -198,7 +198,6 @@ pub(super) fn hunk_ui(
     let inner = ui.scope(|ui| {
         ui.spacing_mut().item_spacing.y = 8.0;
 
-        // 1. Quiet single-line header sitting directly on the canvas
         let mut hdr = HeaderOut::default();
         let head = hunk_header(ui, h, &c, &mut hdr);
         out.action = hdr.action;
@@ -213,10 +212,10 @@ pub(super) fn hunk_ui(
         let h_id = note_height_id(c.id_salt);
         let cached_note_h = ui.ctx().data(|d| d.get_temp::<f32>(h_id)).unwrap_or(114.0);
 
-        // 2. Hunk note composer right beneath the header (so clicking Reject/Comment/Ask
-        //    opens the text box immediately without scrolling). When the header is
-        //    pinned, reserve its exact height in-flow so the code never jumps while the
-        //    real TextEdit renders inside the sticky overlay with the same Id.
+        // Hunk note composer right beneath the header (so clicking Reject/Comment/Ask
+        // opens the text box immediately without scrolling). When the header is
+        // pinned, reserve its exact height in-flow so the code never jumps while the
+        // real TextEdit renders inside the sticky overlay with the same Id.
         if show_note {
             if will_pin {
                 ui.allocate_space(vec2(c.content_w, cached_note_h));
@@ -232,12 +231,10 @@ pub(super) fn hunk_ui(
             ..c.clone()
         };
 
-        // 3. Whisper-quiet collapsible context strip (agent notes, flags, prior)
         if !c.notes.is_empty() && context_strip(ui, &c.notes, c.notes_expanded, c.content_w, pal) {
             out.toggle_notes = true;
         }
 
-        // 4. Single crisp code surface (or collapsed mechanical/move banner)
         let border_col = if c.selected { pal.faint } else { pal.border };
         egui::Frame::new()
             .fill(pal.surface)
@@ -320,7 +317,6 @@ pub(super) fn hunk_ui(
                 ui.add_space(5.0);
             });
 
-        // 5. Saved suggested-edit diff cards and optional active inline buffer
         for (si, sug) in h.suggestions.iter().enumerate() {
             if c.suggest_editing == Some(si) {
                 continue;

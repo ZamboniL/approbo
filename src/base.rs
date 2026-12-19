@@ -535,7 +535,6 @@ pub(crate) mod tests {
         std::fs::write(&head_path, format!("{}\n", "1".repeat(40))).unwrap();
         assert!(load(&dir).is_err());
 
-        // Restore HEAD and verify approved.json was not wiped.
         std::fs::write(&head_path, saved_head).unwrap();
         assert_eq!(approved_paths(&dir), ["a.txt".to_owned()].into());
         assert!(changed(&dir).is_empty());
