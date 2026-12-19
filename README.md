@@ -14,7 +14,7 @@ automatically when the agent finishes a turn, shows only what that session
 changed, and sends your feedback straight back as the agent's next instruction.
 It runs as a desktop window or in your terminal.
 
-![approbo reviewing a change: one file approved, a debug println rejected with a reason](docs/screenshot.png)
+![The review loop: the agent finishes its turn, approbo opens, a debug println is rejected with a reason, the agent replaces it with tracing, and the next review pins the rejection to the fix](docs/loop.gif)
 
 ## Install
 

@@ -468,24 +468,28 @@ recorder, like the one behind `docs/tui-demo.svg`.
 
 ### Regenerating the README and docs screenshots
 
-`scripts/screenshots.py` retakes `docs/screenshot.png` and the pictures in
-`site/src/content/docs/images/` (all but `tui-demo.svg`). Run it from anywhere,
-with the `approbo` you want to picture on your `PATH` (for example after
-`cargo install --path .`), or point `APPROBO_BIN` at another build:
+`scripts/screenshots.py` retakes the README's `docs/loop.gif` and the pictures
+in `site/src/content/docs/images/` (all but `tui-demo.svg`). Run it from
+anywhere, with the `approbo` you want to picture on your `PATH` (for example
+after `cargo install --path .`), or point `APPROBO_BIN` at another build. The
+GIF also needs `ffmpeg`:
 
 ```sh
 python3 scripts/screenshots.py              # all of them
 python3 scripts/screenshots.py turn split   # just these
 ```
 
-The names are `screenshot` (the README's), `agent-notes`, `split` and `turn`.
+The names are `loop` (the README's GIF), `agent-notes`, `split` and `turn`.
 
 Each picture reviews the same small change to a repository named `ratelimit`,
 the example used throughout the docs: a `tracing` dependency, a debug `println`
-and a new refill rule. The README's is a review started by hand. The docs' come
-from an agent's turn, which the script plays through the real `approbo hook` and
-`approbo note` the way Claude Code runs them, so the review has its notes, its
-Turn tab and a test run. It all happens in a temporary home directory, so your
-config doesn't change the pictures, and nothing is written outside it except
-the PNGs. A change to what the pictures show, such as the keys pressed or the
+and a new refill rule, made in an agent's turn. The script plays the turn
+through the real `approbo hook` and `approbo note` the way Claude Code runs
+them, so the review has its notes, its Turn tab and a test run. For the GIF it
+also submits the review through the Stop hook, so the agent's card shows
+approbo's real feedback, then plays the agent's fix and shoots the follow-up
+review. Each GIF frame is a screenshot of the window or a terminal-like card
+drawn with ffmpeg, held for a second or more under a caption. It all happens
+in a temporary home directory, so your config doesn't change the pictures, and
+nothing is written outside it except the pictures. A change to what the pictures show, such as the keys pressed or the
 agent's notes, goes in the script.
