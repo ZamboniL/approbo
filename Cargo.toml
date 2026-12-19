@@ -5,9 +5,14 @@ edition = "2024"
 rust-version = "1.95"
 description = "Hunk-by-hunk review of AI-written code changes, fed back to the agent"
 readme = "README.md"
+repository = "https://github.com/ZamboniL/approbo"
+homepage = "https://approbo.app"
+documentation = "https://approbo.app/docs/"
 license = "GPL-3.0-or-later"
 keywords = ["code-review", "git", "diff", "ai", "claude"]
 categories = ["development-tools", "command-line-utilities"]
+# The docs site and the repo tooling aren't needed to build the crate.
+exclude = ["/site", "/.github", "/scripts"]
 
 [dependencies]
 # Already built by clap; strips ANSI/OSC escape sequences from paged diffs.
