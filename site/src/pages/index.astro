@@ -1,6 +1,6 @@
 ---
 import Site from '../layouts/Site.astro';
-import CopyCommand from '../components/CopyCommand.astro';
+import InstallTabs from '../components/InstallTabs.astro';
 import Workbench from '../components/Workbench.astro';
 import LoopGuide from '../components/LoopGuide.astro';
 
@@ -50,12 +50,9 @@ const commands = [
 					It only reads your repository, so it never edits, stages or commits anything.
 				</p>
 				<div class="hero-install">
-					<CopyCommand
-						lines={['cargo install approbo', 'approbo setup']}
-						comments={['', '# hooks + skill for Claude Code']}
-					/>
+					<InstallTabs setupComment="# hooks + skill for Claude Code" />
 					<div class="hero-links">
-						<a class="more" href={`${repo}/releases`}>Prebuilt binaries →</a>
+						<a class="more" href={docs('install')}>More ways to install →</a>
 						<a class="more" href={docs('quick-start')}>Quick start →</a>
 					</div>
 					<p class="hero-any">
@@ -253,10 +250,7 @@ const commands = [
 				</div>
 			</div>
 			<div class="final-cmd" data-reveal style="--i: 1">
-				<CopyCommand
-					lines={['cargo install approbo', 'approbo setup']}
-					comments={['', '']}
-				/>
+				<InstallTabs />
 			</div>
 		</div>
 	</section>

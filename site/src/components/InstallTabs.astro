@@ -1,0 +1,178 @@
+---
+// The install command for each environment, as tabs, followed by `approbo setup`.
+// The chosen tab is remembered under the same key as the docs' Install page
+// (Starlight's <Tabs syncKey="install">), so picking one on either page picks it
+// on the other. With nothing remembered, it picks the visitor's OS.
+import CopyCommand from './CopyCommand.astro';
+
+interface Props {
+	/** Comment shown after `approbo setup`. */
+	setupComment?: string;
+}
+const { setupComment = '' } = Astro.props;
+
+const releases = 'https://github.com/ZamboniL/approbo/releases/latest/download';
+const tabs = [
+	{
+		id: 'unix',
+		label: 'macOS & Linux',
+		command: `curl --proto '=https' --tlsv1.2 -LsSf ${releases}/approbo-installer.sh | sh`,
+	},
+	{
+		id: 'windows',
+		label: 'Windows',
+		prompt: 'PS>',
+		command: `powershell -ExecutionPolicy Bypass -c "irm ${releases}/approbo-installer.ps1 | iex"`,
+	},
+	{ id: 'brew', label: 'Homebrew', command: 'brew install ZamboniL/tap/approbo' },
+	{ id: 'cargo', label: 'Cargo', command: 'cargo install approbo' },
+];
+const uid = `install-${Math.random().toString(36).slice(2, 8)}`;
+---
+
+<div class="install-tabs" data-install-tabs>
+	<div class="tablist" role="tablist" aria-label="Install for">
+		{
+			tabs.map((tab, i) => (
+				<button
+					type="button"
+					role="tab"
+					id={`${uid}-tab-${tab.id}`}
+					aria-controls={`${uid}-panel-${tab.id}`}
+					aria-selected={i === 0 ? 'true' : 'false'}
+					tabindex={i === 0 ? 0 : -1}
+					data-label={tab.label}
+				>
+					{tab.label}
+				</button>
+			))
+		}
+	</div>
+	{
+		tabs.map((tab, i) => (
+			<div
+				role="tabpanel"
+				id={`${uid}-panel-${tab.id}`}
+				aria-labelledby={`${uid}-tab-${tab.id}`}
+				hidden={i !== 0}
+			>
+				<CopyCommand
+					lines={[tab.command, 'approbo setup']}
+					comments={['', setupComment]}
+					prompt={tab.prompt}
+				/>
+			</div>
+		))
+	}
+</div>
+
+<script>
+	const KEY = 'starlight-synced-tabs__install';
+	const groups = [...document.querySelectorAll<HTMLElement>('[data-install-tabs]')];
+
+	function select(label: string, focus?: HTMLElement) {
+		for (const group of groups) {
+			for (const tab of group.querySelectorAll<HTMLButtonElement>('[role="tab"]')) {
+				const on = tab.dataset.label === label;
+				tab.setAttribute('aria-selected', on ? 'true' : 'false');
+				tab.tabIndex = on ? 0 : -1;
+				const panel = document.getElementById(tab.getAttribute('aria-controls') ?? '');
+				if (panel) panel.hidden = !on;
+				if (on && focus && group.contains(focus)) tab.focus();
+			}
+		}
+	}
+
+	function remembered(): string | null {
+		try {
+			return localStorage.getItem(KEY);
+		} catch {
+			return null;
+		}
+	}
+
+	function remember(label: string) {
+		try {
+			localStorage.setItem(KEY, label);
+		} catch {}
+	}
+
+	const labels = groups[0]
+		? [...groups[0].querySelectorAll<HTMLElement>('[role="tab"]')].map((t) => t.dataset.label ?? '')
+		: [];
+	const saved = remembered();
+	if (saved && labels.includes(saved)) {
+		select(saved);
+	} else if (/Win/i.test(navigator.platform || navigator.userAgent)) {
+		select('Windows');
+	}
+
+	for (const group of groups) {
+		const tabs = [...group.querySelectorAll<HTMLButtonElement>('[role="tab"]')];
+		tabs.forEach((tab, i) => {
+			tab.addEventListener('click', () => {
+				const label = tab.dataset.label ?? '';
+				select(label);
+				remember(label);
+			});
+			tab.addEventListener('keydown', (e) => {
+				const step = e.key === 'ArrowRight' ? 1 : e.key === 'ArrowLeft' ? -1 : 0;
+				const next =
+					e.key === 'Home' ? tabs[0] : e.key === 'End' ? tabs.at(-1) : step ? tabs.at((i + step) % tabs.length) : null;
+				if (!next) return;
+				e.preventDefault();
+				const label = next.dataset.label ?? '';
+				select(label, next);
+				remember(label);
+			});
+		});
+	}
+</script>
+
+<style>
+	.install-tabs {
+		display: flex;
+		flex-direction: column;
+		gap: 0.5rem;
+		width: 100%;
+		min-width: 0;
+		max-width: 100%;
+	}
+	.tablist {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 0.25rem;
+	}
+	[role='tab'] {
+		padding: 0.3rem 0.7rem;
+		border: 1px solid transparent;
+		border-radius: 6px;
+		background: none;
+		color: var(--muted);
+		font: 500 0.78rem var(--font-sans);
+		cursor: pointer;
+		transition:
+			color 0.14s,
+			border-color 0.14s,
+			background 0.14s;
+	}
+	[role='tab']:hover {
+		color: var(--fg);
+	}
+	[role='tab'][aria-selected='true'] {
+		border-color: var(--border);
+		background: var(--surface);
+		color: var(--fg);
+	}
+	[role='tab']:focus-visible {
+		outline: 2px solid var(--blue);
+		outline-offset: 1px;
+	}
+	[role='tabpanel'] {
+		min-width: 0;
+	}
+	[role='tabpanel'] :global(.copy-cmd) {
+		display: flex;
+		width: 100%;
+	}
+</style>

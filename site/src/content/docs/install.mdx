@@ -3,29 +3,89 @@ title: "Install"
 slug: docs/install
 ---
 
-You can install a prebuilt binary with a one-line script or Homebrew, or build
-approbo from source with Cargo. Each gives you a single `approbo` executable
+import { Tabs, TabItem } from '@astrojs/starlight/components';
+
+Pick your environment below. Each way gives you a single `approbo` executable
 with both the desktop window and the terminal interface built in.
 
-## Install a prebuilt binary
+## Install
 
-On Linux and macOS:
+<Tabs syncKey="install">
+<TabItem label="macOS & Linux">
 
 ```sh
 curl --proto '=https' --tlsv1.2 -LsSf https://github.com/ZamboniL/approbo/releases/latest/download/approbo-installer.sh | sh
 ```
 
-On Windows, in PowerShell:
+The script downloads the prebuilt binary for your platform from the latest
+release, checks its SHA-256 checksum, and puts `approbo` in `~/.cargo/bin`,
+adding that folder to your `PATH` if it isn't there yet. Open a new terminal
+afterwards.
+
+Later, run `approbo update` (or click **Update Now** in the app) to install new
+releases.
+
+</TabItem>
+<TabItem label="Windows">
+
+In PowerShell:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -c "irm https://github.com/ZamboniL/approbo/releases/latest/download/approbo-installer.ps1 | iex"
 ```
 
-The script downloads the archive for your platform from the latest release,
-checks its SHA-256 checksum, and puts `approbo` in `~/.cargo/bin`
-(`%USERPROFILE%\.cargo\bin` on Windows), adding that folder to your `PATH` if
-it isn't there yet. Open a new terminal afterwards, then check that your shell
-finds it:
+The script downloads the prebuilt binary from the latest release, checks its
+SHA-256 checksum, and puts `approbo.exe` in `%USERPROFILE%\.cargo\bin`, adding
+that folder to your `PATH` if it isn't there yet. Open a new terminal
+afterwards.
+
+Later, run `approbo update` (or click **Update Now** in the app) to install new
+releases.
+
+</TabItem>
+<TabItem label="Homebrew">
+
+On macOS and Linux:
+
+```sh
+brew install ZamboniL/tap/approbo
+```
+
+Update it with `brew upgrade approbo`. `approbo update` doesn't replace a copy
+Homebrew installed; it tells you to run `brew upgrade` instead.
+
+</TabItem>
+<TabItem label="Cargo">
+
+You need Rust 1.95 or newer and a C compiler (used to build the syntax
+highlighter's compression library). This builds
+[approbo from crates.io](https://crates.io/crates/approbo) and installs it into
+`~/.cargo/bin`:
+
+```sh
+cargo install approbo
+```
+
+To build a terminal-only binary without window dependencies (for example, on a
+remote server), run:
+
+```sh
+cargo install approbo --no-default-features --features tui
+```
+
+A copy installed this way checks crates.io for new versions. `approbo update`
+(or **Update Now** in the app) runs `cargo install` for the new version with
+the same features you built it with, so it compiles again. If `cargo` isn't on
+your `PATH` anymore, it installs the prebuilt binary instead.
+
+To build the latest unreleased code instead, clone the
+[repository](https://github.com/ZamboniL/approbo) and run `cargo install --path .`
+inside it.
+
+</TabItem>
+</Tabs>
+
+Then check that your shell finds it:
 
 ```sh
 approbo --help
@@ -36,20 +96,6 @@ The first line of the output is:
 ```text
 Review AI-written changes hunk by hunk, and send the review to the agent
 ```
-
-Later, run `approbo update` (or click **Update Now** in the app) to install new
-releases.
-
-## Install with Homebrew
-
-On macOS and Linux:
-
-```sh
-brew install ZamboniL/tap/approbo
-```
-
-Update it with `brew upgrade approbo`. `approbo update` doesn't replace a copy
-Homebrew installed; it tells you to run `brew upgrade` instead.
 
 ## Download an archive
 
@@ -70,36 +116,6 @@ Unpack it and move `approbo` (`approbo.exe` on Windows) into a folder on your
 
 Every archive also holds `THIRD-PARTY-LICENSES`, the licenses of the libraries,
 fonts, icons, grammars and themes built into the binary.
-
-## Install with Cargo
-
-You need Rust 1.95 or newer and a C compiler (used to build the syntax
-highlighter's compression library).
-
-1. Build [approbo from crates.io](https://crates.io/crates/approbo) and install
-   it into `~/.cargo/bin`:
-
-   ```sh
-   cargo install approbo
-   ```
-
-2. Run `approbo --help` to confirm it's on your `PATH`.
-
-To build a terminal-only binary without window dependencies (for example, on a
-remote server), run:
-
-```sh
-cargo install approbo --no-default-features --features tui
-```
-
-A copy installed this way checks crates.io for new versions. `approbo update`
-(or **Update Now** in the app) runs `cargo install` for the new version with
-the same features you built it with, so it compiles again. If `cargo` isn't on
-your `PATH` anymore, it installs the prebuilt binary instead.
-
-To build the latest unreleased code instead, clone the
-[repository](https://github.com/ZamboniL/approbo) and run `cargo install --path .`
-inside it.
 
 ## Platforms
 

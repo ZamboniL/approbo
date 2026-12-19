@@ -2,13 +2,15 @@
 interface Props {
 	lines: string[];
 	comments?: string[];
+	/** The prompt shown before each line (not copied). */
+	prompt?: string;
 }
-const { lines, comments = [] } = Astro.props;
+const { lines, comments = [], prompt = '$' } = Astro.props;
 ---
 
 <div class="copy-cmd">
 	<pre><code>{lines.map((line, i) => (
-		<span class="line"><span class="prompt">$</span> {line}{comments[i] && <span class="comment">  {comments[i]}</span>}{'\n'}</span>
+		<span class="line"><span class="prompt">{prompt}</span> {line}{comments[i] && <span class="comment">  {comments[i]}</span>}{'\n'}</span>
 	))}</code></pre>
 	<button type="button" class="copy-btn" data-copy={lines.join('\n')} aria-label="Copy commands" title="Copy commands">
 		<svg class="i-copy" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>

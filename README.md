@@ -38,7 +38,7 @@ brew install ZamboniL/tap/approbo
 
 Or, with Rust 1.95 or newer, build it from
 [crates.io](https://crates.io/crates/approbo) (see
-[Install](https://approbo.app/docs/install/#install-with-cargo)):
+[Install](https://approbo.app/docs/install/)):
 
 ```sh
 cargo install approbo
