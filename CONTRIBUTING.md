@@ -209,8 +209,6 @@ Also:
 - Keep the docs in step. A change to a flag, key, config option, command,
   language pack or the feedback message also updates the matching page in
   `site/src/content/docs/`, and the `--help` text in `src/main.rs` or the command's own file.
-  Follow the style guide in
-  [`.agents/skills/technical-documentation-writer/SKILL.md`](.agents/skills/technical-documentation-writer/SKILL.md).
 
 ## Commits and pull requests
 
