@@ -21,7 +21,7 @@ It runs as a desktop window or in your terminal.
 Download the archive for your platform from the
 [releases page](https://github.com/ZamboniL/approbo/releases), unpack it, and
 put `approbo` on your `PATH`. To build from source instead, see
-[Install](https://verdict-two-peach.vercel.app/docs/install/#build-from-source).
+[Install](https://approbo.app/docs/install/#build-from-source).
 Later, run `approbo update` to install new releases.
 
 Then run the setup wizard:
@@ -37,20 +37,20 @@ changes by hand.
 
 ## Documentation
 
-The [documentation](https://verdict-two-peach.vercel.app/docs/) has everything
+The [documentation](https://approbo.app/docs/) has everything
 else:
 
-- [Install](https://verdict-two-peach.vercel.app/docs/install/), including
+- [Install](https://approbo.app/docs/install/), including
   platform notes for Linux, WSL2, macOS and Windows
-- [Your first review](https://verdict-two-peach.vercel.app/docs/quick-start/)
-- [Set up Claude Code](https://verdict-two-peach.vercel.app/docs/claude-code/)
-- [Reviewing a change](https://verdict-two-peach.vercel.app/docs/reviewing/)
-  and the [keys](https://verdict-two-peach.vercel.app/docs/keys/), which you
+- [Your first review](https://approbo.app/docs/quick-start/)
+- [Set up Claude Code](https://approbo.app/docs/claude-code/)
+- [Reviewing a change](https://approbo.app/docs/reviewing/)
+  and the [keys](https://approbo.app/docs/keys/), which you
   can rebind
-- [Configuration](https://verdict-two-peach.vercel.app/docs/configuration/)
-  and [plugins](https://verdict-two-peach.vercel.app/docs/plugins/)
-- [Command line](https://verdict-two-peach.vercel.app/docs/cli/)
-- [Troubleshooting](https://verdict-two-peach.vercel.app/docs/troubleshooting/)
+- [Configuration](https://approbo.app/docs/configuration/)
+  and [plugins](https://approbo.app/docs/plugins/)
+- [Command line](https://approbo.app/docs/cli/)
+- [Troubleshooting](https://approbo.app/docs/troubleshooting/)
 
 The docs' source is in [`site/src/content/docs`](site/src/content/docs), part of the Astro site in [`site/`](site).
 

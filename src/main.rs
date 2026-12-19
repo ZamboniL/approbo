@@ -58,7 +58,7 @@ Config lives in ~/.config/approbo (or $XDG_CONFIG_HOME/approbo; %APPDATA%\\appro
 on Windows). Add TextMate grammars to grammars/, VS Code themes to themes/,
 unpacked VS Code extensions to extensions/, and plugins to plugins/.
 
-Documentation: https://verdict-two-peach.vercel.app/docs/";
+Documentation: https://approbo.app/docs/";
 
 #[derive(Parser, Debug)]
 #[command(

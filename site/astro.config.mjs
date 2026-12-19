@@ -10,7 +10,7 @@ const base = '/';
 const repo = 'https://github.com/ZamboniL/approbo';
 
 export default defineConfig({
-	site: 'https://verdict-two-peach.vercel.app',
+	site: 'https://approbo.app',
 	base,
 	trailingSlash: 'always',
 	markdown: {

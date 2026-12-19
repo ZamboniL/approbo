@@ -3,7 +3,7 @@
 Bug reports, fixes, docs and new features are all welcome. This file is for
 contributors: how to report a problem, how the code is laid out, the rules that
 keep it that way, and what a pull request needs. How to use approbo is in the
-[docs](https://verdict-two-peach.vercel.app/docs/).
+[docs](https://approbo.app/docs/).
 
 ## Reporting a bug
 
