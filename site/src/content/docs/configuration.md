@@ -44,7 +44,6 @@ commit_when_approved = false
 
 [highlight]
 theme = "dark-plus"
-light_theme = "light-plus"
 
 [languages]
 "*.mdx" = "markdown"
@@ -235,16 +234,11 @@ the review anyway. Default `1`. Set to `0` to disable bouncing.
 
 ### `theme`
 
-Syntax highlighting theme used in the terminal and the window's dark
-**Graphite** theme. Default `"dark-plus"`. Run `approbo themes` to list
-available themes. See [Syntax highlighting](highlighting.md). In the window,
-the theme colors the whole interface, not just the code: the sidebar, bars,
-panels and text take its background and foreground colors.
-
-### `light_theme`
-
-Syntax highlighting theme used in the window's light **Stone Light** theme.
-Default `"light-plus"`. Like `theme`, it colors the whole window.
+Syntax highlighting theme for the code. Default `"dark-plus"`. Run
+`approbo themes` to list available themes. See
+[Syntax highlighting](highlighting.md). In the window, the theme colors the
+whole interface, not just the code: the sidebar, bars, panels and text take its
+background and foreground colors, and a light theme gives a light window.
 
 ## `[languages]`
 

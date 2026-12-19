@@ -153,7 +153,6 @@ impl App {
             Command::ToggleSplit => self.r.toggle_split(),
             Command::ToggleWrap
             | Command::ToggleSyncScroll
-            | Command::ToggleTheme
             | Command::Settings
             | Command::SkipReview => {}
             Command::ToggleWhitespace => {

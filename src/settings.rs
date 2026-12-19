@@ -8,9 +8,6 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use toml_edit::{DocumentMut, Item};
 
-/// Default syntax theme for the Stone Light window palette.
-pub const DEFAULT_LIGHT_THEME: &str = "light-plus";
-
 fn gate_str(g: crate::config::GateLevel) -> &'static str {
     match g {
         crate::config::GateLevel::Off => "off",
@@ -34,10 +31,8 @@ pub struct Settings {
     pub editor: String,
     /// `[ui] inbox`: open `approbo hook` reviews in a single shared `approbo inbox` (default: `true`).
     pub inbox: bool,
-    /// `[highlight] theme`: syntax theme name (for dark mode & TUI).
+    /// `[highlight] theme`: syntax theme name, which also colors the window.
     pub syntax_theme: String,
-    /// `[highlight] light_theme`: syntax theme name for Stone Light mode.
-    pub light_syntax_theme: String,
     /// `[review] order`: `"risk"` or `"path"`.
     pub order: String,
     /// `[review] diff_algorithm`: `"histogram"`, `"patience"`, or `"myers"`.
@@ -78,7 +73,6 @@ impl Default for Settings {
             editor: String::new(),
             inbox: true,
             syntax_theme: crate::highlight::DEFAULT_THEME.into(),
-            light_syntax_theme: DEFAULT_LIGHT_THEME.into(),
             order: if review.risk_order { "risk" } else { "path" }.into(),
             diff_algorithm: review.diff_algorithm.as_str().into(),
             rules_file: review.rules_file,
@@ -160,13 +154,6 @@ pub fn parse(text: &str, fallback_theme: &str) -> Settings {
         .filter(|s| !s.is_empty())
         .unwrap_or(fallback_theme)
         .to_owned();
-    let light_syntax_theme = highlight
-        .and_then(|h| h.get("light_theme"))
-        .and_then(toml::Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or(DEFAULT_LIGHT_THEME)
-        .to_owned();
 
     let languages = table
         .get("languages")
@@ -190,7 +177,6 @@ pub fn parse(text: &str, fallback_theme: &str) -> Settings {
         editor,
         inbox,
         syntax_theme,
-        light_syntax_theme,
         order: if review.risk_order { "risk" } else { "path" }.into(),
         diff_algorithm: review.diff_algorithm.as_str().into(),
         rules_file: review.rules_file,
@@ -205,14 +191,6 @@ pub fn parse(text: &str, fallback_theme: &str) -> Settings {
         update_check: update.check,
         keys: crate::ui::keys::entries(text),
     }
-}
-
-/// Read `[highlight] light_theme` from `config.toml`, defaulting to `"light-plus"`.
-pub fn load_light_theme() -> String {
-    let Ok(text) = std::fs::read_to_string(config_path()) else {
-        return DEFAULT_LIGHT_THEME.to_owned();
-    };
-    parse(&text, crate::highlight::DEFAULT_THEME).light_syntax_theme
 }
 
 /// Load settings from `config.toml`, returning any I/O or TOML parse error
@@ -266,12 +244,6 @@ pub fn apply(text: &str, old: &Settings, new: &Settings) -> Result<String, Strin
         ("ui", "layout", &old.layout, &new.layout),
         ("ui", "tmux", &old.tmux, &new.tmux),
         ("highlight", "theme", &old.syntax_theme, &new.syntax_theme),
-        (
-            "highlight",
-            "light_theme",
-            &old.light_syntax_theme,
-            &new.light_syntax_theme,
-        ),
         ("review", "order", &old.order, &new.order),
         (
             "review",
@@ -451,7 +423,6 @@ editor = "nvim"
 
 [highlight]
 theme = "nord"
-light_theme = "github-light"
 
 [review]
 order = "path"
@@ -476,7 +447,6 @@ check = false
         assert_eq!(old.terminal, ["kitty", "--single"]);
         assert_eq!(old.editor, "nvim");
         assert_eq!(old.syntax_theme, "nord");
-        assert_eq!(old.light_syntax_theme, "github-light");
         assert_eq!(old.order, "path");
         assert_eq!(old.diff_algorithm, "patience");
         assert_eq!(old.rules_file, "AGENTS.md");
@@ -495,7 +465,7 @@ check = false
         let mut new = old.clone();
         new.layout = "auto".into();
         new.diff_algorithm = "myers".into();
-        new.light_syntax_theme = "catppuccin-latte".into();
+        new.syntax_theme = "catppuccin-latte".into();
         new.editor = String::new();
         new.inbox = false;
         new.noise_defaults = true;
@@ -513,7 +483,7 @@ check = false
         let reparsed = parse(&out, "dark-plus");
         assert_eq!(reparsed.layout, "auto");
         assert_eq!(reparsed.diff_algorithm, "myers");
-        assert_eq!(reparsed.light_syntax_theme, "catppuccin-latte");
+        assert_eq!(reparsed.syntax_theme, "catppuccin-latte");
         assert_eq!(reparsed.editor, "");
         assert!(!reparsed.inbox);
         assert!(reparsed.noise_defaults);

@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The window's palettes (Graphite dark and Stone Light, recolored from the
-//! active syntax theme), bundled Geist / Geist Mono font weights, serif wordmark
-//! setup, and egui style.
+//! The window's palette, drawn from the syntax theme, bundled Geist / Geist Mono
+//! font weights, serif wordmark setup, and egui style.
 
 use crate::diff::Decision;
 use eframe::egui::{
@@ -9,92 +8,9 @@ use eframe::egui::{
     vec2,
 };
 
-/// The user's window theme preference, persisted in `window.json`.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
-pub(super) enum ThemePref {
-    /// Follow the operating system's dark/light preference.
-    #[default]
-    System,
-    Graphite,
-    StoneLight,
-}
-
-impl ThemePref {
-    /// Resolve this preference against the OS theme reported by egui/winit.
-    pub(super) fn resolve(self, system: Option<egui::Theme>) -> ThemeKind {
-        match self {
-            Self::Graphite => ThemeKind::Graphite,
-            Self::StoneLight => ThemeKind::StoneLight,
-            Self::System => match system {
-                Some(egui::Theme::Light) => ThemeKind::StoneLight,
-                _ => ThemeKind::Graphite,
-            },
-        }
-    }
-
-    /// The preference picked last time, from `window.json` in the config dir.
-    pub(super) fn load() -> Self {
-        load_theme(&window_state_path())
-    }
-
-    /// Remember this preference for the next window. Failing to write only means
-    /// the next window opens in the default theme, so errors are ignored.
-    pub(super) fn save(self) {
-        let _ = save_theme(&window_state_path(), self);
-    }
-
-    fn name(self) -> &'static str {
-        match self {
-            Self::System => "system",
-            Self::Graphite => "dark",
-            Self::StoneLight => "light",
-        }
-    }
-}
-
-/// The built-in window themes: Graphite (dark) and Stone Light (light).
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
-pub(super) enum ThemeKind {
-    #[default]
-    Graphite,
-    StoneLight,
-}
-
-impl ThemeKind {
-    pub(super) fn palette(self) -> Palette {
-        match self {
-            Self::Graphite => Palette::GRAPHITE,
-            Self::StoneLight => Palette::STONE_LIGHT,
-        }
-    }
-}
-
 /// `window.json` in the config dir: what the window remembers between reviews.
 fn window_state_path() -> std::path::PathBuf {
     crate::highlight::config_dir().join("window.json")
-}
-
-fn load_theme(path: &std::path::Path) -> ThemePref {
-    let theme = std::fs::read_to_string(path)
-        .ok()
-        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
-        .and_then(|v| v.get("theme")?.as_str().map(str::to_owned));
-    match theme.as_deref() {
-        Some("dark") => ThemePref::Graphite,
-        Some("light") => ThemePref::StoneLight,
-        _ => ThemePref::System,
-    }
-}
-
-/// Set `theme` in `path`, keeping any other keys the file has.
-fn save_theme(path: &std::path::Path, theme: ThemePref) -> std::io::Result<()> {
-    let mut state = std::fs::read_to_string(path)
-        .ok()
-        .and_then(|t| serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(&t).ok())
-        .unwrap_or_default();
-    state.insert("theme".into(), theme.name().into());
-    let text = serde_json::to_string_pretty(&state).map_err(std::io::Error::other)?;
-    crate::store::write_atomic(path, text + "\n")
 }
 
 /// The split-view left-pane ratio saved in `window.json`, or `default` when absent.
@@ -167,7 +83,7 @@ pub(super) struct Palette {
     pub del_bg: Color32,
     pub del_gutter: Color32,
     pub del_emph: Color32,
-    /// Semantic signals (restrained ink in light mode, clean luminous tones in dark).
+    /// Semantic signals (restrained ink on light themes, clean luminous tones on dark).
     pub green: Color32,
     pub green_bg: Color32,
     pub green_bd: Color32,
@@ -383,14 +299,13 @@ fn luminance(c: Color32) -> f32 {
     0.2126 * lin(c.r()) + 0.7152 * lin(c.g()) + 0.0722 * lin(c.b())
 }
 
-/// The window palette for `kind` drawn with the syntax theme `syntax` (the
-/// configured one when `None`), or the plain `kind` palette if the theme has no
-/// colors to give.
-pub(super) fn syntax_palette(kind: ThemeKind, syntax: Option<&str>) -> Palette {
+/// The window palette drawn from the syntax theme `syntax` (the configured one
+/// when `None`), or Graphite if the theme has no colors to give.
+pub(super) fn syntax_palette(syntax: Option<&str>) -> Palette {
     crate::highlight::registry()
         .editor_colors(syntax)
         .map(|c| Palette::from_editor(&c))
-        .unwrap_or_else(|| kind.palette())
+        .unwrap_or(Palette::GRAPHITE)
 }
 
 /// `c` mixed into `base`, opaque.
@@ -690,56 +605,18 @@ mod tests {
     }
 
     #[test]
-    fn remembers_the_theme_and_keeps_other_keys() {
-        let dir = testutil::temp_dir("window-theme");
-        let p = dir.join("window.json");
-        assert_eq!(load_theme(&p), ThemePref::System);
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(&p, r#"{"other": 1}"#).unwrap();
-        save_theme(&p, ThemePref::StoneLight).unwrap();
-        assert_eq!(load_theme(&p), ThemePref::StoneLight);
-        let v: serde_json::Value =
-            serde_json::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap();
-        assert_eq!(v["other"], 1);
-        save_theme(&p, ThemePref::Graphite).unwrap();
-        assert_eq!(load_theme(&p), ThemePref::Graphite);
-        save_theme(&p, ThemePref::System).unwrap();
-        assert_eq!(load_theme(&p), ThemePref::System);
-        assert_eq!(
-            ThemePref::System.resolve(Some(egui::Theme::Light)),
-            ThemeKind::StoneLight
-        );
-        assert_eq!(
-            ThemePref::System.resolve(Some(egui::Theme::Dark)),
-            ThemeKind::Graphite
-        );
-        assert_eq!(ThemePref::System.resolve(None), ThemeKind::Graphite);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn unreadable_state_falls_back_to_system() {
-        let dir = testutil::temp_dir("window-theme-bad");
-        let p = dir.join("window.json");
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(&p, "not json").unwrap();
-        assert_eq!(load_theme(&p), ThemePref::System);
-        std::fs::write(&p, r#"{"theme": "sepia"}"#).unwrap();
-        assert_eq!(load_theme(&p), ThemePref::System);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
     fn remembers_split_ratio_and_clamps_bounds() {
         let dir = testutil::temp_dir("window-split-ratio");
         let p = dir.join("window.json");
         assert_eq!(load_split_ratio_from(&p, 0.5, 0.15, 0.85), 0.5);
         std::fs::create_dir_all(&dir).unwrap();
-        save_theme(&p, ThemePref::StoneLight).unwrap();
+        std::fs::write(&p, r#"{"other": 1}"#).unwrap();
         save_split_ratio_to(&p, 0.35).unwrap();
         assert!((load_split_ratio_from(&p, 0.5, 0.15, 0.85) - 0.35).abs() < 1e-5);
-        // Keeps the saved theme untouched.
-        assert_eq!(load_theme(&p), ThemePref::StoneLight);
+        // Keeps the file's other keys.
+        let v: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap();
+        assert_eq!(v["other"], 1);
         // Out-of-range ratios clamp cleanly.
         save_split_ratio_to(&p, 0.99).unwrap();
         assert_eq!(load_split_ratio_from(&p, 0.5, 0.15, 0.85), 0.85);

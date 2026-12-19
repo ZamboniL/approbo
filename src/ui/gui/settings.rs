@@ -5,8 +5,7 @@
 
 use super::icons::{self, Icon};
 use super::theme::{
-    Palette, ThemeKind, ThemePref, mono_light, mono_medium, sans_medium, sans_semibold,
-    syntax_palette, tint,
+    Palette, mono_light, mono_medium, sans_medium, sans_semibold, syntax_palette, tint,
 };
 use super::widgets::{primary_button, text_link};
 use super::{App, UpdatePhase};
@@ -71,13 +70,6 @@ impl Section {
     }
 }
 
-/// Which syntax-theme picker dropdown (if any) is currently expanded.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-enum ThemePicker {
-    Dark,
-    Light,
-}
-
 /// Live state for the open Settings modal.
 pub(super) struct SettingsModal {
     section: Section,
@@ -91,11 +83,11 @@ pub(super) struct SettingsModal {
     terminal_buf: String,
     /// Available syntax themes from the highlight registry.
     themes: Vec<String>,
-    /// Which inline syntax-theme picker dropdown is expanded, if any.
-    theme_picker: Option<ThemePicker>,
+    /// Whether the inline syntax-theme picker dropdown is expanded.
+    theme_picker: bool,
     theme_search: String,
     /// Theme currently hovered in an open picker dropdown, for live preview.
-    hovered_theme: Option<(ThemePicker, String)>,
+    hovered_theme: Option<String>,
     /// Cached syntax-highlighted preview lines per theme name.
     preview_cache: HashMap<String, Vec<crate::highlight::Line>>,
     /// Inline "add item" buffers for list settings.
@@ -131,9 +123,6 @@ impl SettingsModal {
         if !themes.iter().any(|t| t == &loaded.syntax_theme) {
             themes.push(loaded.syntax_theme.clone());
         }
-        if !themes.iter().any(|t| t == &loaded.light_syntax_theme) {
-            themes.push(loaded.light_syntax_theme.clone());
-        }
         themes.sort();
         let terminal_buf = loaded.terminal.join(" ");
         Self {
@@ -143,7 +132,7 @@ impl SettingsModal {
             draft: loaded,
             terminal_buf,
             themes,
-            theme_picker: None,
+            theme_picker: false,
             theme_search: String::new(),
             hovered_theme: None,
             preview_cache: HashMap::new(),
@@ -205,9 +194,7 @@ enum LayoutChoice {
 /// Immediate side-effects requested by widgets inside the Settings modal.
 #[derive(Default)]
 struct LiveChanges {
-    set_theme: Option<ThemePref>,
     set_syntax_theme: Option<String>,
-    set_light_syntax_theme: Option<String>,
     set_layout: Option<LayoutChoice>,
     toggle_wrap: bool,
     toggle_sync_scroll: bool,
@@ -237,10 +224,10 @@ impl App {
         modal.capture_key(ctx);
 
         // Escape closes the theme picker first before the modal consumes it.
-        if modal.theme_picker.is_some()
+        if modal.theme_picker
             && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape))
         {
-            modal.theme_picker = None;
+            modal.theme_picker = false;
             modal.hovered_theme = None;
         }
 
@@ -250,7 +237,6 @@ impl App {
         let sidebar_w = 216.0_f32.min(modal_w * 0.30);
 
         let mut changes = LiveChanges::default();
-        let cur_theme_pref = self.theme_pref;
         let cur_wrap = self.wrap;
         let cur_sync = self.sync_scroll;
         let cur_ws = self.r.ignore_ws;
@@ -314,7 +300,6 @@ impl App {
                     &mut body_ui,
                     &mut modal,
                     pal,
-                    cur_theme_pref,
                     cur_wrap,
                     cur_sync,
                     cur_ws,
@@ -335,15 +320,9 @@ impl App {
             self.apply_review_settings(ctx, &modal.draft);
             crate::ui::keys::set_keymap(Keymap::from_entries(&modal.draft.keys).0);
         }
-        if let Some(pref) = changes.set_theme {
-            self.set_theme_pref(ctx, pref);
-        }
         if modal.error.is_none() {
             if let Some(st) = changes.set_syntax_theme {
                 self.set_syntax_theme(ctx, st);
-            }
-            if let Some(lt) = changes.set_light_syntax_theme {
-                self.set_light_syntax_theme(ctx, lt);
             }
             if let Some(layout) = changes.set_layout {
                 self.apply_layout_choice(layout);
@@ -530,7 +509,7 @@ fn draw_sidebar(
         if resp.clicked() {
             modal.section = sec;
             modal.search.clear();
-            modal.theme_picker = None;
+            modal.theme_picker = false;
             modal.hovered_theme = None;
         }
     }
@@ -583,7 +562,6 @@ fn draw_content(
     ui: &mut egui::Ui,
     modal: &mut SettingsModal,
     pal: &Palette,
-    cur_theme_pref: ThemePref,
     cur_wrap: bool,
     cur_sync: bool,
     cur_ws: bool,
@@ -666,7 +644,6 @@ fn draw_content(
                     modal,
                     pal,
                     &query,
-                    cur_theme_pref,
                     cur_wrap,
                     cur_sync,
                     cur_ws,
@@ -678,15 +655,7 @@ fn draw_content(
                 match modal.section {
                     Section::General => draw_general(ui, modal, pal, update_phase, changes),
                     Section::Appearance => draw_appearance(
-                        ui,
-                        modal,
-                        pal,
-                        cur_theme_pref,
-                        cur_wrap,
-                        cur_sync,
-                        cur_ws,
-                        cur_tree,
-                        changes,
+                        ui, modal, pal, cur_wrap, cur_sync, cur_ws, cur_tree, changes,
                     ),
                     Section::Review => draw_review(ui, modal, pal),
                     Section::ChecksAndReasons => draw_checks_and_reasons(ui, modal, pal),
@@ -909,7 +878,6 @@ fn draw_appearance(
     ui: &mut egui::Ui,
     modal: &mut SettingsModal,
     pal: &Palette,
-    cur_theme_pref: ThemePref,
     cur_wrap: bool,
     cur_sync: bool,
     cur_ws: bool,
@@ -918,52 +886,7 @@ fn draw_appearance(
 ) {
     group_heading(
         ui,
-        "Window Theme",
-        Some("Switch the window palette immediately. Remembered in window.json."),
-        pal,
-    );
-    ui.columns(3, |cols| {
-        if choice_card(
-            &mut cols[0],
-            Icon::Monitor,
-            "System",
-            "Follow your operating system's light or dark appearance.",
-            cur_theme_pref == ThemePref::System,
-            pal,
-        )
-        .clicked()
-        {
-            changes.set_theme = Some(ThemePref::System);
-        }
-        if choice_card(
-            &mut cols[1],
-            Icon::Moon,
-            "Graphite",
-            "Dark surface palette paired with your dark syntax theme.",
-            cur_theme_pref == ThemePref::Graphite,
-            pal,
-        )
-        .clicked()
-        {
-            changes.set_theme = Some(ThemePref::Graphite);
-        }
-        if choice_card(
-            &mut cols[2],
-            Icon::Sun,
-            "Stone Light",
-            "Warm light palette paired with your light syntax theme.",
-            cur_theme_pref == ThemePref::StoneLight,
-            pal,
-        )
-        .clicked()
-        {
-            changes.set_theme = Some(ThemePref::StoneLight);
-        }
-    });
-
-    group_heading(
-        ui,
-        "Syntax Highlighting",
+        "Theme",
         Some(
             "Colors the code and the whole window. Any built-in theme or custom VS Code theme in ~/.config/approbo/themes/.",
         ),
@@ -972,93 +895,43 @@ fn draw_appearance(
     setting_card(ui, pal, |ui| {
         setting_row(
             ui,
-            "Dark syntax theme",
-            "Used in Graphite dark mode and the terminal interface.",
+            "Syntax theme",
+            "Also used for the code in the terminal interface.",
             pal,
             false,
             |ui| {
-                let open = modal.theme_picker == Some(ThemePicker::Dark);
+                let open = modal.theme_picker;
                 if dropdown_button(ui, &modal.draft.syntax_theme, open, pal).clicked() {
-                    modal.theme_picker = (!open).then_some(ThemePicker::Dark);
+                    modal.theme_picker = !open;
                     modal.theme_search.clear();
                     modal.hovered_theme = None;
                 }
             },
         );
-        let dark_preview_name = modal
+        let preview_name = modal
             .hovered_theme
-            .as_ref()
-            .filter(|(p, _)| *p == ThemePicker::Dark)
-            .map(|(_, name)| name.as_str())
-            .unwrap_or(&modal.draft.syntax_theme)
-            .to_owned();
+            .clone()
+            .unwrap_or_else(|| modal.draft.syntax_theme.clone());
         syntax_preview(
             ui,
-            &dark_preview_name,
-            &syntax_palette(ThemeKind::Graphite, Some(&dark_preview_name)),
+            &preview_name,
+            &syntax_palette(Some(&preview_name)),
             &mut modal.preview_cache,
         );
-        if modal.theme_picker == Some(ThemePicker::Dark) {
+        if modal.theme_picker {
             let (picked, hovered) = theme_picker_drawer(
                 ui,
-                ThemePicker::Dark,
                 &modal.themes,
                 &mut modal.theme_search,
                 &modal.draft.syntax_theme,
                 pal,
             );
-            modal.hovered_theme = hovered.map(|n| (ThemePicker::Dark, n));
+            modal.hovered_theme = hovered;
             if let Some(picked) = picked {
                 modal.draft.syntax_theme = picked.clone();
-                modal.theme_picker = None;
+                modal.theme_picker = false;
                 modal.hovered_theme = None;
                 changes.set_syntax_theme = Some(picked);
-            }
-        }
-
-        setting_row(
-            ui,
-            "Light syntax theme",
-            "Used in Stone Light mode.",
-            pal,
-            true,
-            |ui| {
-                let open = modal.theme_picker == Some(ThemePicker::Light);
-                if dropdown_button(ui, &modal.draft.light_syntax_theme, open, pal).clicked() {
-                    modal.theme_picker = (!open).then_some(ThemePicker::Light);
-                    modal.theme_search.clear();
-                    modal.hovered_theme = None;
-                }
-            },
-        );
-        let light_preview_name = modal
-            .hovered_theme
-            .as_ref()
-            .filter(|(p, _)| *p == ThemePicker::Light)
-            .map(|(_, name)| name.as_str())
-            .unwrap_or(&modal.draft.light_syntax_theme)
-            .to_owned();
-        syntax_preview(
-            ui,
-            &light_preview_name,
-            &syntax_palette(ThemeKind::StoneLight, Some(&light_preview_name)),
-            &mut modal.preview_cache,
-        );
-        if modal.theme_picker == Some(ThemePicker::Light) {
-            let (picked, hovered) = theme_picker_drawer(
-                ui,
-                ThemePicker::Light,
-                &modal.themes,
-                &mut modal.theme_search,
-                &modal.draft.light_syntax_theme,
-                pal,
-            );
-            modal.hovered_theme = hovered.map(|n| (ThemePicker::Light, n));
-            if let Some(picked) = picked {
-                modal.draft.light_syntax_theme = picked.clone();
-                modal.theme_picker = None;
-                modal.hovered_theme = None;
-                changes.set_light_syntax_theme = Some(picked);
             }
         }
     });
@@ -1602,7 +1475,6 @@ fn draw_search_results(
     modal: &mut SettingsModal,
     pal: &Palette,
     q: &str,
-    cur_theme_pref: ThemePref,
     cur_wrap: bool,
     cur_sync: bool,
     cur_ws: bool,
@@ -1650,9 +1522,8 @@ fn draw_search_results(
     }
     if matches_any(&[
         "theme",
-        "system",
-        "graphite",
-        "stone",
+        "color",
+        "colour",
         "light",
         "dark",
         "syntax",
@@ -1672,15 +1543,7 @@ fn draw_search_results(
     ]) {
         shown = true;
         draw_appearance(
-            ui,
-            modal,
-            pal,
-            cur_theme_pref,
-            cur_wrap,
-            cur_sync,
-            cur_ws,
-            cur_tree,
-            changes,
+            ui, modal, pal, cur_wrap, cur_sync, cur_ws, cur_tree, changes,
         );
     }
     if matches_any(&[
@@ -2097,7 +1960,6 @@ fn syntax_preview(
 
 fn theme_picker_drawer(
     ui: &mut egui::Ui,
-    which: ThemePicker,
     themes: &[String],
     search: &mut String,
     current: &str,
@@ -2118,7 +1980,7 @@ fn theme_picker_drawer(
                 .collect();
             let list_h = 168.0_f32.min((filtered.len().max(1) as f32) * 28.0);
             egui::ScrollArea::vertical()
-                .id_salt(("settings_theme_picker", which))
+                .id_salt("settings_theme_picker")
                 .min_scrolled_height(list_h)
                 .max_height(list_h)
                 .auto_shrink([false, false])
@@ -2480,7 +2342,6 @@ mod tests {
                         &mut modal,
                         &pal,
                         query,
-                        ThemePref::System,
                         false,
                         false,
                         false,
@@ -2497,71 +2358,6 @@ mod tests {
                 "settings search for {query:?} should render General section"
             );
         }
-    }
-
-    #[test]
-    fn window_theme_cards_remain_active_when_config_toml_has_error() {
-        let dir = crate::testutil::repo("gui-theme-on-config-err");
-        let mut app = App::new_test(
-            dir.to_path_buf(),
-            crate::review::Review::new(vec![], false, crate::git::Source::Worktree),
-        );
-        app.theme_pref = ThemePref::Graphite;
-        app.theme = super::super::ThemeKind::Graphite;
-        let mut modal = SettingsModal::open(None);
-        modal.error = Some("config.toml parse error".into());
-        app.settings = Some(modal);
-
-        let ctx = egui::Context::default();
-        let pal = Palette::GRAPHITE;
-        // Find the "Stone Light" choice card and click it even while modal.error is Some.
-        let mut out1 = ctx.run_ui(egui::RawInput::default(), |ui| {
-            app.settings_overlay(ui.ctx(), &pal);
-        });
-        out1.textures_delta.clear();
-
-        // Simulate clicking "Appearance" nav item so Window Theme cards are rendered.
-        app.settings.as_mut().unwrap().section = Section::Appearance;
-        let mut out2 = ctx.run_ui(egui::RawInput::default(), |ui| {
-            app.settings_overlay(ui.ctx(), &pal);
-        });
-        out2.textures_delta.clear();
-
-        let mut stone_pos = egui::Pos2::ZERO;
-        fn find_stone(s: &egui::Shape, pos: &mut egui::Pos2) {
-            match s {
-                egui::Shape::Text(t) if t.galley.text() == "Stone Light" => {
-                    *pos = t.visual_bounding_rect().center();
-                }
-                egui::Shape::Vec(v) => {
-                    for x in v {
-                        find_stone(x, pos);
-                    }
-                }
-                _ => {}
-            }
-        }
-        for cs in &out2.shapes {
-            find_stone(&cs.shape, &mut stone_pos);
-        }
-        assert_ne!(stone_pos, egui::Pos2::ZERO);
-
-        for pressed in [true, false] {
-            let mut raw = egui::RawInput::default();
-            raw.events.push(egui::Event::PointerMoved(stone_pos));
-            raw.events.push(egui::Event::PointerButton {
-                pos: stone_pos,
-                button: egui::PointerButton::Primary,
-                pressed,
-                modifiers: egui::Modifiers::NONE,
-            });
-            let mut out = ctx.run_ui(raw, |ui| {
-                app.settings_overlay(ui.ctx(), &pal);
-            });
-            out.textures_delta.clear();
-        }
-        assert_eq!(app.theme_pref, ThemePref::StoneLight);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -2719,7 +2515,6 @@ mod tests {
                         &mut modal,
                         &pal,
                         query,
-                        ThemePref::System,
                         false,
                         false,
                         false,

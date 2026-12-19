@@ -32,7 +32,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::mpsc;
-use theme::{Palette, ThemeKind, ThemePref, setup_fonts, setup_style, syntax_palette};
+use theme::{Palette, setup_fonts, setup_style, syntax_palette};
 
 /// Active top-level page in the window.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -330,12 +330,6 @@ fn run_with_inbox(
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_default();
     let frame = chrome::Frame::pick();
-    // Scripted screenshots always use Graphite dark, so they look the same everywhere.
-    let theme_pref = if scripted {
-        ThemePref::Graphite
-    } else {
-        ThemePref::load()
-    };
     let split_ratio = if scripted {
         code::SPLIT_RATIO_DEFAULT
     } else {
@@ -378,7 +372,6 @@ fn run_with_inbox(
         "approbo",
         opts,
         Box::new(move |cc| {
-            let theme = theme_pref.resolve(cc.egui_ctx.system_theme());
             setup_fonts(&cc.egui_ctx);
             let mut review = review;
             let wake = cc.egui_ctx.clone();
@@ -387,21 +380,12 @@ fn run_with_inbox(
             }
             let wake_risk = cc.egui_ctx.clone();
             review.start_risk(&repo, move || wake_risk.request_repaint());
-            let light_syntax_theme = if scripted {
-                crate::settings::DEFAULT_LIGHT_THEME.to_owned()
-            } else {
-                crate::settings::load_light_theme()
-            };
-            let initial_syntax_theme = match theme {
-                ThemeKind::Graphite => None,
-                ThemeKind::StoneLight => Some(light_syntax_theme.clone()),
-            };
-            let pal = syntax_palette(theme, initial_syntax_theme.as_deref());
+            let pal = syntax_palette(None);
             setup_style(&cc.egui_ctx, pal);
             let ctx = cc.egui_ctx.clone();
             let jobs = hl_jobs(&review.files);
             let hl_left = jobs.len();
-            let rx = spawn_highlighter_with_theme(jobs, initial_syntax_theme, move || {
+            let rx = spawn_highlighter_with_theme(jobs, None, move || {
                 ctx.request_repaint();
             });
             let update = if scripted {
@@ -432,8 +416,6 @@ fn run_with_inbox(
                 tab: Tab::Review,
                 sidebar,
                 drawer: None,
-                theme_pref,
-                theme,
                 pal,
                 expanded_notes: HashSet::new(),
                 hidden_hunk_notes: HashSet::new(),
@@ -457,7 +439,6 @@ fn run_with_inbox(
                 cmd_palette: None,
                 settings: None,
                 syntax_theme_override: None,
-                light_syntax_theme,
                 peek: overlays::PeekState::default(),
                 rail: crate::rail::Rail::default(),
                 ruler_scroll_y: None,
@@ -586,11 +567,7 @@ struct App {
     sidebar: Option<SidebarPane>,
     /// Optional drawer expanded above the footer bar.
     drawer: Option<FooterDrawer>,
-    /// User's theme preference (System default, Graphite, or Stone Light).
-    theme_pref: ThemePref,
-    /// Resolved active mode: Graphite (dark) or Stone Light (light).
-    theme: ThemeKind,
-    /// The window's colors, drawn from the syntax theme `theme` uses.
+    /// The window's colors, drawn from the syntax theme.
     pal: Palette,
     /// Hunks whose single-line context strip is expanded (`(fi, hi)`).
     expanded_notes: HashSet<(usize, usize)>,
@@ -634,10 +611,8 @@ struct App {
     cmd_palette: Option<overlays::CachedPalette>,
     /// Settings modal (`Ctrl+,` / `,`).
     settings: Option<settings::SettingsModal>,
-    /// Syntax theme picked live in the Settings modal (overrides startup theme in dark mode).
+    /// Syntax theme picked live in the Settings modal (overrides the startup theme).
     syntax_theme_override: Option<String>,
-    /// Syntax theme used in Stone Light mode (`[highlight] light_theme`).
-    light_syntax_theme: String,
     /// Unified Peek Definition & Find References popup (`d` / `Ctrl+Click`).
     peek: overlays::PeekState,
     /// The file rail's tree mode and filters.
@@ -785,14 +760,10 @@ impl App {
         self.open_editor_target(crate::nav::EditorTarget { path: abs, line });
     }
 
-    /// The syntax theme to use for highlighting: Graphite uses any live override
-    /// from Settings (or the startup `[highlight] theme`), while Stone Light uses
-    /// `[highlight] light_theme` (default `light-plus`).
+    /// The syntax theme to use for highlighting and the window's colors: the one
+    /// picked in Settings, else `[highlight] theme`.
     pub(super) fn effective_syntax_theme(&self) -> Option<String> {
-        match self.theme {
-            ThemeKind::Graphite => self.syntax_theme_override.clone(),
-            ThemeKind::StoneLight => Some(self.light_syntax_theme.clone()),
-        }
+        self.syntax_theme_override.clone()
     }
 
     /// Re-highlight every open file with the current effective syntax theme.
@@ -809,59 +780,12 @@ impl App {
         });
     }
 
-    /// Switch to `pref` (System, Graphite, or Stone Light), saving it in
-    /// `window.json` and updating visuals + syntax highlighting when the
-    /// resolved palette changes.
-    pub(super) fn set_theme_pref(&mut self, ctx: &egui::Context, pref: ThemePref) {
-        self.theme_pref = pref;
-        if !self.scripted() {
-            pref.save();
-        }
-        let resolved = pref.resolve(ctx.system_theme());
-        self.apply_resolved_theme(ctx, resolved);
-    }
-
-    /// Apply a newly resolved palette if it differs from the current one.
-    fn apply_resolved_theme(&mut self, ctx: &egui::Context, theme: ThemeKind) {
-        if self.theme == theme {
-            return;
-        }
-        self.theme = theme;
-        self.refresh_palette(ctx);
-        self.rehighlight(ctx);
-    }
-
-    /// Recolor the window from the syntax theme now in effect.
-    fn refresh_palette(&mut self, ctx: &egui::Context) {
-        self.pal = syntax_palette(self.theme, self.effective_syntax_theme().as_deref());
-        setup_style(ctx, self.pal);
-    }
-
-    /// Switch between Graphite (dark) and Stone Light (light).
-    pub(super) fn toggle_theme(&mut self, ctx: &egui::Context) {
-        let next = match self.theme {
-            ThemeKind::Graphite => ThemePref::StoneLight,
-            ThemeKind::StoneLight => ThemePref::Graphite,
-        };
-        self.set_theme_pref(ctx, next);
-    }
-
-    /// Apply a newly chosen dark-mode syntax theme immediately.
+    /// Apply a newly chosen syntax theme to the code and the window immediately.
     pub(super) fn set_syntax_theme(&mut self, ctx: &egui::Context, theme: String) {
         self.syntax_theme_override = Some(theme);
-        if self.theme == ThemeKind::Graphite {
-            self.refresh_palette(ctx);
-            self.rehighlight(ctx);
-        }
-    }
-
-    /// Apply a newly chosen light-mode syntax theme immediately.
-    pub(super) fn set_light_syntax_theme(&mut self, ctx: &egui::Context, theme: String) {
-        self.light_syntax_theme = theme;
-        if self.theme == ThemeKind::StoneLight {
-            self.refresh_palette(ctx);
-            self.rehighlight(ctx);
-        }
+        self.pal = syntax_palette(self.syntax_theme_override.as_deref());
+        setup_style(ctx, self.pal);
+        self.rehighlight(ctx);
     }
 
     /// Read the diff again if it changed (watch mode), or now when asked.
@@ -1571,7 +1495,6 @@ impl App {
                     "Horizontal scroll sync disabled.".into()
                 });
             }
-            Command::ToggleTheme => self.toggle_theme(ctx),
             Command::ToggleWhitespace => {
                 self.commit_suggest_edit();
                 self.r.toggle_ignore_ws();
@@ -1777,8 +1700,6 @@ impl App {
             tab: Tab::Review,
             sidebar: Some(SidebarPane::Files),
             drawer: None,
-            theme_pref: ThemePref::default(),
-            theme: ThemeKind::default(),
             pal: Palette::GRAPHITE,
             expanded_notes: HashSet::new(),
             hidden_hunk_notes: HashSet::new(),
@@ -1802,7 +1723,6 @@ impl App {
             cmd_palette: None,
             settings: None,
             syntax_theme_override: None,
-            light_syntax_theme: crate::settings::DEFAULT_LIGHT_THEME.to_owned(),
             peek: overlays::PeekState::default(),
             rail: crate::rail::Rail::default(),
             ruler_scroll_y: None,
@@ -1978,10 +1898,6 @@ impl eframe::App for App {
             b.scrolled(self.diff_scroll.offset);
         }
         let ctx = ui.ctx().clone();
-        if self.theme_pref == ThemePref::System {
-            let resolved = self.theme_pref.resolve(ctx.system_theme());
-            self.apply_resolved_theme(&ctx, resolved);
-        }
         let pal = self.pal;
 
         self.poll_highlighter(&ctx);
@@ -2269,8 +2185,6 @@ mod tests {
             tab: Tab::Review,
             sidebar: Some(SidebarPane::Files),
             drawer: None,
-            theme_pref: ThemePref::default(),
-            theme: ThemeKind::default(),
             pal: Palette::GRAPHITE,
             expanded_notes: HashSet::new(),
             hidden_hunk_notes: HashSet::new(),
@@ -2294,7 +2208,6 @@ mod tests {
             cmd_palette: None,
             settings: None,
             syntax_theme_override: None,
-            light_syntax_theme: crate::settings::DEFAULT_LIGHT_THEME.to_owned(),
             peek: overlays::PeekState::default(),
             rail: crate::rail::Rail::default(),
             ruler_scroll_y: None,
@@ -2351,8 +2264,6 @@ mod tests {
             tab: Tab::Review,
             sidebar: Some(SidebarPane::Files),
             drawer: None,
-            theme_pref: ThemePref::default(),
-            theme: ThemeKind::default(),
             pal: Palette::GRAPHITE,
             expanded_notes: HashSet::new(),
             hidden_hunk_notes: HashSet::new(),
@@ -2376,7 +2287,6 @@ mod tests {
             cmd_palette: None,
             settings: None,
             syntax_theme_override: None,
-            light_syntax_theme: crate::settings::DEFAULT_LIGHT_THEME.to_owned(),
             peek: overlays::PeekState::default(),
             rail: crate::rail::Rail::default(),
             ruler_scroll_y: None,

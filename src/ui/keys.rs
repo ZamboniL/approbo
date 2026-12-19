@@ -65,7 +65,6 @@ pub enum Command {
     ToggleSplit,
     ToggleWrap,
     ToggleSyncScroll,
-    ToggleTheme,
     ToggleWhitespace,
     /// Resize the split divider left or right (`<` / `>`).
     ResizeSplit {
@@ -456,7 +455,6 @@ pub const ACTIONS: &[Action] = {
             C::ToggleWhitespace,
         ),
         action("sync-scroll", "Sync split scrolling", C::ToggleSyncScroll),
-        action("theme", "Light / dark theme", C::ToggleTheme),
         action(
             "split-narrower",
             "Resize split pane narrower",
@@ -1228,7 +1226,6 @@ pub const PALETTE: &[PaletteEntry] = {
             Gui,
             C::ToggleSyncScroll,
         ),
-        entry("View", "Toggle light / dark theme", "", Gui, C::ToggleTheme),
         entry(
             "View",
             "Toggle ignore whitespace changes",
@@ -1504,11 +1501,6 @@ mod tests {
         assert_eq!(hits[0].0.command, Command::ToggleWhitespace);
         let tree = filter_palette("tree", false);
         assert_eq!(tree[0].0.command, Command::ToggleFileTree);
-        assert_eq!(
-            filter_palette("theme", true)[0].0.command,
-            Command::ToggleTheme
-        );
-        assert!(filter_palette("theme", false).is_empty());
         assert_eq!(
             filter_palette("sync", true)[0].0.command,
             Command::ToggleSyncScroll

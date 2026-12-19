@@ -176,10 +176,7 @@ fn highlighted_code_job(
     if lang.is_empty() || code.is_empty() {
         return None;
     }
-    let resolved_theme = syntax_theme.map(str::to_owned).or_else(|| {
-        pal.is_light
-            .then(|| crate::settings::DEFAULT_LIGHT_THEME.to_owned())
-    });
+    let resolved_theme = syntax_theme.map(str::to_owned);
     let key = SnippetKey {
         lang: lang.to_owned(),
         code: code.to_owned(),

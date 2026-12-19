@@ -103,10 +103,9 @@ taskbar or dock shows how many (99 at most, then `9+`). The badge goes away
 once every file is decided. The terminal interface has no icon, so
 this is window-only.
 
-In the window, the sun/moon button in the top bar toggles between the dark
-**Graphite** and light **Stone Light** themes and remembers your choice between
-runs. Each mode takes its colors from its syntax theme (`theme` for Graphite,
-`light_theme` for Stone Light), so the sidebar, bars and panels match the code.
+The window takes all its colors from your syntax theme
+([`[highlight] theme`](configuration.md#theme)), so the sidebar, bars and
+panels match the code. Pick a light theme for a light window.
 
 ## Messages and rules
 

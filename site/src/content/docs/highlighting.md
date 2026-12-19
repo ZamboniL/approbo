@@ -8,10 +8,10 @@ approbo uses VS Code's TextMate grammars and color themes (through
 built in. Run `approbo langs` to list languages and aliases, or
 `approbo themes` to list themes (the active one is marked with `*`).
 
-Set `theme` and `light_theme` under [`[highlight]`](configuration.md#highlight)
-to pick your syntax themes for dark and light modes. In the window, the theme
-colors the whole interface (sidebar, top and bottom bars, panels and text) to
-match the code; the terminal interface keeps its own colors.
+Set `theme` under [`[highlight]`](configuration.md#highlight) to pick your
+syntax theme. In the window, the theme colors the whole interface (sidebar, top
+and bottom bars, panels and text) to match the code, light or dark; the
+terminal interface keeps its own colors.
 
 ## Add a language or theme
 

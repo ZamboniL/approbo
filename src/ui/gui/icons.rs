@@ -39,12 +39,6 @@ pub(super) enum Icon {
     Columns,
     /// Responsive frame: auto layout.
     AutoLayout,
-    /// Crescent moon: Graphite dark theme.
-    Moon,
-    /// Sun with rays: Stone Light theme.
-    Sun,
-    /// Desktop display: System default theme.
-    Monitor,
     /// Downward chevron: closed dropdown.
     ChevronDown,
     /// Upward chevron: open dropdown.
@@ -77,9 +71,6 @@ impl Icon {
             Self::Rows => '\u{e58a}',        // rows-3
             Self::Columns => '\u{e098}',     // columns-2
             Self::AutoLayout => '\u{e692}',  // panel-left-right-dashed
-            Self::Moon => '\u{e11e}',        // moon
-            Self::Sun => '\u{e178}',         // sun
-            Self::Monitor => '\u{e11d}',     // monitor
             Self::ChevronDown => '\u{e06d}', // chevron-down
             Self::ChevronUp => '\u{e070}',   // chevron-up
             Self::Files => '\u{e0cf}',       // files
@@ -110,7 +101,7 @@ pub(super) fn label(ui: &mut egui::Ui, icon: Icon, color: Color32) -> egui::Resp
 mod tests {
     use super::*;
 
-    const ALL_ICONS: [Icon; 24] = [
+    const ALL_ICONS: [Icon; 21] = [
         Icon::Bubble,
         Icon::Message,
         Icon::Trash,
@@ -127,9 +118,6 @@ mod tests {
         Icon::Rows,
         Icon::Columns,
         Icon::AutoLayout,
-        Icon::Moon,
-        Icon::Sun,
-        Icon::Monitor,
         Icon::ChevronDown,
         Icon::ChevronUp,
         Icon::Files,
