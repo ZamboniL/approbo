@@ -102,6 +102,26 @@ jobs:
       - name: Test
         run: cargo test --locked --no-fail-fast
 
+  # cargo-deny fails on a RustSec advisory against Cargo.lock, a license missing
+  # from deny.toml's allow list, or a crate from outside crates.io. Generating
+  # THIRD-PARTY-LICENSES catches what the release would hit: a license cargo-about
+  # can't find, or grammar notices left behind by a giallo upgrade.
+  deny:
+    name: licenses, advisories
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - name: Install Rust
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+      - uses: taiki-e/install-action@v2.90.14
+        with:
+          tool: cargo-deny@0.22.3,cargo-about@0.9.3
+
+      - name: cargo deny
+        run: cargo deny --locked check
+      - name: THIRD-PARTY-LICENSES
+        run: scripts/third-party-licenses.sh
+
   # Every action must have an entry in .github/workflows/actions.lock, pinned to a
   # commit that still matches its tag. Run `gh actions-lock` to update it.
   lockfile:

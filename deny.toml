@@ -1,0 +1,59 @@
+# cargo-deny: `cargo deny check` runs in CI (the `deny` job in
+# .github/workflows/ci.yml). Docs: https://embarkstudios.github.io/cargo-deny/
+
+[graph]
+# Check every platform a release is built for, not just the host.
+targets = [
+    "x86_64-unknown-linux-gnu",
+    "aarch64-unknown-linux-gnu",
+    "aarch64-apple-darwin",
+    "x86_64-apple-darwin",
+    "x86_64-pc-windows-msvc",
+]
+all-features = true
+
+[advisories]
+# Fails on any RustSec vulnerability, and on unmaintained or unsound crates we
+# depend on directly or through others. Silence one only with a reason:
+# ignore = [{ id = "RUSTSEC-0000-0000", reason = "..." }]
+unmaintained = "all"
+yanked = "deny"
+
+[licenses]
+# Every license here must be compatible with shipping approbo under GPL-3.0 or
+# later. When a crate offers a choice (MIT OR Apache-2.0), one allowed option
+# is enough. A new license fails CI until it's reviewed and added here, and
+# THIRD-PARTY-LICENSES must be regenerated (scripts/third-party-licenses.sh).
+allow = [
+    "0BSD",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "BSL-1.0",
+    # giallo, the syntax highlighter. GPL-3.0 is on EUPL-1.2's compatibility list.
+    "EUPL-1.2",
+    # approbo itself.
+    "GPL-3.0-or-later",
+    "ISC",
+    "MIT",
+    "MPL-2.0",
+    # egui's bundled fonts.
+    "OFL-1.1",
+    "Ubuntu-font-1.0",
+    "Unicode-3.0",
+    "Unlicense",
+    "Zlib",
+]
+confidence-threshold = 0.9
+
+[bans]
+# Duplicate versions come from the window's dependency tree and aren't worth
+# failing CI over.
+multiple-versions = "allow"
+wildcards = "deny"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]

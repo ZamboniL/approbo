@@ -3,5 +3,10 @@ updates:
   # Bumps the actions in .github/workflows and updates actions.lock in the same PR.
   - package-ecosystem: github-actions
     directory: /
+    # cargo-dist generates release.yml and stops a release when the file differs
+    # from what it would generate. Its actions are pinned under
+    # [dist.github-action-commits] in dist-workspace.toml instead.
+    exclude-paths:
+      - .github/workflows/release.yml
     schedule:
       interval: weekly

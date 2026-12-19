@@ -3,42 +3,73 @@ title: "Install"
 slug: docs/install
 ---
 
-You can download a prebuilt binary or build approbo from source with Cargo. Both
-give you a single `approbo` executable with both the desktop window and the terminal
-interface built in.
+You can install a prebuilt binary with a one-line script or Homebrew, or build
+approbo from source with Cargo. Each gives you a single `approbo` executable
+with both the desktop window and the terminal interface built in.
 
 ## Install a prebuilt binary
 
-1. Open the [releases page](https://github.com/ZamboniL/approbo/releases) and
-   download the archive for your platform:
+On Linux and macOS:
 
-   | System | Archive |
-   |---|---|
-   | Linux, x86_64 | `approbo-<version>-x86_64-unknown-linux-gnu.tar.gz` |
-   | Linux, arm64 | `approbo-<version>-aarch64-unknown-linux-gnu.tar.gz` |
-   | macOS, Apple silicon | `approbo-<version>-aarch64-apple-darwin.tar.gz` |
-   | macOS, Intel | `approbo-<version>-x86_64-apple-darwin.tar.gz` |
-   | Windows, x86_64 | `approbo-<version>-x86_64-pc-windows-msvc.zip` |
+```sh
+curl --proto '=https' --tlsv1.2 -LsSf https://github.com/ZamboniL/approbo/releases/latest/download/approbo-installer.sh | sh
+```
 
-   Each archive has a matching `.sha256` file if you want to verify the download.
+On Windows, in PowerShell:
 
-2. Unpack the archive and move `approbo` (`approbo.exe` on Windows) into a
-   folder on your `PATH`.
+```powershell
+powershell -ExecutionPolicy Bypass -c "irm https://github.com/ZamboniL/approbo/releases/latest/download/approbo-installer.ps1 | iex"
+```
 
-3. Check that your shell finds it:
+The script downloads the archive for your platform from the latest release,
+checks its SHA-256 checksum, and puts `approbo` in `~/.cargo/bin`
+(`%USERPROFILE%\.cargo\bin` on Windows), adding that folder to your `PATH` if
+it isn't there yet. Open a new terminal afterwards, then check that your shell
+finds it:
 
-   ```sh
-   approbo --help
-   ```
+```sh
+approbo --help
+```
 
-   The first line of the output is:
+The first line of the output is:
 
-   ```text
-   Review AI-written changes hunk by hunk, and send the review to the agent
-   ```
+```text
+Review AI-written changes hunk by hunk, and send the review to the agent
+```
 
 Later, run `approbo update` (or click **Update Now** in the app) to install new
 releases.
+
+## Install with Homebrew
+
+On macOS and Linux:
+
+```sh
+brew install ZamboniL/tap/approbo
+```
+
+Update it with `brew upgrade approbo`. `approbo update` doesn't replace a copy
+Homebrew installed; it tells you to run `brew upgrade` instead.
+
+## Download an archive
+
+To install by hand, download the archive for your platform from the
+[releases page](https://github.com/ZamboniL/approbo/releases):
+
+| System | Archive |
+|---|---|
+| Linux, x86_64 | `approbo-x86_64-unknown-linux-gnu.tar.gz` |
+| Linux, arm64 | `approbo-aarch64-unknown-linux-gnu.tar.gz` |
+| macOS, Apple silicon | `approbo-aarch64-apple-darwin.tar.gz` |
+| macOS, Intel | `approbo-x86_64-apple-darwin.tar.gz` |
+| Windows, x86_64 | `approbo-x86_64-pc-windows-msvc.zip` |
+
+Each archive has a matching `.sha256` file if you want to verify the download.
+Unpack it and move `approbo` (`approbo.exe` on Windows) into a folder on your
+`PATH`.
+
+Every archive also holds `THIRD-PARTY-LICENSES`, the licenses of the libraries,
+fonts, icons, grammars and themes built into the binary.
 
 ## Install with Cargo
 

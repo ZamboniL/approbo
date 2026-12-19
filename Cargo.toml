@@ -11,8 +11,9 @@ documentation = "https://approbo.app/docs/"
 license = "GPL-3.0-or-later"
 keywords = ["code-review", "git", "diff", "ai", "claude"]
 categories = ["development-tools", "command-line-utilities"]
-# The docs site and the repo tooling aren't needed to build the crate.
-exclude = ["/site", "/.github", "/scripts"]
+# The docs site, the repo tooling and the release config aren't needed to build
+# the crate.
+exclude = ["/site", "/.github", "/scripts", "/licenses", "/about.*", "/deny.toml", "/dist-workspace.toml"]
 
 [dependencies]
 # Already built by clap; strips ANSI/OSC escape sequences from paged diffs.
@@ -34,7 +35,7 @@ ratatui = { version = "0.30", optional = true, default-features = false, feature
 # Already built by giallo; diff search in both interfaces.
 regex = "1.13"
 serde = { version = "1.0.229", features = ["derive"] }
-serde_json = { version = "1.0.154", features = ["preserve_order"] }
+serde_json = { version = "1.0.157", features = ["preserve_order"] }
 similar = "3.2.1"
 sysinfo = { version = "0.40", default-features = false, features = ["system"] }
 tempfile = "3.27.0"
@@ -71,6 +72,10 @@ opt-level = 3
 lto = "thin"
 strip = true
 codegen-units = 4
+
+# What cargo-dist builds the release archives with.
+[profile.dist]
+inherits = "release"
 
 # The tests run the built binary hundreds of times, and unoptimized, each run
 # spends most of its time compiling the packs' regexes and decoding the grammars.

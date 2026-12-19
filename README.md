@@ -18,9 +18,25 @@ It runs as a desktop window or in your terminal.
 
 ## Install
 
-Download the archive for your platform from the
-[releases page](https://github.com/ZamboniL/approbo/releases), unpack it, and
-put `approbo` on your `PATH`. Or, with Rust 1.95 or newer, build it from
+On Linux and macOS:
+
+```sh
+curl --proto '=https' --tlsv1.2 -LsSf https://github.com/ZamboniL/approbo/releases/latest/download/approbo-installer.sh | sh
+```
+
+On Windows, in PowerShell:
+
+```powershell
+powershell -ExecutionPolicy Bypass -c "irm https://github.com/ZamboniL/approbo/releases/latest/download/approbo-installer.ps1 | iex"
+```
+
+Or with Homebrew:
+
+```sh
+brew install ZamboniL/tap/approbo
+```
+
+Or, with Rust 1.95 or newer, build it from
 [crates.io](https://crates.io/crates/approbo) (see
 [Install](https://approbo.app/docs/install/#install-with-cargo)):
 
@@ -28,7 +44,8 @@ put `approbo` on your `PATH`. Or, with Rust 1.95 or newer, build it from
 cargo install approbo
 ```
 
-Later, run `approbo update` to install new releases.
+Later, run `approbo update` (`brew upgrade approbo` for Homebrew) to install
+new releases.
 
 Then run the setup wizard:
 
@@ -68,6 +85,9 @@ how to report a bug, how the code is laid out, and what a pull request needs.
 ## License
 
 approbo is free software under the GNU GPL, version 3 or (at
-your option) any later version. See [LICENSE](LICENSE).
+your option) any later version. See [LICENSE](LICENSE). The release archives
+also include `THIRD-PARTY-LICENSES`, the licenses of the libraries, fonts,
+icons, grammars and themes built into the binary; run
+`scripts/third-party-licenses.sh` to write it yourself.
 
 Copyright (C) 2026 the approbo contributors.

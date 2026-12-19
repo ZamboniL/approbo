@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Report a security vulnerability
+    url: https://github.com/ZamboniL/approbo/security/advisories/new
+    about: Report it privately so it can be fixed before it's public. See SECURITY.md.
+  - name: Documentation
+    url: https://approbo.app/docs/
+    about: Install, setup, keys, configuration and troubleshooting.

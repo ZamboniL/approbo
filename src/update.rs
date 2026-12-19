@@ -420,6 +420,14 @@ pub fn check_latest() -> Result<CheckOutcome, String> {
 /// cargo installed, otherwise by downloading, verifying and extracting the
 /// prebuilt binary. Returns the path of the updated executable.
 pub fn install_release(info: &ReleaseInfo, on_progress: impl Fn(&str)) -> Result<PathBuf, String> {
+    if let Ok(exe) = std::env::current_exe()
+        && is_homebrew_install(&std::fs::canonicalize(&exe).unwrap_or(exe))
+    {
+        return Err(format!(
+            "approbo was installed with Homebrew; run `brew upgrade approbo` to install v{}",
+            info.version
+        ));
+    }
     if std::env::var_os("APPROBO_UPDATE_URL").is_none()
         && let Some(install) = CargoInstall::current()
     {
@@ -439,6 +447,14 @@ pub fn install_release(info: &ReleaseInfo, on_progress: impl Fn(&str)) -> Result
         return install_prebuilt(&release, &on_progress);
     }
     install_prebuilt(info, &on_progress)
+}
+
+/// Whether `exe` is inside a Homebrew keg (`.../Cellar/approbo/<version>/bin`).
+/// Homebrew tracks the files it installed, so replacing one would leave
+/// `brew` believing the old version is installed.
+fn is_homebrew_install(exe: &Path) -> bool {
+    let mut parts = exe.components().map(|c| c.as_os_str());
+    parts.any(|c| c == "Cellar") && parts.next().is_some_and(|c| c == "approbo")
 }
 
 fn record_installed(info: &ReleaseInfo) {
@@ -473,7 +489,7 @@ fn install_prebuilt(info: &ReleaseInfo, on_progress: &dyn Fn(&str)) -> Result<Pa
     };
 
     let (asset_url, sha_url) = resolve_release_urls(&info, target)?;
-    let archive_name = expected_archive_name(&info.tag, target);
+    let archive_name = expected_archive_name(target);
 
     let tmp = tempfile::tempdir().map_err(|e| format!("could not create temp dir: {e}"))?;
     let archive_path = local_archive_path(tmp.path(), target);
@@ -555,13 +571,14 @@ pub fn current_target() -> Option<&'static str> {
     }
 }
 
-fn expected_archive_name(tag: &str, target: &str) -> String {
+/// The archive cargo-dist publishes for `target` (see `dist-workspace.toml`).
+fn expected_archive_name(target: &str) -> String {
     let ext = if target.contains("windows") {
         "zip"
     } else {
         "tar.gz"
     };
-    format!("approbo-{tag}-{target}.{ext}")
+    format!("approbo-{target}.{ext}")
 }
 
 /// Fixed local archive filename inside the temporary directory so untrusted
@@ -623,7 +640,7 @@ fn validate_url(url: &str, require_https: bool) -> Result<(), String> {
 /// the SHA-256 checksum URL is missing or any URL/tag is invalid.
 fn resolve_release_urls(info: &ReleaseInfo, target: &str) -> Result<(String, String), String> {
     validate_tag(&info.tag)?;
-    let archive_name = expected_archive_name(&info.tag, target);
+    let archive_name = expected_archive_name(target);
     let asset_url = info.asset_url.clone().unwrap_or_else(|| {
         format!(
             "https://github.com/{REPO}/releases/download/{}/{archive_name}",
@@ -666,7 +683,7 @@ fn parse_release_json(body: &str, target: Option<&str>) -> Result<ReleaseInfo, S
 
     let (mut asset_url, mut sha256_url) = (None, None);
     if let Some(target) = target {
-        let want = expected_archive_name(&tag, target);
+        let want = expected_archive_name(target);
         let want_sha = format!("{want}.sha256");
         if let Some(assets) = v["assets"].as_array() {
             for a in assets {
@@ -1255,15 +1272,15 @@ mod tests {
             "html_url": "https://github.com/ZamboniL/approbo/releases/tag/v0.5.0",
             "assets": [
                 {
-                    "name": "approbo-v0.5.0-x86_64-unknown-linux-gnu.tar.gz",
+                    "name": "approbo-x86_64-unknown-linux-gnu.tar.gz",
                     "browser_download_url": "https://example.test/linux.tar.gz"
                 },
                 {
-                    "name": "approbo-v0.5.0-x86_64-unknown-linux-gnu.tar.gz.sha256",
+                    "name": "approbo-x86_64-unknown-linux-gnu.tar.gz.sha256",
                     "browser_download_url": "https://example.test/linux.tar.gz.sha256"
                 },
                 {
-                    "name": "approbo-v0.5.0-x86_64-pc-windows-msvc.zip",
+                    "name": "approbo-x86_64-pc-windows-msvc.zip",
                     "browser_download_url": "https://example.test/win.zip"
                 }
             ]
@@ -1295,15 +1312,33 @@ mod tests {
         assert_eq!(
             web.asset_url.as_deref(),
             Some(
-                "https://github.com/ZamboniL/approbo/releases/download/v0.5.0/approbo-v0.5.0-x86_64-unknown-linux-gnu.tar.gz"
+                "https://github.com/ZamboniL/approbo/releases/download/v0.5.0/approbo-x86_64-unknown-linux-gnu.tar.gz"
             )
         );
         assert_eq!(
             web.sha256_url.as_deref(),
             Some(
-                "https://github.com/ZamboniL/approbo/releases/download/v0.5.0/approbo-v0.5.0-x86_64-unknown-linux-gnu.tar.gz.sha256"
+                "https://github.com/ZamboniL/approbo/releases/download/v0.5.0/approbo-x86_64-unknown-linux-gnu.tar.gz.sha256"
             )
         );
+    }
+
+    #[test]
+    fn recognizes_homebrew_kegs() {
+        for keg in [
+            "/opt/homebrew/Cellar/approbo/0.8.0/bin/approbo",
+            "/usr/local/Cellar/approbo/0.8.0/bin/approbo",
+            "/home/linuxbrew/.linuxbrew/Cellar/approbo/0.8.0/bin/approbo",
+        ] {
+            assert!(is_homebrew_install(Path::new(keg)), "{keg}");
+        }
+        for other in [
+            "/home/me/.cargo/bin/approbo",
+            "/opt/homebrew/Cellar/other/1.0/bin/approbo",
+            "/srv/Cellar-approbo/bin/approbo",
+        ] {
+            assert!(!is_homebrew_install(Path::new(other)), "{other}");
+        }
     }
 
     #[test]
@@ -1327,7 +1362,7 @@ mod tests {
         let hash = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
         assert_eq!(
             parse_sha256_file(&format!(
-                "{hash}  approbo-v0.5.0-x86_64-unknown-linux-gnu.tar.gz\n"
+                "{hash}  approbo-x86_64-unknown-linux-gnu.tar.gz\n"
             ))
             .as_deref(),
             Some(hash)
@@ -1497,7 +1532,7 @@ mod tests {
         let bad_asset = r#"{
             "tag_name": "v0.5.0",
             "assets": [{
-                "name": "approbo-v0.5.0-x86_64-unknown-linux-gnu.tar.gz",
+                "name": "approbo-x86_64-unknown-linux-gnu.tar.gz",
                 "browser_download_url": "file:///etc/passwd"
             }]
         }"#;

@@ -368,7 +368,8 @@ enum Command {
     ///
     /// Downloads the prebuilt binary from GitHub Releases and verifies its
     /// checksum. A copy installed with `cargo install approbo` checks crates.io
-    /// instead and builds the new version with cargo, with the same features.
+    /// instead and builds the new version with cargo, with the same features. A
+    /// copy installed with Homebrew is left alone: run `brew upgrade approbo`.
     Update(commands::update::UpdateArgs),
     /// Print shell completion script
     Completions {

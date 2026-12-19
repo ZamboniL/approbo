@@ -1,0 +1,9 @@
+# Steps cargo-dist adds to each build job in release.yml, before it builds.
+# Writes THIRD-PARTY-LICENSES, which dist-workspace.toml packs into every archive.
+- name: Install cargo-about
+  uses: taiki-e/install-action@v2.90.14
+  with:
+    tool: cargo-about@0.9.3
+- name: Write THIRD-PARTY-LICENSES
+  shell: bash
+  run: scripts/third-party-licenses.sh

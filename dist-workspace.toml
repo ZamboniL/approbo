@@ -1,0 +1,51 @@
+# cargo-dist builds the release archives and installers and generates
+# .github/workflows/release.yml from this file. After changing it (or upgrading
+# dist), run `dist generate`, then `gh actions-lock` to record any action it adds in
+# .github/workflows/actions.lock. Changes to the release jobs go in the files
+# referenced below, not in release.yml. Docs: https://opensource.axo.dev/cargo-dist/
+
+[workspace]
+members = ["cargo:."]
+
+[dist]
+cargo-dist-version = "0.34.0"
+ci = "github"
+targets = [
+    "x86_64-unknown-linux-gnu",
+    "aarch64-unknown-linux-gnu",
+    "aarch64-apple-darwin",
+    "x86_64-apple-darwin",
+    "x86_64-pc-windows-msvc",
+]
+# curl | sh, PowerShell one-liner, and a formula in ZamboniL/homebrew-tap.
+installers = ["shell", "powershell", "homebrew"]
+tap = "ZamboniL/homebrew-tap"
+formula = "approbo"
+install-path = "CARGO_HOME"
+install-updater = false
+# .tar.gz rather than dist's default .tar.xz: `approbo update` unpacks .tar.gz.
+unix-archive = ".tar.gz"
+windows-archive = ".zip"
+checksum = "sha256"
+include = ["CONTRIBUTING.md", "THIRD-PARTY-LICENSES"]
+# Writes THIRD-PARTY-LICENSES before each build (.github/build-setup.yml).
+github-build-setup = "../build-setup.yml"
+publish-jobs = ["homebrew", "./publish-crates"]
+# The dist-built archives are what get tested; a pull request doesn't need a
+# dry-run release on top of CI.
+pr-run-mode = "skip"
+
+[dist.github-custom-runners]
+# The oldest supported Ubuntu, so the binary runs on older glibc.
+x86_64-unknown-linux-gnu = "ubuntu-22.04"
+aarch64-unknown-linux-gnu = "ubuntu-22.04-arm"
+aarch64-apple-darwin = "macos-latest"
+x86_64-apple-darwin = "macos-latest"
+x86_64-pc-windows-msvc = "windows-latest"
+
+# The lockfile check in CI needs an exact version for every action, and dist
+# only names the major one (actions/checkout@v6).
+[dist.github-action-commits]
+"actions/checkout" = "v6.1.0"
+"actions/upload-artifact" = "v7.0.2"
+"actions/download-artifact" = "v8.0.2"

@@ -7,18 +7,23 @@ keep it that way, and what a pull request needs. How to use approbo is in the
 
 ## Reporting a bug
 
-Open a GitHub issue with:
+[Open an issue](https://github.com/ZamboniL/approbo/issues/new/choose) with the
+bug report form. It asks for:
 
-- what you ran, what happened, and what you expected instead;
-- the approbo version or commit, your OS (and whether it's WSL2), X11 or Wayland,
-  and which interface you used (`--gui` or `--tui`);
-- how approbo started: by hand (`approbo`, `--staged`, a range) or from the Claude
-  Code hook. For hook problems, include the `hooks` section of your
-  `settings.json`;
+- what you ran, what happened, and what you expected instead, with a small
+  repository or diff that shows it if you can make one;
+- the output of `approbo doctor`, run in the repository where it happens (it
+  includes the approbo version);
+- your platform (OS, and whether it's WSL2, X11 or Wayland) and which interface
+  you used (`--gui` or `--tui`);
+- how approbo started: by hand, or from an agent's hook. For hook problems,
+  the agent's version (`claude --version`) and the `hooks` section of its
+  settings;
 - for highlighting problems, the file's language (`approbo lang FILE`), any
-  warnings `approbo langs` prints for it, and the extension the grammar came from;
-- a small repository that shows the problem, if you can make one. A diff that
-  breaks approbo is often enough on its own.
+  warnings `approbo langs` prints for it, and the extension the grammar came from.
+
+For a security problem, don't open an issue: report it privately as
+[SECURITY.md](SECURITY.md) describes.
 
 ## Before you start on a change
 
@@ -265,24 +270,74 @@ internal link or anchor. Vercel builds and publishes the site from `site/`.
 
 ## Releasing
 
-For maintainers: draft a GitHub release on `main` with a tag like `v0.6.0`,
-write the release notes, and publish it.
+[cargo-dist](https://opensource.axo.dev/cargo-dist/) builds the releases. Its
+settings are in [`dist-workspace.toml`](dist-workspace.toml), and it generates
+[`.github/workflows/release.yml`](.github/workflows/release.yml) from them. Don't
+edit `release.yml` by hand: change `dist-workspace.toml` or the files it points
+to, then run `dist generate` and `gh actions-lock`.
 
-[`.github/workflows/release.yml`](.github/workflows/release.yml) runs on release
-publish. It builds `approbo` for Linux (x86_64, aarch64), macOS (Apple silicon,
-Intel) and Windows (x86_64), attaches a `.tar.gz` for each (a `.zip` on Windows)
-and its SHA-256 checksum to the release, publishes the crate to crates.io, and
-commits the new version in `Cargo.toml` and `Cargo.lock` to `main`. Prereleases
-skip the last two. The build also writes the tag's version into `Cargo.toml`
-and `Cargo.lock`, so the released binaries report the new version immediately.
+For maintainers, to release `0.8.0`:
 
-The crates.io step uses
-[Trusted Publishing](https://crates.io/docs/trusted-publishing), so no token is
-stored in the repository. crates.io must trust the workflow: in the crate's
-Settings on crates.io, under Trusted Publishing, add the repository owner
-`ZamboniL`, the repository `approbo` and the workflow file `release.yml`. If a
-release fails there after the GitHub assets are up, rerun the failed job; a
-version that already reached crates.io is skipped.
+1. Set `version = "0.8.0"` in `Cargo.toml`, run `cargo check` so `Cargo.lock`
+   follows, and commit both to `main`.
+2. Tag that commit and push the tag:
+
+   ```sh
+   git tag v0.8.0
+   git push origin v0.8.0
+   ```
+
+3. When the workflow finishes, edit the GitHub release it created and add the
+   release notes above the install instructions dist writes.
+
+The workflow stops if the tag doesn't match the version in `Cargo.toml`. It
+builds `approbo` for Linux (x86_64, aarch64), macOS (Apple silicon, Intel) and
+Windows (x86_64), and creates the release with:
+
+- a `.tar.gz` for each platform (a `.zip` on Windows) and its SHA-256 checksum,
+  each archive holding `THIRD-PARTY-LICENSES` (written by
+  [`scripts/third-party-licenses.sh`](scripts/third-party-licenses.sh))
+- `approbo-installer.sh` and `approbo-installer.ps1`, the `curl | sh` and
+  PowerShell installers
+- `approbo.rb`, the Homebrew formula, which it also commits to
+  [`ZamboniL/homebrew-tap`](https://github.com/ZamboniL/homebrew-tap)
+
+Then it publishes the crate to crates.io
+([`publish-crates.yml`](.github/workflows/publish-crates.yml)). A tag with a
+prerelease suffix (`v0.8.0-rc.1`) is marked as a prerelease and skips Homebrew
+and crates.io.
+
+The release needs two things set up once:
+
+- **crates.io** uses
+  [Trusted Publishing](https://crates.io/docs/trusted-publishing), so no token
+  is stored in the repository. In the crate's Settings on crates.io, under
+  Trusted Publishing, add the repository owner `ZamboniL`, the repository
+  `approbo` and the workflow file `release.yml`. If a release fails there after
+  the GitHub assets are up, rerun the failed job; a version that already reached
+  crates.io is skipped.
+- **Homebrew** needs the `ZamboniL/homebrew-tap` repository and a
+  `HOMEBREW_TAP_TOKEN` secret in this repository: a fine-grained token with
+  read and write access to the tap's contents.
+
+## Licenses of dependencies
+
+The `deny` job in CI runs [cargo-deny](https://embarkstudios.github.io/cargo-deny/)
+with [`deny.toml`](deny.toml). It fails when:
+
+- a RustSec advisory covers a crate in `Cargo.lock`. Update the crate; if
+  there's no fix, add the advisory to `ignore` in `deny.toml` with a reason.
+- a dependency's license isn't in the `allow` list. Check that it's compatible
+  with GPL-3.0-or-later before adding it there and to `accepted` in
+  [`about.toml`](about.toml).
+
+The same job runs `scripts/third-party-licenses.sh`, which needs `cargo-about`
+and `jq`. Besides the crates, it adds the notices of the fonts, icons, grammars
+and themes compiled into the binary. The grammar and theme notices are copied
+into [`licenses/`](licenses/) for one giallo version, so after upgrading giallo
+the script fails until you refresh them as
+[`licenses/README.md`](licenses/README.md) describes. A new bundled font or icon
+set needs its notice added to the script.
 
 ## License
 

@@ -1,0 +1,31 @@
+THIRD-PARTY SOFTWARE NOTICES
+
+approbo is licensed under the GNU General Public License, version 3 or later
+(see LICENSE). The approbo binary also contains the third-party software listed
+below, each under its own license.
+
+Part 1 lists the Rust crates compiled into the binary, approbo itself
+included, grouped by license.
+Part 2 lists the fonts, icons, grammars and themes bundled into it.
+
+================================================================================
+PART 1: RUST CRATES
+================================================================================
+
+Overview of licenses:
+{{#each overview}}
+  - {{{name}}} ({{count}})
+{{/each}}
+{{#each licenses}}
+
+================================================================================
+{{{name}}} ({{{id}}})
+
+Used by:
+{{#each used_by}}
+  - {{{crate.name}}} {{{crate.version}}}{{#if crate.repository}} <{{{crate.repository}}}>{{/if}}
+{{/each}}
+--------------------------------------------------------------------------------
+
+{{{text}}}
+{{/each}}

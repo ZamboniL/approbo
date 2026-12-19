@@ -1,0 +1,95 @@
+name: Bug report
+description: approbo did something wrong, crashed, or didn't open.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. For a security problem, don't open an issue: use
+        [private vulnerability reporting](https://github.com/ZamboniL/approbo/security/advisories/new) instead.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you ran, what happened, and what you expected instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: |
+        A small repository or a diff that shows the problem helps most. For
+        highlighting problems, include the file's language (`approbo lang FILE`)
+        and any warnings `approbo langs` prints for it.
+      placeholder: |
+        1. git init, then change a file...
+        2. run `approbo --tui`
+        3. ...
+    validations:
+      required: true
+  - type: textarea
+    id: doctor
+    attributes:
+      label: Output of `approbo doctor`
+      description: Run it in the repository where the problem happens. It includes the approbo version. Paths in it may show your username; edit them out if you like.
+      render: text
+    validations:
+      required: true
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Platform
+      options:
+        - Linux (X11)
+        - Linux (Wayland)
+        - WSL2
+        - macOS (Apple silicon)
+        - macOS (Intel)
+        - Windows
+        - Other (say below)
+    validations:
+      required: true
+  - type: input
+    id: platform-details
+    attributes:
+      label: OS version and terminal
+      description: e.g. Ubuntu 24.04 in GNOME Terminal, macOS 15.2 in iTerm2, Windows 11 in Windows Terminal.
+  - type: dropdown
+    id: interface
+    attributes:
+      label: Interface
+      options:
+        - Window (--gui)
+        - Terminal (--tui)
+        - Both
+    validations:
+      required: true
+  - type: dropdown
+    id: started
+    attributes:
+      label: How approbo started
+      options:
+        - By hand (approbo, --staged, a range...)
+        - From a Claude Code hook
+        - From a Codex hook
+        - From an Antigravity hook
+        - Other (say below)
+    validations:
+      required: true
+  - type: input
+    id: agent-version
+    attributes:
+      label: Agent version
+      description: If an agent started it, the agent's version, e.g. the output of `claude --version` or `codex --version`.
+  - type: textarea
+    id: hooks
+    attributes:
+      label: Hook configuration
+      description: For hook problems, the `hooks` section of your agent's settings (for Claude Code, `settings.json`).
+      render: json
+  - type: textarea
+    id: more
+    attributes:
+      label: Anything else
+      description: Screenshots, logs, or what you've already tried.

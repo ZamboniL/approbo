@@ -5,7 +5,9 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
-/// `owner/repo@version`, lowercased, for each `uses:` in `text`.
+/// `owner/repo@version`, lowercased, for each `uses:` in `text`. A reusable
+/// workflow from this repository (`./...`, or `$/...` for the same commit)
+/// isn't an action, so it isn't locked.
 fn uses(text: &str) -> BTreeSet<String> {
     text.lines()
         .filter_map(|l| {
@@ -17,7 +19,7 @@ fn uses(text: &str) -> BTreeSet<String> {
                 .unwrap_or(u)
                 .trim()
                 .trim_matches(['\'', '"']);
-            Some(u.to_ascii_lowercase())
+            (!u.starts_with("./") && !u.starts_with("$/")).then(|| u.to_ascii_lowercase())
         })
         .collect()
 }
@@ -39,7 +41,7 @@ fn locked(text: &str) -> Vec<(String, BTreeSet<String>)> {
             if let Some((_, set)) = out.last_mut() {
                 set.insert(item.trim_matches('\'').to_ascii_lowercase());
             }
-        } else if let Some(path) = t.strip_suffix(':') {
+        } else if let Some(path) = t.strip_suffix(':').or_else(|| t.strip_suffix(": []")) {
             out.push((path.trim_matches('\'').to_owned(), BTreeSet::new()));
         }
     }
