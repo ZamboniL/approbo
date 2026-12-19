@@ -64,8 +64,18 @@ pub(crate) fn reload(
         crate::git::Source::Session { id } => crate::hook_session::load_diffs(id, false, None)
             .map(|(_, f)| f)
             .unwrap_or_default(),
-        _ => crate::diff::load(repo, &r.source, None)?,
+        _ => match crate::diff::load(repo, &r.source, None) {
+            Ok(files) => files,
+            Err(e) => {
+                return if w.failed() || now {
+                    Err(e.into())
+                } else {
+                    Ok(None)
+                };
+            }
+        },
     };
+    w.loaded();
     let files: Vec<_> = raw_files
         .into_iter()
         .filter(|f| w.wants(&f.path, f.old_path.as_deref()))

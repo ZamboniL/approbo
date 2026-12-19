@@ -3,11 +3,13 @@
 
 use crate::harness::*;
 
-/// Drain watch-mode reloads until `wait_reload` times out, returning the settled state.
+/// Drain watch-mode reloads until `wait_reload` times out, returning the settled
+/// state. A write empties the file before filling it, so the first reload after
+/// one can catch it in between.
 fn settle_reload(r: &mut Review) -> Shown {
     let mut last = r.expect("reload");
+    r.send(json!({ "do": "wait_reload", "timeout_ms": 300 }));
     loop {
-        r.send(json!({ "do": "wait_reload", "timeout_ms": 300 }));
         let v = r.next().unwrap();
         if v["event"] == "timeout" {
             return last;
@@ -51,7 +53,7 @@ fn watch_starts_empty_and_waits() {
     let s = r.open().unwrap();
     assert!(s.files().is_empty());
     w.write("a.txt", "a2\n");
-    let s = r.expect("reload");
+    let s = settle_reload(&mut r);
     assert_eq!(s.changes("a.txt"), ["-a", "+a2"]);
     r.quit();
     r.finish();
@@ -83,7 +85,7 @@ fn watch_drops_files_that_go_back_to_the_base() {
     let mut r = w.review(&["--watch"]);
     assert_eq!(r.open().unwrap().files(), ["a.txt", "b.txt"]);
     w.write("a.txt", "a\n");
-    let s = r.expect("reload");
+    let s = settle_reload(&mut r);
     assert_eq!(s.files(), ["b.txt"]);
     r.quit();
     r.finish();

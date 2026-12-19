@@ -50,7 +50,13 @@ pub struct Watch {
     pub pathspec: Vec<String>,
     /// Rename targets currently under review (matched via `old_path`).
     tracked: HashSet<String>,
+    /// Reloads that failed in a row since the last one that worked.
+    failures: u32,
 }
+
+/// Failed reloads in a row before watch mode reports one. A file the agent is in
+/// the middle of writing can't be read, and the next look usually can.
+const QUIET_FAILURES: u32 = 3;
 
 impl Watch {
     /// Watch what `source` shows in `repo`, limited to `only` and `pathspec`.
@@ -69,6 +75,7 @@ impl Watch {
             only,
             pathspec,
             tracked: HashSet::new(),
+            failures: 0,
         };
         w.last = w.print(source);
         w
@@ -86,6 +93,7 @@ impl Watch {
             only,
             pathspec,
             tracked: HashSet::new(),
+            failures: 0,
         }
     }
 
@@ -207,6 +215,20 @@ impl Watch {
         self.last = self.print(source);
     }
 
+    /// The reload after the last look worked.
+    pub fn loaded(&mut self) {
+        self.failures = 0;
+    }
+
+    /// The reload after the last look failed: the next look reloads again, even if
+    /// nothing changed since. Returns whether it has failed often enough in a row
+    /// to report.
+    pub fn failed(&mut self) -> bool {
+        self.last = None;
+        self.failures += 1;
+        self.failures >= QUIET_FAILURES
+    }
+
     fn matches_pathspec(&self, path: &str) -> bool {
         self.pathspec.is_empty()
             || self.pathspec.iter().any(|w| {
@@ -268,6 +290,30 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_reload_is_retried_and_reported_only_when_it_persists() {
+        let dir = testutil::repo("watch-failed");
+        std::fs::write(dir.join("a.txt"), "one\n").unwrap();
+        let mut w = Watch::new(&dir, &Source::Worktree, None, Vec::new());
+        std::fs::write(dir.join("a.txt"), "two\n").unwrap();
+        w.next = Instant::now();
+        assert!(w.changed(&Source::Worktree));
+        assert!(!w.failed());
+        w.next = Instant::now();
+        assert!(w.changed(&Source::Worktree));
+        assert!(!w.failed());
+        w.next = Instant::now();
+        assert!(w.changed(&Source::Worktree));
+        assert!(w.failed());
+        w.next = Instant::now();
+        assert!(w.changed(&Source::Worktree));
+        w.loaded();
+        w.next = Instant::now();
+        assert!(!w.changed(&Source::Worktree));
+        assert!(!w.failed());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn filters_like_the_review() {
         let w = Watch {
             repo: PathBuf::new(),
@@ -277,6 +323,7 @@ mod tests {
             only: Some(["src/a.rs".to_owned()].into()),
             pathspec: vec!["src/".into()],
             tracked: HashSet::new(),
+            failures: 0,
         };
         assert!(w.wants("src/a.rs", None));
         assert!(!w.wants("src/b.rs", None));

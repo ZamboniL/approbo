@@ -15,7 +15,9 @@
 //! - `{"do":"general","note":T}`: the message to the agent.
 //! - `{"do":"commit"}`: ask the agent to commit.
 //! - `{"do":"reload"}`: read the diff again now (Ctrl+R).
-//! - `{"do":"wait_reload","timeout_ms":N}`: wait for watch mode to reload.
+//! - `{"do":"wait_reload","timeout_ms":N}`: wait until watch mode has gone `N`
+//!   ms without reloading, then write a `timeout` state. Reloads meanwhile are
+//!   written as usual and start the wait over.
 //! - `{"do":"sync"}`: write a `synced` state, once every command before it is done.
 //! - `{"do":"peek","symbol":S,"file":F,"tab":T,"select":N}`: the Peek popup (`d`),
 //!   driven as the interfaces drive it, once its search is done. `file` is the file
@@ -220,7 +222,7 @@ pub fn run(
     };
     run.emit("open", &review, json!({}));
     let mut idle = Instant::now();
-    let mut waiting: Option<Instant> = None;
+    let mut waiting: Option<(Instant, Duration)> = None;
     let mut queue: std::collections::VecDeque<Value> = Default::default();
     let mut poll_ms = 1u64;
     loop {
@@ -228,13 +230,15 @@ pub fn run(
         match reload(&repo, &mut review, &mut drafts, false) {
             Ok(Some(msg)) => {
                 run.emit("reload", &review, json!({ "message": msg }));
-                waiting = None;
+                if let Some((until, quiet)) = waiting.as_mut() {
+                    *until = Instant::now() + *quiet;
+                }
                 poll_ms = 1;
             }
             Ok(None) => {}
             Err(e) => run.emit("error", &review, json!({ "error": e })),
         }
-        if let Some(until) = waiting {
+        if let Some((until, _)) = waiting {
             if Instant::now() > until {
                 run.emit("timeout", &review, json!({}));
                 waiting = None;
@@ -349,8 +353,8 @@ pub fn run(
                 Err(e) => run.emit("error", &review, json!({ "error": e })),
             },
             "wait_reload" => {
-                let ms = c["timeout_ms"].as_u64().unwrap_or(10_000);
-                waiting = Some(Instant::now() + Duration::from_millis(ms));
+                let quiet = Duration::from_millis(c["timeout_ms"].as_u64().unwrap_or(10_000));
+                waiting = Some((Instant::now() + quiet, quiet));
             }
             "sync" => run.emit("synced", &review, json!({})),
             "peek" => match peek(&repo, &mut review, &c) {
