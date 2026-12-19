@@ -44,19 +44,19 @@ const commands = [
 					Send the agent back to work.
 				</h1>
 				<p class="lede">
-					Approbo opens when Claude Code finishes a turn and shows you what the agent changed. You
+					Approbo opens when your coding agent finishes a turn and shows you what it changed. You
 					approve, reject, comment on or ask about each hunk, a block of changed lines. Approbo then
 					sends your notes back to the agent as its next prompt, with the code each note is about.
 					It only reads your repository, so it never edits, stages or commits anything.
 				</p>
 				<div class="hero-install">
-					<InstallTabs setupComment="# hooks + skill for Claude Code" />
+					<InstallTabs setupComment="# connects your coding agents" />
 					<div class="hero-links">
 						<a class="more" href={docs('install')}>More ways to install →</a>
 						<a class="more" href={docs('quick-start')}>Quick start →</a>
 					</div>
 					<p class="hero-any">
-						Using Cursor, Codex, Aider or another agent? Run <code>approbo</code> in the repository
+						Using Cursor, Aider or another agent? Run <code>approbo</code> in the repository
 						after it finishes, and your review prints as Markdown you can paste back.{' '}
 						<a href={docs('other-tools')}>Other agents</a>
 					</p>
@@ -94,7 +94,7 @@ const commands = [
 					</div>
 					<div class="index-body">
 						<p>
-							The Claude Code hooks record each file before the agent touches it, plus the exact
+							Approbo's hooks record each file before the agent touches it, plus the exact
 							hunks you have approved since. If the agent runs <code>git add</code> or
 							<code>git commit</code> mid-turn, those lines stay in front of you until you sign off on
 							them.
@@ -155,8 +155,8 @@ const commands = [
 							When the agent comes back with its fixes, the next review pins your earlier rejection
 							above the hunk that answers it, and points out any comment the agent ignored. If you
 							find yourself writing the same note every turn, press <code>!</code> to make it a
-							project rule. Approbo asks the agent to add the rule to <code>CLAUDE.md</code> and
-							follow it from then on.
+							project rule. Approbo asks the agent to add the rule to your project's rules file, such as
+							<code>CLAUDE.md</code> or <code>AGENTS.md</code>, and follow it from then on.
 						</p>
 						<div class="link-row">
 							<a class="more" href={docs('sessions')}>Sessions and turns →</a>
@@ -209,8 +209,8 @@ const commands = [
 				<div class="note-col" data-reveal style="--i: 1">
 					<h3>Works with any agent</h3>
 					<p>
-						Not using Claude Code? Run <code>approbo</code> in any repository with Cursor, Codex,
-						Aider, or hand-written code. Your review prints as Markdown to stdout, ready to
+						Agent not connected? Run <code>approbo</code> in any repository with Cursor, Aider, or
+						hand-written code. Your review prints as Markdown to stdout, ready to
 						paste or pipe.
 					</p>
 				</div>
@@ -239,10 +239,10 @@ const commands = [
 	<section class="final">
 		<div class="wrap final-grid">
 			<div class="final-text" data-reveal>
-				<h2>Install and wire up Claude Code.</h2>
+				<h2>Install and connect your agent.</h2>
 				<p>
-					<code>approbo setup</code> asks your preferred interface, theme, and checks, then installs
-					the session hooks.
+					<code>approbo setup</code> asks your preferred interface, theme, and checks, then connects
+					your coding agents: Claude Code, Codex or Antigravity.
 				</p>
 				<div class="final-cta">
 					<a class="btn btn-solid" href={docs('quick-start')}>Your first review →</a>

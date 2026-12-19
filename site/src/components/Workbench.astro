@@ -598,7 +598,7 @@ import heroShot from '../assets/hero-workbench.png';
 			<div class="wb-sheet" role="dialog" aria-label="Compiled feedback preview">
 				<div class="wb-drawer-bar">
 					<span class="wb-drawer-path">.git/approbo-feedback.md</span>
-					<span class="wb-drawer-sub">Returned to the Claude Code session automatically</span>
+					<span class="wb-drawer-sub">Returned to the agent's session automatically</span>
 					<button type="button" class="wb-drawer-close" data-wb-drawer-close aria-label="Close feedback preview">Close</button>
 				</div>
 				<pre class="wb-drawer-pre"><code data-wb-feedback></code></pre>
@@ -1312,7 +1312,7 @@ import heroShot from '../assets/hero-workbench.png';
 			if (!hasAction && pending === 0) {
 				return commitAfter
 					? '# Code review of your changes\n\nAll 3 hunks approved. Please commit these changes.'
-					: '# All 3 hunks approved.\n# No feedback message is sent — Claude Code finishes its turn cleanly.';
+					: '# All 3 hunks approved.\n# No feedback message is sent — the agent finishes its turn cleanly.';
 			}
 
 			const parts: string[] = [
