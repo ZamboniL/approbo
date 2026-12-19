@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Global per-session state for `approbo hook` and `approbo session`.
 //!
-//! Hook reviews are completely separate from manual `approbo` and `.git/approbo/base.json`.
+//! Hook reviews are completely separate from manual `approbo` and `.git/approbo/approved.json`.
 //! Each agent session has its own directory under `<config_dir>/sessions/<id>/`:
 //!
 //! - `state.json`: metadata, known repos, and the pre-edit baseline of every file the

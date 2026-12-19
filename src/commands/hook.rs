@@ -45,7 +45,7 @@ pub struct HookArgs {
 ///   makes it continue with the feedback as instructions.
 /// - [`Event::End`]: mark the session as ended, so `approbo --session` resumes it.
 ///
-/// Hook reviews are completely separate from manual `approbo` and `.git/approbo/base.json`.
+/// Hook reviews are completely separate from manual `approbo` and `.git/approbo/approved.json`.
 /// Any failure on our side must never wedge the agent, so every error path exits 0 silently.
 pub fn run(agent_name: Option<&str>, flag: Option<Choice>) -> ExitCode {
     let mut input = String::new();

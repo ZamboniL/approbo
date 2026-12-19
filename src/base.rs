@@ -16,7 +16,7 @@
 //! `git gc` may prune it after a couple of weeks. An approval whose content is gone
 //! is dropped the same way.
 
-use crate::git::{self, Entry, Index, Item, Mode, Rev, Status};
+use crate::git::{self, Entry, Item, Mode, Rev, Status};
 use crate::store;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
@@ -141,11 +141,6 @@ pub fn load(repo: &Path) -> git::Result<Base> {
 
 fn load_locked(repo: &Path) -> git::Result<Base> {
     let head = head(repo)?;
-    if let Ok(dir) = file(repo, "") {
-        migrate(repo, &head);
-        // Versions up to 0.6 kept a base commit of their own here.
-        let _ = std::fs::remove_file(dir.join("base.json"));
-    }
     let all: BTreeMap<String, Approval> = read(repo, "approved.json").unwrap_or_default();
     let saved = all.len();
     let approved = holding(repo, &head, all)?;
@@ -224,69 +219,6 @@ pub fn record(repo: &Path, versions: Vec<(String, Option<(Mode, String)>)>) -> g
         }
     }
     write(repo, "approved.json", &approved)
-}
-
-/// What versions before 0.3 kept: a reviewed index in `.git/approbo/index`. Its
-/// differences from HEAD become approvals, and it's removed.
-fn migrate(repo: &Path, head: &str) {
-    let Ok(dir) = file(repo, "") else {
-        return;
-    };
-    let index = dir.join("index");
-    if !index.is_file() {
-        return;
-    }
-    if !head.is_empty()
-        && let Ok(out) = git::run_in(
-            repo,
-            Index::File(&index),
-            &["diff-index", "--cached", "-z", "--no-renames", head],
-        )
-    {
-        // ":<old mode> <new mode> <old oid> <new oid> <status>\0<path>\0"
-        let mut approved = BTreeMap::new();
-        let mut fields = out.split(|b| *b == 0).filter(|f| !f.is_empty());
-        while let (Some(meta), Some(p)) = (fields.next(), fields.next()) {
-            let Some(p) = git::utf8_path(p) else {
-                continue;
-            };
-            let meta = String::from_utf8_lossy(meta);
-            let f: Vec<&str> = meta.trim_start_matches(':').split(' ').collect();
-            let [old_mode, new_mode, old_oid, new_oid, _] = f.as_slice() else {
-                continue;
-            };
-            let zero = |o: &str| o.bytes().all(|b| b == b'0');
-            approved.insert(
-                p,
-                Approval {
-                    base: if zero(old_oid) {
-                        String::new()
-                    } else {
-                        (*old_oid).to_owned()
-                    },
-                    base_mode: if zero(old_oid) {
-                        String::new()
-                    } else {
-                        (*old_mode).to_owned()
-                    },
-                    oid: if zero(new_oid) {
-                        "-".into()
-                    } else {
-                        (*new_oid).to_owned()
-                    },
-                    mode: if zero(new_oid) {
-                        String::new()
-                    } else {
-                        (*new_mode).to_owned()
-                    },
-                },
-            );
-        }
-        let _ = write(repo, "approved.json", &approved);
-    }
-    let _ = std::fs::remove_file(&index);
-    let _ = std::fs::remove_file(dir.join("baseline-head"));
-    let _ = git::run(repo, &["update-ref", "-d", "refs/approbo/baseline"]);
 }
 
 impl Base {
@@ -496,26 +428,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_leftover_base_json_is_ignored_and_removed() {
-        let dir = testutil::repo("base-leftover");
-        std::fs::write(dir.join("a.txt"), "one\n").unwrap();
-        commit(&dir, "c1");
-        let first = head(&dir).unwrap();
-        std::fs::write(dir.join("a.txt"), "two\n").unwrap();
-        commit(&dir, "c2");
-        let old = store::dir(&dir).unwrap().join("base.json");
-        std::fs::create_dir_all(old.parent().unwrap()).unwrap();
-        std::fs::write(
-            &old,
-            format!(r#"{{"commit":"{first}","branch":"refs/heads/main","pending":true}}"#),
-        )
-        .unwrap();
-        assert!(changed(&dir).is_empty());
-        assert!(!old.exists());
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
     fn approvals_last_until_head_changes_the_file() {
         let dir = testutil::repo("base-approved");
         std::fs::write(dir.join("a.txt"), "one\n").unwrap();
@@ -577,45 +489,6 @@ pub(crate) mod tests {
         write(&dir, "approved.json", &approved).unwrap();
         assert_eq!(changed(&dir), ["a.txt"]);
         assert!(approved_paths(&dir).is_empty());
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn the_old_reviewed_index_becomes_approvals() {
-        let dir = testutil::repo("base-migrate");
-        std::fs::write(dir.join("a.txt"), "one\n").unwrap();
-        std::fs::write(dir.join("gone.txt"), "bye\n").unwrap();
-        commit(&dir, "c1");
-        std::fs::write(dir.join("a.txt"), "two\n").unwrap();
-        std::fs::remove_file(dir.join("gone.txt")).unwrap();
-        // What 0.2 left: a reviewed index with a's change and gone's deletion.
-        let index = dir.join(".git/approbo/index");
-        std::fs::create_dir_all(index.parent().unwrap()).unwrap();
-        std::fs::copy(dir.join(".git/index"), &index).unwrap();
-        let env = |args: &[&str]| {
-            let out = std::process::Command::new("git")
-                .arg("-C")
-                .arg(&dir)
-                .env("GIT_INDEX_FILE", &index)
-                .args(args)
-                .output()
-                .unwrap();
-            assert!(out.status.success());
-        };
-        env(&["add", "-A"]);
-        git(&dir, &["update-ref", "refs/approbo/baseline", "HEAD"]);
-        assert!(changed(&dir).is_empty());
-        assert!(!index.exists());
-        assert!(
-            std::process::Command::new("git")
-                .arg("-C")
-                .arg(&dir)
-                .args(["rev-parse", "--verify", "--quiet", "refs/approbo/baseline"])
-                .output()
-                .unwrap()
-                .stdout
-                .is_empty()
-        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
