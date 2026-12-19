@@ -80,19 +80,6 @@ import heroShot from '../assets/hero-workbench.png';
 						</div>
 
 						<div class="wb-topbar-right">
-							<button
-								type="button"
-								class="wb-icon-btn"
-								title="Skip: reset this preview review"
-								aria-label="Skip review"
-								data-wb-reset
-							>
-								<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-									<polygon points="3.5,3.5 10,8 3.5,12.5"></polygon>
-									<line x1="12.5" y1="3.5" x2="12.5" y2="12.5"></line>
-								</svg>
-							</button>
-
 							<button type="button" class="wb-send-btn" data-wb-send title="Send your feedback to the agent (S)">
 								Send review
 							</button>
@@ -121,11 +108,42 @@ import heroShot from '../assets/hero-workbench.png';
 
 				<!-- GUI Review View (left file rail + continuous scrollable diff stream) -->
 				<div class="wb-body" data-wb-gui-review>
+					<nav class="wb-activity" aria-label="Sidebar panes">
+						<span class="wb-act-icon is-active" title="Files">
+							<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" aria-hidden="true">
+								<rect x="5" y="2.5" width="8.5" height="10" rx="1.5"></rect>
+								<path d="M3 5v8a1.5 1.5 0 0 0 1.5 1.5H10"></path>
+							</svg>
+						</span>
+						<span class="wb-act-icon" title="Git">
+							<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" aria-hidden="true">
+								<circle cx="4.5" cy="3.5" r="1.6"></circle>
+								<circle cx="4.5" cy="12.5" r="1.6"></circle>
+								<circle cx="11.5" cy="5.5" r="1.6"></circle>
+								<path d="M4.5 5.1v5.8M11.5 7.1c0 2.6-4.5 2.4-6.6 4"></path>
+							</svg>
+						</span>
+						<span class="wb-act-icon wb-act-settings" title="Settings">
+							<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" aria-hidden="true">
+								<circle cx="8" cy="8" r="2"></circle>
+								<path d="M8 1.8l1.2 1.6 2-.4.6 1.9 1.9.6-.4 2L14.2 8l-1.6 1.2.4 2-1.9.6-.6 1.9-2-.4L8 14.2l-1.2-1.6-2 .4-.6-1.9-1.9-.6.4-2L1.8 8l1.6-1.2-.4-2 1.9-.6.6-1.9 2 .4z"></path>
+							</svg>
+						</span>
+					</nav>
+
 					<aside class="wb-rail" aria-label="Changed files">
 						<div class="wb-rail-head">
 							<span>Files (2)</span>
-							<span data-wb-count>2/3</span>
+							<span class="wb-rail-head-right">
+								<span data-wb-count>2/3</span>
+								<span class="wb-rail-btn">Tree</span>
+							</span>
 						</div>
+						<div class="wb-rail-chips">
+							<span class="wb-rail-btn">Undecided</span>
+							<span class="wb-rail-btn">Flagged</span>
+						</div>
+						<input class="wb-rail-filter" type="text" placeholder="Filter path or glob (e.g. *.rs)…" aria-label="Filter files" data-wb-rail-filter />
 
 						<div class="wb-rail-list">
 							<button type="button" class="wb-file" data-wb-file="cargo">
@@ -200,15 +218,6 @@ import heroShot from '../assets/hero-workbench.png';
 											<button type="button" class="wb-link-act" data-wb-comment-file="cargo">Comment</button>
 										</div>
 									</div>
-
-									<div class="wb-file-note-line is-amber">
-										<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" aria-hidden="true">
-											<polygon points="8,2.5 14,13 2,13"></polygon>
-											<line x1="8" y1="6.5" x2="8" y2="9.5"></line>
-											<circle cx="8" cy="11.3" r="0.85" fill="currentColor" stroke="none"></circle>
-										</svg>
-										<span>dependencies changed: tracing = "0.1"</span>
-									</div>
 								</div>
 
 								<div class="wb-folded-msg is-hidden" data-wb-folded-msg="cargo">
@@ -218,7 +227,7 @@ import heroShot from '../assets/hero-workbench.png';
 								<div class="wb-file-hunks" data-wb-file-hunks="cargo">
 									<div class="wb-hunk" data-wb-hunk="0">
 										<div class="wb-hunk-head">
-											<span class="wb-hunk-idx"></span>
+											<span class="wb-hunk-label"><span class="wb-hunk-idx"></span><span class="wb-suggest">Suggest</span></span>
 											<div class="wb-segbar" role="group" aria-label="Decision for Cargo.toml">
 												<button type="button" class="wb-seg is-approve" data-wb-act="approve" data-hunk="0">Approve</button>
 												<button type="button" class="wb-seg" data-wb-act="reject" data-hunk="0">Reject</button>
@@ -228,6 +237,19 @@ import heroShot from '../assets/hero-workbench.png';
 										</div>
 
 										<div class="wb-note-box is-hidden" data-wb-note="0"></div>
+
+										<button type="button" class="wb-context-strip" data-wb-strip="0" aria-expanded="false">
+											<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round" aria-hidden="true">
+												<rect x="2.5" y="3" width="11" height="7.5" rx="2"></rect>
+												<path d="M5.5 10.5L4.5 13.5l4-3"></path>
+												<circle cx="5.25" cy="6.75" r="0.85" fill="currentColor" stroke="none"></circle>
+												<circle cx="8" cy="6.75" r="0.85" fill="currentColor" stroke="none"></circle>
+												<circle cx="10.75" cy="6.75" r="0.85" fill="currentColor" stroke="none"></circle>
+											</svg>
+											<span class="wb-strip-text">Claude: Add tracing for logging</span>
+											<span class="wb-strip-more" data-wb-strip-label="0">more</span>
+										</button>
+
 										<div class="wb-code" data-wb-code-box="0"></div>
 									</div>
 								</div>
@@ -262,10 +284,12 @@ import heroShot from '../assets/hero-workbench.png';
 								</div>
 
 								<div class="wb-file-hunks" data-wb-file-hunks="limiter">
+									<div class="wb-gap-bar" data-wb-gap-bar><span class="wb-gap-count">18 unchanged lines</span><span class="wb-gap-expand">Expand 18</span></div>
+
 									<!-- Hunk 1/2 -->
 									<div class="wb-hunk is-selected" data-wb-hunk="1">
 										<div class="wb-hunk-head">
-											<span class="wb-hunk-idx">1/2</span>
+											<span class="wb-hunk-label"><span class="wb-hunk-idx">1/2</span><span class="wb-suggest">Suggest</span></span>
 											<div class="wb-segbar" role="group" aria-label="Decision for limiter.rs hunk 1">
 												<button type="button" class="wb-seg" data-wb-act="approve" data-hunk="1">Approve</button>
 												<button type="button" class="wb-seg is-reject" data-wb-act="reject" data-hunk="1">Reject</button>
@@ -291,13 +315,14 @@ import heroShot from '../assets/hero-workbench.png';
 										<div class="wb-code" data-wb-code-box="1"></div>
 									</div>
 
-									<!-- Unchanged gap lines between hunks (shown in Full file view) -->
+									<!-- Unchanged lines between hunks: a bar to expand them, or the lines themselves in Full file view -->
+									<button type="button" class="wb-gap-bar" data-wb-gap-bar data-wb-gap-expand><span class="wb-gap-count">5 unchanged lines</span><span class="wb-gap-expand">Expand 5</span></button>
 									<div class="wb-gap is-hidden" data-wb-gui-gap></div>
 
 									<!-- Hunk 2/2 -->
 									<div class="wb-hunk" data-wb-hunk="2">
 										<div class="wb-hunk-head">
-											<span class="wb-hunk-idx">2/2</span>
+											<span class="wb-hunk-label"><span class="wb-hunk-idx">2/2</span><span class="wb-suggest">Suggest</span></span>
 											<div class="wb-segbar" role="group" aria-label="Decision for limiter.rs hunk 2">
 												<button type="button" class="wb-seg" data-wb-act="approve" data-hunk="2">Approve</button>
 												<button type="button" class="wb-seg" data-wb-act="reject" data-hunk="2">Reject</button>
@@ -322,51 +347,104 @@ import heroShot from '../assets/hero-workbench.png';
 
 										<div class="wb-code" data-wb-code-box="2"></div>
 									</div>
+
+									<div class="wb-gap-bar" data-wb-gap-bar><span class="wb-gap-count">1 unchanged line</span><span class="wb-gap-expand">Expand 1</span></div>
 								</div>
 							</section>
 						</div>
 					</div>
+
+					<div class="wb-ruler" aria-hidden="true">
+						<span class="is-add" style="top: 24%; height: 1.6%"></span>
+						<span class="is-add" style="top: 51%; height: 1.6%"></span>
+						<span class="is-del" style="top: 76%; height: 3%"></span>
+						<span class="is-add" style="top: 79%; height: 7%"></span>
+					</div>
 				</div>
 
-				<!-- GUI Turn Overview (matches native turn.png single-column stacked layout) -->
+				<!-- GUI Turn Overview (matches site/src/content/docs/images/turn.png) -->
 				<div class="wb-turn is-hidden" data-wb-gui-turn>
-					<div class="wb-turn-inner">
-						<div class="wb-turn-head">
-							<div>
-								<h3>Turn overview</h3>
-								<p class="wb-turn-meta">session a7c4e91b · 2 files changed (+6 −2) · <span data-wb-count>2/3</span> decided</p>
-							</div>
-							<span class="wb-status-pill is-amber">edited after last test</span>
-						</div>
+					<nav class="wb-activity" aria-label="Sidebar panes">
+						<span class="wb-act-icon" title="Files">
+							<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" aria-hidden="true">
+								<rect x="5" y="2.5" width="8.5" height="10" rx="1.5"></rect>
+								<path d="M3 5v8a1.5 1.5 0 0 0 1.5 1.5H10"></path>
+							</svg>
+						</span>
+						<span class="wb-act-icon" title="Git">
+							<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" aria-hidden="true">
+								<circle cx="4.5" cy="3.5" r="1.6"></circle>
+								<circle cx="4.5" cy="12.5" r="1.6"></circle>
+								<circle cx="11.5" cy="5.5" r="1.6"></circle>
+								<path d="M4.5 5.1v5.8M11.5 7.1c0 2.6-4.5 2.4-6.6 4"></path>
+							</svg>
+						</span>
+						<span class="wb-act-icon wb-act-settings" title="Settings">
+							<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" aria-hidden="true">
+								<circle cx="8" cy="8" r="2"></circle>
+								<path d="M8 1.8l1.2 1.6 2-.4.6 1.9 1.9.6-.4 2L14.2 8l-1.6 1.2.4 2-1.9.6-.6 1.9-2-.4L8 14.2l-1.2-1.6-2 .4-.6-1.9-1.9-.6.4-2L1.8 8l1.6-1.2-.4-2 1.9-.6.6-1.9 2 .4z"></path>
+							</svg>
+						</span>
+					</nav>
 
-						<div class="wb-turn-stack">
-							<div class="wb-turn-sec">
-								<div class="wb-turn-kicker">What you asked</div>
-								<div class="wb-turn-card">
-									<p>Make the limiter refill in proportion to elapsed time, and add tracing for logging.</p>
+					<div class="wb-turn-scroll">
+						<div class="wb-turn-inner">
+							<div class="wb-turn-head">
+								<h3>Turn overview <span class="wb-turn-session">session a7c4e91b</span></h3>
+								<div class="wb-turn-pills">
+									<span class="wb-status-pill is-amber">1 file(s) edited after the last test</span>
+									<span class="wb-status-pill"><span data-wb-count>2/3</span> hunks decided</span>
 								</div>
 							</div>
 
-							<div class="wb-turn-sec">
-								<div class="wb-turn-kicker">What the agent says it did</div>
-								<div class="wb-turn-card">
-									<p>Refill the limiter in proportion to elapsed time, and add tracing for logging.</p>
-									<p class="wb-turn-sub">4 note(s) from the agent on its hunks and files: {'{'} and {'}'} jump between them</p>
-								</div>
-							</div>
+							<div class="wb-turn-cols">
+								<div class="wb-turn-stack">
+									<div class="wb-turn-sec">
+										<div class="wb-turn-kicker">What you asked</div>
+										<div class="wb-turn-card">
+											<p>Make the limiter refill in proportion to elapsed time, and add tracing for logging.</p>
+										</div>
+									</div>
 
-							<div class="wb-turn-sec">
-								<div class="wb-turn-kicker">Did the agent check its work?</div>
-								<div class="wb-turn-card">
-									<p class="wb-warn-copy">Files were edited after the last passing test: `cargo test`. What you're reviewing hasn't been checked.</p>
-									<p class="wb-pass-line">passed test: cargo test</p>
-								</div>
-							</div>
+									<div class="wb-turn-sec">
+										<div class="wb-turn-kicker">What the agent says it did</div>
+										<div class="wb-turn-card">
+											<p>Refill the limiter in proportion to elapsed time, and add tracing for logging.</p>
+											<ul class="wb-turn-notes">
+												<li><button type="button" data-wb-turn-file="cargo">Add tracing for logging <span class="wb-turn-path">Cargo.toml <span class="wb-turn-arrow">→</span></span></button></li>
+												<li><button type="button" data-wb-turn-file="limiter">Proportional refill for the token bucket <span class="wb-turn-path">src/limiter.rs <span class="wb-turn-arrow">→</span></span></button></li>
+												<li><button type="button" data-wb-turn-file="limiter">Temporary: shows the token count while I tune the rate <span class="wb-turn-path">src/limiter.rs <span class="wb-turn-arrow">→</span></span></button></li>
+												<li><button type="button" data-wb-turn-file="limiter">Refill by elapsed time instead of all at once <span class="wb-turn-path">src/limiter.rs <span class="wb-turn-arrow">→</span></span></button></li>
+											</ul>
+										</div>
+									</div>
 
-							<div class="wb-turn-sec">
-								<div class="wb-turn-kicker">What the agent said</div>
-								<div class="wb-turn-card">
-									<p>The limiter now refills in proportion to the time elapsed since the last refill, and tracing is added to Cargo.toml. I left a temporary println in try_acquire while tuning the refill rate.</p>
+									<div class="wb-turn-sec">
+										<div class="wb-turn-kicker">What the agent said</div>
+										<div class="wb-turn-card">
+											<p>The limiter now refills in proportion to the time elapsed since the last refill, and tracing is added to Cargo.toml. I left a temporary println in try_acquire while tuning the refill rate.</p>
+										</div>
+									</div>
+								</div>
+
+								<div class="wb-turn-stack">
+									<div class="wb-turn-sec">
+										<div class="wb-turn-kicker">Files</div>
+										<div class="wb-turn-card wb-turn-files">
+											<button type="button" data-wb-turn-file="cargo"><span class="wb-turn-fname">Cargo.toml</span> <span class="wb-turn-path">+1 −0 · <span data-wb-turn-decided="cargo">1/1</span> decided <span class="wb-turn-arrow">→</span></span></button>
+											<button type="button" data-wb-turn-file="limiter"><span class="wb-turn-fname is-amber">src/limiter.rs</span> <span class="wb-turn-path">+5 −2 · <span data-wb-turn-decided="limiter">1/2</span> decided · edited after the last check <span class="wb-turn-arrow">→</span></span></button>
+										</div>
+									</div>
+
+									<div class="wb-turn-sec">
+										<div class="wb-turn-kicker">Did the agent check its work?</div>
+										<div class="wb-turn-card">
+											<p class="wb-warn-copy">Files were edited after the last passing test: `cargo test`. What you're reviewing hasn't been checked.</p>
+											<p class="wb-pass-line"><span class="wb-turn-caret">▸</span> passed test: cargo test</p>
+											<p class="wb-turn-edit"><button type="button" data-wb-turn-file="limiter"><span class="is-amber">edited src/limiter.rs</span> <span class="wb-turn-path">not checked after <span class="wb-turn-arrow">→</span></span></button></p>
+											<p class="wb-turn-more">Show everything (2 more)</p>
+										</div>
+									</div>
 								</div>
 							</div>
 						</div>
@@ -435,7 +513,6 @@ import heroShot from '../assets/hero-workbench.png';
 							<span>Commit after</span>
 							<input type="checkbox" data-wb-commit />
 						</label>
-						<button type="button" class="wb-help-btn" data-wb-toggle-keys title="Keyboard shortcuts (?)" aria-label="Keyboard shortcuts">?</button>
 					</div>
 				</div>
 			</div>
@@ -810,7 +887,7 @@ import heroShot from '../assets/hero-workbench.png';
 			HUNKS[2].defaultNotes.ask,
 		];
 		const noteHidden = [false, false, false];
-		const stripExpanded: Record<number, boolean> = { 1: false, 2: false };
+		const stripExpanded: Record<number, boolean> = { 0: false, 1: false, 2: false };
 		const folded: Record<FileKey, boolean> = { cargo: false, limiter: false };
 
 		let mode: 'gui' | 'tui' = 'gui';
@@ -1348,6 +1425,9 @@ import heroShot from '../assets/hero-workbench.png';
 			// Review vs Turn tab
 			guiRev.classList.toggle('is-hidden', tab !== 'review');
 			guiTurn.classList.toggle('is-hidden', tab !== 'turn');
+			const decidedIn = (hs: number[]) => `${hs.filter((h) => decisions[h] !== null).length}/${hs.length}`;
+			root!.querySelector<HTMLElement>('[data-wb-turn-decided="cargo"]')!.textContent = decidedIn([0]);
+			root!.querySelector<HTMLElement>('[data-wb-turn-decided="limiter"]')!.textContent = decidedIn([1, 2]);
 			tuiTurn.classList.toggle('is-hidden', tab !== 'turn');
 			root!.querySelectorAll<HTMLButtonElement>('[data-wb-tab]').forEach((b) => {
 				const on = b.dataset.wbTab === tab;
@@ -1371,6 +1451,7 @@ import heroShot from '../assets/hero-workbench.png';
 				const guiGap = root!.querySelector<HTMLElement>('[data-wb-gui-gap]');
 				if (guiGap) {
 					guiGap.classList.toggle('is-hidden', !fullFile);
+					root!.querySelectorAll<HTMLElement>('[data-wb-gap-bar]').forEach((bar) => bar.classList.toggle('is-hidden', fullFile));
 					if (fullFile && renderedGuiGapSplit !== splitView) {
 						renderedGuiGapSplit = splitView;
 						guiGap.classList.toggle('is-split', splitView);
@@ -1624,6 +1705,32 @@ import heroShot from '../assets/hero-workbench.png';
 			});
 		});
 
+		// The Turn tab's file links lead back into the review, at that file
+		root.querySelectorAll<HTMLButtonElement>('[data-wb-turn-file]').forEach((b) => {
+			b.addEventListener('click', () => {
+				const f = b.dataset.wbTurnFile as FileKey;
+				tab = 'review';
+				activeFile = f;
+				render();
+				scrollToFile(f, true);
+			});
+		});
+
+		// Expanding the unchanged lines between the hunks shows them, as Full file does
+		root.querySelector<HTMLButtonElement>('[data-wb-gap-expand]')?.addEventListener('click', () => {
+			fullFile = true;
+			render();
+		});
+
+		// The rail's filter box narrows the file list by name
+		root.querySelector<HTMLInputElement>('[data-wb-rail-filter]')?.addEventListener('input', (e) => {
+			const q = (e.target as HTMLInputElement).value.trim().toLowerCase();
+			root.querySelectorAll<HTMLElement>('[data-wb-file]').forEach((f) => {
+				const name = f.querySelector('.wb-file-name')?.textContent?.toLowerCase() ?? '';
+				f.classList.toggle('is-hidden', q !== '' && !name.includes(q));
+			});
+		});
+
 		// Skip / Reset icon
 		root.querySelector<HTMLButtonElement>('[data-wb-reset]')?.addEventListener('click', () => {
 			decisions[0] = 'approve';
@@ -1863,10 +1970,14 @@ import heroShot from '../assets/hero-workbench.png';
 		});
 
 		render();
-		// Position GUI diff scroll directly at src/limiter.rs on initial load (matches native-gui-review.png)
+		// Open on the selected hunk just below limiter.rs's pinned header, where the app's
+		// own window opens (site/src/assets/hero-workbench.png)
 		requestAnimationFrame(() => {
 			positionSlider();
-			scrollToFile('limiter', true);
+			const hunk = root.querySelector<HTMLElement>('[data-wb-hunk="1"]');
+			const header = root.querySelector<HTMLElement>('[data-wb-file-sec="limiter"] .wb-file-header');
+			if (hunk && header) guiScroll.scrollTo({ top: hunk.offsetTop - header.offsetHeight - 16 });
+			else scrollToFile('limiter', true);
 		});
 	}
 </script>
