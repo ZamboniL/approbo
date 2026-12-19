@@ -64,7 +64,7 @@ impl Badge {
 /// The app's icon with `count` on a red badge in its corner, or bare when it's zero.
 fn icon(count: usize) -> IconData {
     let mut px = vec![0u8; SIZE * SIZE * 4];
-    // The logo: a rounded square with a V and three colored bars.
+    // The logo: a rounded square with an A and three colored bars.
     fill(&mut px, |x, y| rounded(x, y, 0.0, 14.0), BORDER);
     fill(&mut px, |x, y| rounded(x, y, 1.0, 13.0), BASE);
     logo(&mut px);
@@ -148,10 +148,15 @@ fn block(px: &mut [u8], x: usize, y: usize, size: usize) {
     }
 }
 
-/// The V, and under it the three bars, as in the logo.
+/// The A, and under it the three bars, as in the logo. The A sits left of
+/// center so the badge in the top right corner doesn't cover its apex.
 fn logo(px: &mut [u8]) {
     let thick = 3.4;
-    let strokes = [((11.0, 15.0), (21.0, 43.0)), ((21.0, 43.0), (34.0, 15.0))];
+    let strokes = [
+        ((10.0, 43.0), (22.0, 15.0)),
+        ((22.0, 15.0), (34.0, 43.0)),
+        ((14.0, 35.0), (30.0, 35.0)),
+    ];
     fill(
         px,
         |x, y| strokes.iter().any(|&(a, b)| distance(x, y, a, b) <= thick),

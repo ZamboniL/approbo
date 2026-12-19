@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32">
   <rect x="0.5" y="0.5" width="31" height="31" rx="7" fill="#14171e" stroke="#242936"/>
-  <text x="15.5" y="22.5" text-anchor="middle" fill="#e5e8ef" font-family="Georgia, 'Times New Roman', serif" font-style="italic" font-weight="700" font-size="20">V</text>
+  <text x="15.5" y="22.5" text-anchor="middle" fill="#e5e8ef" font-family="Georgia, 'Times New Roman', serif" font-style="italic" font-weight="700" font-size="20">A</text>
   <rect x="5" y="27" width="11" height="2" rx="1" fill="#4fc88d"/>
   <rect x="17" y="27" width="6" height="2" rx="1" fill="#eb6e7a"/>
   <rect x="24" y="27" width="3" height="2" rx="1" fill="#e2b354"/>
