@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! `verdict note` and `verdict notes`: the agent explains its changes to the
+//! `approbo note` and `approbo notes`: the agent explains its changes to the
 //! reviewer, and either side reads what the other wrote.
 
 use crate::notes::{self, Note, NoteFile};
@@ -16,7 +16,7 @@ pub enum Confidence {
     High,
 }
 
-/// Options for `verdict note`.
+/// Options for `approbo note`.
 #[derive(Args, Debug)]
 #[command(
     about = "Explain a change to the reviewer, next to the hunk it's about",
@@ -24,10 +24,10 @@ pub enum Confidence {
 To answer a question from the reviewer's last review, write the answer as a note on
 the same lines: it shows right under the question in the next review.
 
-Notes are kept in .git/verdict/notes.json until a review that shows them is
-submitted. `verdict notes` lists them.
+Notes are kept in .git/approbo/notes.json until a review that shows them is
+submitted. `approbo notes` lists them.
 
-Inside an agent session (or with VERDICT_SESSION set), each note, tour step and
+Inside an agent session (or with APPROBO_SESSION set), each note, tour step and
 summary is filed under that session, and only its review shows them, so
 parallel sessions in one repository don't see each other's notes."
 )]
@@ -35,8 +35,8 @@ pub struct NoteArgs {
     /// Reason shown after the summary
     #[arg(long, visible_alias = "rationale", value_name = "TEXT")]
     pub why: Option<String>,
-    /// Author name (defaults to $VERDICT_AUTHOR, or Claude inside Claude Code)
-    #[arg(long, env = "VERDICT_AUTHOR", value_name = "NAME")]
+    /// Author name (defaults to $APPROBO_AUTHOR, or Claude inside Claude Code)
+    #[arg(long, value_name = "NAME")]
     pub author: Option<String>,
     /// Confidence level
     #[arg(long, value_enum)]
@@ -64,7 +64,7 @@ pub struct NoteArgs {
     pub pos: Vec<String>,
 }
 
-/// Options for `verdict notes`.
+/// Options for `approbo notes`.
 #[derive(Args, Debug)]
 #[command(
     about = "List or clear notes from the agent or reviewer",
@@ -103,11 +103,11 @@ fn default_author() -> String {
 }
 
 fn fail(e: impl std::fmt::Display) -> ExitCode {
-    eprintln!("verdict note: {e}");
+    eprintln!("approbo note: {e}");
     ExitCode::FAILURE
 }
 
-/// `verdict note ...`.
+/// `approbo note ...`.
 pub fn note(args: NoteArgs) -> ExitCode {
     match note_inner(args) {
         Ok(msg) => {
@@ -122,6 +122,7 @@ fn note_inner(args: NoteArgs) -> Result<String, String> {
     let why = args.why.unwrap_or_default();
     let author = args
         .author
+        .or_else(|| std::env::var("APPROBO_AUTHOR").ok())
         .filter(|a| !a.trim().is_empty())
         .unwrap_or_else(default_author);
     let confidence = args
@@ -147,12 +148,12 @@ fn note_inner(args: NoteArgs) -> Result<String, String> {
                     all.add_tour(step);
                 }
             })?;
-            return Ok(format!("verdict: added {n} tour step(s)"));
+            return Ok(format!("approbo: added {n} tour step(s)"));
         }
         let batch = parse_note_batch(&text, &author, &session)?;
         let n = batch.count();
         notes::update(&repo, |all| all.merge(batch))?;
-        return Ok(format!("verdict: added {n} note(s)"));
+        return Ok(format!("approbo: added {n} note(s)"));
     }
     if args.summary {
         let text = args.pos.join(" ");
@@ -160,19 +161,19 @@ fn note_inner(args: NoteArgs) -> Result<String, String> {
             return Err("--summary needs the summary text".into());
         }
         notes::update(&repo, |n| n.set_summary(&session, &text))?;
-        return Ok("verdict: summary saved".into());
+        return Ok("approbo: summary saved".into());
     }
     let Some((target, rest)) = args.pos.split_first() else {
-        return Err("which file? see `verdict note --help`".into());
+        return Err("which file? see `approbo note --help`".into());
     };
     let summary = rest.join(" ");
     if summary.trim().is_empty() {
-        return Err("write the note after the file: verdict note PATH:LINE \"why\"".into());
+        return Err("write the note after the file: approbo note PATH:LINE \"why\"".into());
     }
     let (path, lines) = notes::parse_target(&repo, &cwd, target)?;
     if args.file {
         notes::update(&repo, |n| n.set_file_summary(&path, &summary))?;
-        return Ok(format!("verdict: summary of {path} saved"));
+        return Ok(format!("approbo: summary of {path} saved"));
     }
     if args.tour {
         let step = notes::TourStep {
@@ -191,7 +192,7 @@ fn note_inner(args: NoteArgs) -> Result<String, String> {
         notes::update(&repo, |n| {
             num = n.add_tour(step);
         })?;
-        return Ok(format!("verdict: tour step {num} on {path} saved"));
+        return Ok(format!("approbo: tour step {num} on {path} saved"));
     }
     let note = Note {
         new_range: lines.filter(|_| !args.old),
@@ -210,13 +211,13 @@ fn note_inner(args: NoteArgs) -> Result<String, String> {
     let place = note.place();
     notes::update(&repo, |n| n.add(&path, note))?;
     Ok(if place.is_empty() {
-        format!("verdict: note on {path} saved")
+        format!("approbo: note on {path} saved")
     } else {
-        format!("verdict: note on {path}, {place}, saved")
+        format!("approbo: note on {path}, {place}, saved")
     })
 }
 
-/// Parse a JSON batch of notes from `verdict note --stdin`, applying default
+/// Parse a JSON batch of notes from `approbo note --stdin`, applying default
 /// author and session metadata after path normalization and validation.
 fn parse_note_batch(text: &str, author: &str, session: &str) -> Result<NoteFile, String> {
     let mut batch = notes::parse(text)?;
@@ -294,7 +295,7 @@ fn parse_tour_batch(repo: &Path, cwd: &Path, text: &str) -> Result<Vec<notes::To
     Ok(steps)
 }
 
-/// `verdict notes ...`.
+/// `approbo notes ...`.
 pub fn notes(args: NotesArgs) -> ExitCode {
     let (repo, cwd) = match repo_here() {
         Ok(r) => r,
@@ -332,7 +333,7 @@ pub fn notes(args: NotesArgs) -> ExitCode {
         return ExitCode::SUCCESS;
     }
     if n.is_empty() {
-        eprintln!("verdict: no notes from the agent");
+        eprintln!("approbo: no notes from the agent");
         return ExitCode::SUCCESS;
     }
     print!("{}", render(&n));
@@ -396,7 +397,7 @@ fn print_reviewer(repo: &Path, json: bool) -> ExitCode {
         return ExitCode::SUCCESS;
     }
     if items.is_empty() {
-        eprintln!("verdict: the reviewer has nothing unsubmitted");
+        eprintln!("approbo: the reviewer has nothing unsubmitted");
         return ExitCode::SUCCESS;
     }
     for i in &items {

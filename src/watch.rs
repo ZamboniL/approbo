@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Watch mode (`--watch`): the review follows the diff while the agent keeps
-//! working. Once a second verdict checks whether the changes under review moved;
+//! working. Once a second approbo checks whether the changes under review moved;
 //! when they did, it reloads them and keeps every decision, note and comment on
 //! hunks that are still exactly the same, so you only review what's new.
 
@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 /// What changes when the diff under review does.
 #[derive(Clone, PartialEq, Eq, Debug)]
 enum Print {
-    /// The changed files' content, of the files the review follows, and verdict's
+    /// The changed files' content, of the files the review follows, and approbo's
     /// filtered base (a review approving part of a file changes its diff). Git's
     /// own index doesn't matter: staging changes nothing under review.
     Worktree(
@@ -29,9 +29,9 @@ pub fn watchable(source: &Source) -> bool {
 }
 
 /// How often watch mode checks the repository for changes. Tests can shorten it
-/// via `VERDICT_WATCH_MS` so they don't wait whole seconds per reload.
+/// via `APPROBO_WATCH_MS` so they don't wait whole seconds per reload.
 fn poll_interval() -> Duration {
-    std::env::var("VERDICT_WATCH_MS")
+    std::env::var("APPROBO_WATCH_MS")
         .ok()
         .and_then(|s| s.parse::<u64>().ok())
         .map(|ms| Duration::from_millis(ms.max(10)))

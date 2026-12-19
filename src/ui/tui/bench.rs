@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Bench mode for the terminal interface (`VERDICT_BENCH`, see `crate::perf`).
+//! Bench mode for the terminal interface (`APPROBO_BENCH`, see `crate::perf`).
 //!
 //! The review draws into an off-screen terminal of a fixed size, through the same
 //! crossterm backend as a real one, so a frame's time includes encoding its escape

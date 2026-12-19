@@ -9,7 +9,7 @@ html {
 	scroll-behavior: smooth;
 }
 
-/* Syntax highlight tokens matching Verdict's Dark+ (Graphite) & Light+ (Stone Light) */
+/* Syntax highlight tokens matching Approbo's Dark+ (Graphite) & Light+ (Stone Light) */
 :root {
 	--syn-kw: #569cd6;
 	--syn-fn: #dcdcaa;

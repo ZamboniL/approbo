@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Running the terminal interface somewhere it can own a terminal when verdict
+//! Running the terminal interface somewhere it can own a terminal when approbo
 //! runs as a hook: a tmux popup, pane or window, or a terminal emulator. The
-//! review runs in a child `verdict __tui` process that reports back through files.
+//! review runs in a child `approbo __tui` process that reports back through files.
 
 use super::{Mode, Outcome, TmuxPlace, UiConfig, run_tui, ui_config};
 use crate::git::Source;
@@ -10,7 +10,7 @@ use crate::store;
 use std::path::Path;
 
 /// Run the terminal interface in a tmux popup or a new terminal window, as a child
-/// `verdict __tui` process, and wait for its result. `None` if there's nowhere to run it.
+/// `approbo __tui` process, and wait for its result. `None` if there's nowhere to run it.
 pub(super) fn elsewhere(
     repo: &Path,
     review: &Review,
@@ -21,7 +21,7 @@ pub(super) fn elsewhere(
         return None;
     }
     let exe = std::env::current_exe().ok()?;
-    let dir = match tempfile::Builder::new().prefix("verdict-").tempdir() {
+    let dir = match tempfile::Builder::new().prefix("approbo-").tempdir() {
         Ok(d) => d,
         Err(e) => return Some(Err(format!("temp dir: {e}"))),
     };
@@ -174,7 +174,7 @@ struct Context {
     prior: Vec<crate::followup::Asked>,
 }
 
-/// Entry point of the child process: `verdict __tui REPO DIR`. Reviews the files
+/// Entry point of the child process: `approbo __tui REPO DIR`. Reviews the files
 /// listed in DIR/files and writes DIR/result.json.
 pub fn tui_child(repo: &Path, dir: &Path) -> std::process::ExitCode {
     let _ = write_child_pid(dir);
@@ -254,7 +254,7 @@ fn build_launch_command(
         match cfg.tmux {
             TmuxPlace::Popup => c.args(["display-popup", "-E", "-w", "95%", "-h", "95%", "-d"]),
             TmuxPlace::Split => c.args(["split-window", "-h", "-l", "60%", "-c"]),
-            TmuxPlace::Window => c.args(["new-window", "-n", "verdict", "-c"]),
+            TmuxPlace::Window => c.args(["new-window", "-n", "approbo", "-c"]),
         };
         c.arg(repo);
         // Next to the agent's own pane, not whichever pane is active.
@@ -395,7 +395,7 @@ mod tests {
         let repo = Path::new("/tmp/repo");
         let dir = Path::new("/tmp/dir");
         let child_args = [
-            std::ffi::OsStr::new("verdict"),
+            std::ffi::OsStr::new("approbo"),
             std::ffi::OsStr::new("__tui"),
             repo.as_os_str(),
             dir.as_os_str(),

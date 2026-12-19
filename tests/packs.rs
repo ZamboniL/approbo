@@ -1,16 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The language pack cases of `tests/packs/`, run against the built binary through
-//! `verdict pack`, one test each: `cargo test --test packs php/var_dump` runs one.
+//! `approbo pack`, one test each: `cargo test --test packs php/var_dump` runs one.
 //!
 //! A `[[case]]` gets a repository of its own with its `old` file committed, has
-//! `new` written over it (or the file deleted) and asks `verdict pack flags` what a
-//! review would flag. A `[[command]]` goes to `verdict pack command`, an
-//! `[[output]]` to `verdict pack output`. See tests/packs/README.md for the format.
+//! `new` written over it (or the file deleted) and asks `approbo pack flags` what a
+//! review would flag. A `[[command]]` goes to `approbo pack command`, an
+//! `[[output]]` to `approbo pack output`. See tests/packs/README.md for the format.
 //!
 //! Starting processes is most of what this costs, on Windows above all, so the
 //! cases run in batches before the tests report: cases with non-overlapping paths
 //! share a repository, one `git fast-import` commits every bucket to a shared
-//! repository, each bucket's repository is a clone of it, and each `verdict` run
+//! repository, each bucket's repository is a clone of it, and each `approbo` run
 //! takes a whole batch. The tests then compare what came back.
 
 use libtest_mimic::{Arguments, Trial};
@@ -182,7 +182,7 @@ fn all_flags(cases: &[&Case], threads: usize) -> Vec<Result<String, String>> {
     let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join("packs");
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).unwrap();
-    // No user or system git config, and no verdict config, so only the pack decides.
+    // No user or system git config, and no approbo config, so only the pack decides.
     std::fs::write(root.join("gitconfig"), "[core]\n\tautocrlf = false\n").unwrap();
 
     // Pack cases with non-overlapping paths into the same repository so we clone
@@ -262,7 +262,7 @@ fn all_flags(cases: &[&Case], threads: usize) -> Vec<Result<String, String>> {
         return cases.iter().map(|_| Err(e.clone())).collect();
     }
 
-    // One `verdict pack flags` per batch: its lines are `repo<TAB>file<TAB>flag`.
+    // One `approbo pack flags` per batch: its lines are `repo<TAB>file<TAB>flag`.
     let printed = in_parallel(&ids, threads, |chunk| {
         let mut args = vec!["pack".to_string(), "flags".to_string()];
         // Two at least, so every line names its repository.
@@ -271,7 +271,7 @@ fn all_flags(cases: &[&Case], threads: usize) -> Vec<Result<String, String>> {
             args.push(format!("b{}", chunk[0]));
         }
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        verdict(&args, Some(&root), "")
+        approbo(&args, Some(&root), "")
     });
     let mut flags: HashMap<&str, Vec<(&str, &str)>> = HashMap::new();
     let mut failed = None;
@@ -338,19 +338,19 @@ fn quote(path: &str) -> String {
     format!("\"{escaped}\"")
 }
 
-/// Run `verdict ARGS` once over `n` inputs in `stdin`, and split what it printed
+/// Run `approbo ARGS` once over `n` inputs in `stdin`, and split what it printed
 /// into one result per input.
 fn batch(args: &[&str], stdin: &str, sep: char, n: usize) -> Vec<Result<String, String>> {
     if n == 0 {
         return Vec::new();
     }
-    let got = verdict(args, None, stdin).and_then(|out| {
+    let got = approbo(args, None, stdin).and_then(|out| {
         let each: Vec<String> = out.split_terminator(sep).map(str::to_string).collect();
         if each.len() == n {
             Ok(each)
         } else {
             Err(format!(
-                "verdict {args:?}: {n} inputs, {} results:\n{out}",
+                "approbo {args:?}: {n} inputs, {} results:\n{out}",
                 each.len()
             ))
         }
@@ -375,7 +375,7 @@ const GIT_OVERRIDE_ENV_VARS: &[&str] = &[
     "GIT_CONFIG_COUNT",
 ];
 
-/// Keep `cmd` away from the user's own config: git's and verdict's live in `root`.
+/// Keep `cmd` away from the user's own config: git's and approbo's live in `root`.
 fn isolate(cmd: &mut Command, root: &Path) {
     cmd.env("HOME", root)
         .env("XDG_CONFIG_HOME", root.join("config"))
@@ -404,8 +404,8 @@ fn git(dir: &Path, args: &[&str], stdin: Option<&[u8]>) -> Result<(), String> {
     }
 }
 
-fn verdict_command(args: &[&str], root: Option<&Path>) -> Result<Command, String> {
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_verdict"));
+fn approbo_command(args: &[&str], root: Option<&Path>) -> Result<Command, String> {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_approbo"));
     cmd.args(args);
     if let Some(root) = root {
         cmd.current_dir(root);
@@ -418,14 +418,14 @@ fn verdict_command(args: &[&str], root: Option<&Path>) -> Result<Command, String
     Ok(cmd)
 }
 
-/// Run the built verdict, in `root` when given, with `stdin` piped in. Returns
+/// Run the built approbo, in `root` when given, with `stdin` piped in. Returns
 /// what it printed.
-fn verdict(args: &[&str], root: Option<&Path>, stdin: &str) -> Result<String, String> {
-    let cmd = verdict_command(args, root)?;
+fn approbo(args: &[&str], root: Option<&Path>, stdin: &str) -> Result<String, String> {
+    let cmd = approbo_command(args, root)?;
     let out = run(cmd, stdin.as_bytes())?;
     if !out.status.success() {
         return Err(format!(
-            "verdict {args:?}: {}",
+            "approbo {args:?}: {}",
             String::from_utf8_lossy(&out.stderr)
         ));
     }
@@ -433,7 +433,7 @@ fn verdict(args: &[&str], root: Option<&Path>, stdin: &str) -> Result<String, St
 }
 
 fn test_isolation() -> Result<(), libtest_mimic::Failed> {
-    let cmd = verdict_command(&["pack", "command"], None)?;
+    let cmd = approbo_command(&["pack", "command"], None)?;
     for key in ["HOME", "XDG_CONFIG_HOME", "APPDATA", "GIT_CONFIG_GLOBAL"] {
         if !cmd.get_envs().any(|(k, v)| k == key && v.is_some()) {
             return Err(format!("{key} was not isolated for batch command").into());

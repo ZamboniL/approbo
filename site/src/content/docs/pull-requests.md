@@ -3,17 +3,17 @@ title: "Pull requests"
 slug: docs/pull-requests
 ---
 
-`verdict pr` fetches a GitHub pull request or GitLab merge request into your
+`approbo pr` fetches a GitHub pull request or GitLab merge request into your
 local repository and opens it for review:
 
 ```sh
-verdict pr 123
-verdict pr owner/repo#123
-verdict pr https://github.com/owner/repo/pull/123
-verdict pr https://gitlab.com/group/project/-/merge_requests/45
+approbo pr 123
+approbo pr owner/repo#123
+approbo pr https://github.com/owner/repo/pull/123
+approbo pr https://gitlab.com/group/project/-/merge_requests/45
 ```
 
-verdict fetches the request using plain `git fetch`, so public repositories
+approbo fetches the request using plain `git fetch`, so public repositories
 need no token or extra CLI. It diffs the branch from where it left its base
 branch, matching GitHub's "Files changed" view.
 
@@ -24,14 +24,14 @@ command; run it again to pick up newer commits.
 
 ## Which remote
 
-For `owner/repo#N` and URLs, verdict uses the matching remote if you have one,
+For `owner/repo#N` and URLs, approbo uses the matching remote if you have one,
 or fetches from `https://<host>/owner/repo.git`. For a bare number, it uses
 `origin` (or your first remote). Private repositories use your normal git
 credentials.
 
 ## Which base branch
 
-verdict picks the base branch in this order:
+approbo picks the base branch in this order:
 
 1. `--base BRANCH`, if provided.
 2. What `gh pr view` reports, when the GitHub CLI is installed and signed in.
@@ -41,7 +41,7 @@ verdict picks the base branch in this order:
 ## Post the review to GitHub
 
 ```sh
-verdict pr 123 --post
+approbo pr 123 --post
 ```
 
 With `--post`, submitting also publishes your review to GitHub using the
@@ -55,8 +55,8 @@ With `--post`, submitting also publishes your review to GitHub using the
 The review requests changes if you rejected anything, approves if you approved
 every hunk with no notes, and comments otherwise (if you made no decisions and
 wrote nothing, nothing is posted). On your own pull requests, where GitHub
-disallows self-approval or requesting changes, verdict posts a comment instead.
-If posting fails, verdict saves the review in `.git/verdict-review-N.json` and
+disallows self-approval or requesting changes, approbo posts a comment instead.
+If posting fails, approbo saves the review in `.git/approbo-review-N.json` and
 prints a `gh api` command you can retry.
 
 `--post` only supports GitHub.

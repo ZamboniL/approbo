@@ -2,7 +2,7 @@
 //! Per-session turn tracking, so a session only reviews what *it* changed.
 //!
 //! On `UserPromptSubmit` we snapshot the working tree (content hash of every file
-//! that differs from verdict's base, new files included). On `Stop` we snapshot again
+//! that differs from approbo's base, new files included). On `Stop` we snapshot again
 //! and review only files whose content changed during the turn. A session that
 //! only chatted changes nothing, so it never opens a review, even if the repo has
 //! unreviewed changes from someone else.
@@ -153,7 +153,7 @@ pub fn end_turn(repo: &Path, session: &str) {
     }
 }
 
-/// The turn `session` is in, as its last prompt started it, if verdict recorded one.
+/// The turn `session` is in, as its last prompt started it, if approbo recorded one.
 #[cfg(test)]
 pub fn load(repo: &Path, session: &str) -> Option<Turn> {
     let text = std::fs::read_to_string(file(repo, session)?).ok()?;

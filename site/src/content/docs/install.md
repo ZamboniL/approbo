@@ -3,32 +3,32 @@ title: "Install"
 slug: docs/install
 ---
 
-You can download a prebuilt binary or build verdict from source. Both give you a
-single `verdict` executable with both the desktop window and the terminal
+You can download a prebuilt binary or build approbo from source. Both give you a
+single `approbo` executable with both the desktop window and the terminal
 interface built in.
 
 ## Install a prebuilt binary
 
-1. Open the [releases page](https://github.com/ZamboniL/verdict/releases) and
+1. Open the [releases page](https://github.com/ZamboniL/approbo/releases) and
    download the archive for your platform:
 
    | System | Archive |
    |---|---|
-   | Linux, x86_64 | `verdict-<version>-x86_64-unknown-linux-gnu.tar.gz` |
-   | Linux, arm64 | `verdict-<version>-aarch64-unknown-linux-gnu.tar.gz` |
-   | macOS, Apple silicon | `verdict-<version>-aarch64-apple-darwin.tar.gz` |
-   | macOS, Intel | `verdict-<version>-x86_64-apple-darwin.tar.gz` |
-   | Windows, x86_64 | `verdict-<version>-x86_64-pc-windows-msvc.zip` |
+   | Linux, x86_64 | `approbo-<version>-x86_64-unknown-linux-gnu.tar.gz` |
+   | Linux, arm64 | `approbo-<version>-aarch64-unknown-linux-gnu.tar.gz` |
+   | macOS, Apple silicon | `approbo-<version>-aarch64-apple-darwin.tar.gz` |
+   | macOS, Intel | `approbo-<version>-x86_64-apple-darwin.tar.gz` |
+   | Windows, x86_64 | `approbo-<version>-x86_64-pc-windows-msvc.zip` |
 
    Each archive has a matching `.sha256` file if you want to verify the download.
 
-2. Unpack the archive and move `verdict` (`verdict.exe` on Windows) into a
+2. Unpack the archive and move `approbo` (`approbo.exe` on Windows) into a
    folder on your `PATH`.
 
 3. Check that your shell finds it:
 
    ```sh
-   verdict --help
+   approbo --help
    ```
 
    The first line of the output is:
@@ -37,7 +37,7 @@ interface built in.
    Review AI-written changes hunk by hunk, and send the review to the agent
    ```
 
-Later, run `verdict update` (or click **Update Now** in the app) to install new
+Later, run `approbo update` (or click **Update Now** in the app) to install new
 releases.
 
 ## Build from source
@@ -48,8 +48,8 @@ highlighter's compression library).
 1. Clone the repository:
 
    ```sh
-   git clone https://github.com/ZamboniL/verdict
-   cd verdict
+   git clone https://github.com/ZamboniL/approbo
+   cd approbo
    ```
 
 2. Build and install into `~/.cargo/bin`:
@@ -58,7 +58,7 @@ highlighter's compression library).
    cargo install --path .
    ```
 
-3. Run `verdict --help` to confirm it's on your `PATH`.
+3. Run `approbo --help` to confirm it's on your `PATH`.
 
 To build a terminal-only binary without window dependencies (for example, on a
 remote server), run:
@@ -70,15 +70,15 @@ cargo install --path . --no-default-features --features tui
 ## Platforms
 
 Linux
-: verdict opens its window with X11 or Wayland (using Wayland when both are
+: approbo opens its window with X11 or Wayland (using Wayland when both are
   available and `XDG_SESSION_TYPE=wayland`). X11 needs `libxkbcommon-x11-0` and
-  `libxcb-xkb1` on Debian and Ubuntu; without them, verdict falls back to
-  Wayland. Set `VERDICT_GUI_BACKEND=x11` or `wayland` to pick one yourself.
+  `libxcb-xkb1` on Debian and Ubuntu; without them, approbo falls back to
+  Wayland. Set `APPROBO_GUI_BACKEND=x11` or `wayland` to pick one yourself.
 
 WSL2
-: verdict runs as a Linux binary and opens its window through WSLg over X11,
+: approbo runs as a Linux binary and opens its window through WSLg over X11,
   avoiding Wayland resize crashes in WSLg. If neither `DISPLAY` nor
-  `WAYLAND_DISPLAY` is set, verdict detects `/mnt/wslg` and sets them for you.
+  `WAYLAND_DISPLAY` is set, approbo detects `/mnt/wslg` and sets them for you.
   Mesa often draws WSLg windows on the CPU even when WSL can reach your GPU,
   which makes the window much slower. When `/dev/dxg` is there, the first window
   checks in the background whether Mesa's `d3d12` GPU driver works, without
@@ -93,6 +93,6 @@ Windows
 : Runs natively. The desktop window is the default, and the terminal interface
   works in Windows Terminal and the console.
 
-On Linux and Windows, verdict draws its own title bar. If that doesn't play well
-with your window manager, set `VERDICT_TITLE_BAR=system` to use the system's
+On Linux and Windows, approbo draws its own title bar. If that doesn't play well
+with your window manager, set `APPROBO_TITLE_BAR=system` to use the system's
 title bar instead.

@@ -108,5 +108,5 @@ Hunk 2/2 @@ -9,5 +9,6 @@
 
 **Question:** why not l2?
 
-To show an answer right under its question in the reviewer's next review, also record it on the question's lines: `verdict note PATH:LINE "your answer"`.
+To show an answer right under its question in the reviewer's next review, also record it on the question's lines: `approbo note PATH:LINE "your answer"`.
 

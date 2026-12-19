@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Choosing the interface: the `--gui` / `--tui` flags, `VERDICT_UI`, and the
+//! Choosing the interface: the `--gui` / `--tui` flags, `APPROBO_UI`, and the
 //! `[ui]` table of config.toml.
 
 /// Which interface to review in.
@@ -37,7 +37,7 @@ pub struct UiConfig {
     pub tmux: TmuxPlace,
     /// External editor command for opening a file at `file:line`, e.g. `"code"` or `"nvim"`.
     pub editor: Option<String>,
-    /// Open `verdict hook` reviews in a single shared `verdict inbox` window (default: `true`).
+    /// Open `approbo hook` reviews in a single shared `approbo inbox` window (default: `true`).
     pub inbox: bool,
 }
 
@@ -183,11 +183,11 @@ fn split_terminal_command(s: &str) -> Vec<String> {
     out
 }
 
-/// Whether `verdict hook` should route into the single-instance `verdict inbox`.
-/// `VERDICT_INBOX=0|false|off|no` opts out; `VERDICT_INBOX=1|true|on|yes` opts in;
+/// Whether `approbo hook` should route into the single-instance `approbo inbox`.
+/// `APPROBO_INBOX=0|false|off|no` opts out; `APPROBO_INBOX=1|true|on|yes` opts in;
 /// otherwise follows `[ui] inbox` (default `true`).
 pub fn inbox_enabled(cfg: &UiConfig) -> bool {
-    match std::env::var("VERDICT_INBOX") {
+    match std::env::var("APPROBO_INBOX") {
         Ok(v) => match v.trim().to_ascii_lowercase().as_str() {
             "0" | "false" | "off" | "no" => false,
             "1" | "true" | "on" | "yes" => true,
@@ -197,9 +197,9 @@ pub fn inbox_enabled(cfg: &UiConfig) -> bool {
     }
 }
 
-/// `--gui` / `--tui` flag, then `VERDICT_UI`, then config.toml, then auto.
+/// `--gui` / `--tui` flag, then `APPROBO_UI`, then config.toml, then auto.
 pub fn choice(flag: Option<Choice>, cfg: &UiConfig) -> Choice {
-    let env = std::env::var("VERDICT_UI").ok();
+    let env = std::env::var("APPROBO_UI").ok();
     choice_with_env(flag, env.as_deref(), cfg)
 }
 
@@ -214,7 +214,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn empty_verdict_ui_env_falls_back_to_config_mode() {
+    fn empty_approbo_ui_env_falls_back_to_config_mode() {
         let cfg = UiConfig {
             mode: Some(Choice::Tui),
             ..UiConfig::default()

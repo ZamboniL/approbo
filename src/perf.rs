@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Bench mode, for the performance suite in `benches/perf.rs`.
 //!
-//! `VERDICT_BENCH=out.json` makes a review time itself: how long the diff takes to
+//! `APPROBO_BENCH=out.json` makes a review time itself: how long the diff takes to
 //! load, the first frame to draw and highlighting to finish, then how long each
 //! frame of a fixed key script takes ([`SCENARIO`]). Both interfaces press the same
 //! keys, write what they measured to `out.json` and close without submitting, so
-//! nothing in git or `.git/verdict` changes.
+//! nothing in git or `.git/approbo` changes.
 //!
 //! Outside bench mode every function here is a cheap no-op.
 
@@ -14,7 +14,7 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 /// The key script both interfaces run once the review is ready: each phase presses
-/// its keys, in order, `repeat` times. Keys are named as `VERDICT_KEYS` names them
+/// its keys, in order, `repeat` times. Keys are named as `APPROBO_KEYS` names them
 /// (a character, or a key name like `PageDown`), plus three that aren't keys:
 /// [`WHEEL_DOWN`] and [`WHEEL_UP`] turn the mouse wheel one notch over the diff,
 /// and [`IDLE`] is a frame with no input, which the window spends finishing a
@@ -114,7 +114,7 @@ static PERF: OnceLock<Option<Mutex<Perf>>> = OnceLock::new();
 
 fn perf() -> Option<&'static Mutex<Perf>> {
     PERF.get_or_init(|| {
-        let out = std::env::var_os("VERDICT_BENCH").filter(|p| !p.is_empty())?;
+        let out = std::env::var_os("APPROBO_BENCH").filter(|p| !p.is_empty())?;
         Some(Mutex::new(Perf {
             out: out.into(),
             t0: Instant::now(),
@@ -131,7 +131,7 @@ pub fn start() {
     let _ = perf();
 }
 
-/// Whether this run is a bench run (`VERDICT_BENCH` is set).
+/// Whether this run is a bench run (`APPROBO_BENCH` is set).
 pub fn on() -> bool {
     perf().is_some()
 }
@@ -207,7 +207,7 @@ fn peak_rss_mb() -> Option<f64> {
     Some(kb / 1024.0)
 }
 
-/// Write everything recorded to the `VERDICT_BENCH` file, saying which interface
+/// Write everything recorded to the `APPROBO_BENCH` file, saying which interface
 /// ran.
 pub fn finish(ui: &str) -> Result<(), String> {
     let Some(m) = perf() else {

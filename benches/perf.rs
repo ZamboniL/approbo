@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The performance suite: `cargo bench --bench perf`.
 //!
-//! It runs the optimized `verdict` binary in bench mode (`VERDICT_BENCH`, see
+//! It runs the optimized `approbo` binary in bench mode (`APPROBO_BENCH`, see
 //! `src/perf.rs`) on large diffs, in the terminal interface and in the window,
 //! several times each, and prints the median of every measurement. Save a run as a
 //! baseline and later runs compare with it:
@@ -15,8 +15,8 @@
 //!
 //! - `--ui tui|gui|all`: which interfaces to run (default `all`; the window is
 //!   skipped without a display).
-//! - `--fixture synthetic|verdict|all`: which diffs to review (default `all`).
-//!   `synthetic` is a generated repository with a large, varied diff. `verdict` is
+//! - `--fixture synthetic|approbo|all`: which diffs to review (default `all`).
+//!   `synthetic` is a generated repository with a large, varied diff. `approbo` is
 //!   this repository's own history, 20 commits up to a fixed commit.
 //! - `--runs N`: runs per interface and fixture (default 3).
 //! - `--save NAME`: save the results as baseline `NAME`.
@@ -32,12 +32,12 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
-const BIN: &str = env!("CARGO_BIN_EXE_verdict");
+const BIN: &str = env!("CARGO_BIN_EXE_approbo");
 const ROOT: &str = env!("CARGO_MANIFEST_DIR");
 
-/// The commit the `verdict` fixture reviews the 20 commits up to. Fixed, so the
+/// The commit the `approbo` fixture reviews the 20 commits up to. Fixed, so the
 /// fixture is the same diff on every branch.
-const VERDICT_PIN: &str = "5cebd87";
+const APPROBO_PIN: &str = "5cebd87";
 
 /// Bumped when the synthetic repository's generator changes, so a stale copy is
 /// rebuilt.
@@ -57,7 +57,7 @@ struct Args {
 fn parse_args() -> Result<Args, String> {
     let mut a = Args {
         uis: vec!["tui", "gui"],
-        fixtures: vec!["synthetic", "verdict"],
+        fixtures: vec!["synthetic", "approbo"],
         runs: 3,
         save: None,
         baseline: None,
@@ -79,8 +79,8 @@ fn parse_args() -> Result<Args, String> {
             "--fixture" => {
                 a.fixtures = match val()?.as_str() {
                     "synthetic" => vec!["synthetic"],
-                    "verdict" => vec!["verdict"],
-                    "all" => vec!["synthetic", "verdict"],
+                    "approbo" => vec!["approbo"],
+                    "all" => vec!["synthetic", "approbo"],
                     v => return Err(format!("--fixture: unknown fixture `{v}`")),
                 }
             }
@@ -104,7 +104,7 @@ fn parse_args() -> Result<Args, String> {
 }
 
 const HELP: &str = "
-cargo bench --bench perf -- [--ui tui|gui|all] [--fixture synthetic|verdict|all]
+cargo bench --bench perf -- [--ui tui|gui|all] [--fixture synthetic|approbo|all]
                             [--runs N] [--save NAME] [--baseline NAME]
 ";
 
@@ -231,7 +231,7 @@ fn git_describe() -> String {
 
 // --- Running the binary -------------------------------------------------------
 
-/// Run verdict's GPU probe (`src/gpu.rs`) in the bench's home before any window
+/// Run approbo's GPU probe (`src/gpu.rs`) in the bench's home before any window
 /// opens, so every run draws the way the user's windows would, not only the runs
 /// after a probe in the background caught up. Says which renderer it found.
 fn probe_gpu(dir: &Path) {
@@ -239,13 +239,13 @@ fn probe_gpu(dir: &Path) {
     // `--version`, so a build without the probe only prints its version.
     let _ = Command::new(BIN)
         .arg("--version")
-        .env("VERDICT_GL_PROBE", "1")
+        .env("APPROBO_GL_PROBE", "1")
         .env("XDG_CONFIG_HOME", &config)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status();
-    let found = std::fs::read_to_string(config.join("verdict").join("gpu.json"))
+    let found = std::fs::read_to_string(config.join("approbo").join("gpu.json"))
         .ok()
         .and_then(|t| serde_json::from_str::<Value>(&t).ok());
     if let Some(r) = found {
@@ -280,21 +280,21 @@ fn run_once(
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
-        .env("VERDICT_BENCH", &out)
+        .env("APPROBO_BENCH", &out)
         .env("HOME", &home)
         .env("XDG_CONFIG_HOME", home.join(".config"))
         .env("APPDATA", home.join(".config"))
         .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("VERDICT_NO_UPDATE_CHECK", "1")
-        .env("VERDICT_NO_SETUP_CHECK", "1");
+        .env("APPROBO_NO_UPDATE_CHECK", "1")
+        .env("APPROBO_NO_SETUP_CHECK", "1");
     for var in [
-        "VERDICT_UI",
-        "VERDICT_SCRIPT",
-        "VERDICT_SCREENSHOT",
-        "VERDICT_KEYS",
-        "VERDICT_DISABLE",
-        "VERDICT_INBOX",
-        "VERDICT_SESSION",
+        "APPROBO_UI",
+        "APPROBO_SCRIPT",
+        "APPROBO_SCREENSHOT",
+        "APPROBO_KEYS",
+        "APPROBO_DISABLE",
+        "APPROBO_INBOX",
+        "APPROBO_SESSION",
         "CLAUDECODE",
         "CLAUDE_CODE_SESSION_ID",
         "CODEX_THREAD_ID",
@@ -311,10 +311,10 @@ fn run_once(
         return Ok(None);
     }
     if !o.status.success() {
-        return Err(format!("verdict --{ui} {range} failed: {}", stderr.trim()));
+        return Err(format!("approbo --{ui} {range} failed: {}", stderr.trim()));
     }
     let text = std::fs::read_to_string(&out)
-        .map_err(|e| format!("verdict wrote no results ({e}): {}", stderr.trim()))?;
+        .map_err(|e| format!("approbo wrote no results ({e}): {}", stderr.trim()))?;
     let v: Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
     if let Some(n) = v["scenario_version"].as_u64() {
         SCENARIO.store(n, Ordering::Relaxed);
@@ -423,9 +423,9 @@ fn print_table(key: &str, metrics: &Map<String, Value>, base: Option<&Value>) {
         } else {
             (med - bmed) / bmed * 100.0
         };
-        let verdict = verdict(s, b, pct, judged(name));
+        let approbo = approbo(s, b, pct, judged(name));
         println!(
-            "{name:<34} {:>11} {range:>21} {:>11} {:>+7.1}% {verdict}",
+            "{name:<34} {:>11} {range:>21} {:>11} {:>+7.1}% {approbo}",
             fmt(med),
             fmt(bmed),
             pct
@@ -435,7 +435,7 @@ fn print_table(key: &str, metrics: &Map<String, Value>, base: Option<&Value>) {
 
 /// `slower` or `faster` when the change is bigger than [`MIN_CHANGE_PCT`] and the
 /// two runs' ranges don't overlap, so noise alone isn't called a change.
-fn verdict(cur: &Value, base: &Value, pct: f64, judged: bool) -> &'static str {
+fn approbo(cur: &Value, base: &Value, pct: f64, judged: bool) -> &'static str {
     if !judged || pct.abs() < MIN_CHANGE_PCT {
         return "";
     }
@@ -499,17 +499,17 @@ fn prepare_fixture(name: &str, dir: &Path) -> Result<Option<(PathBuf, String)>, 
             }
             Ok(Some((repo, "base..head".into())))
         }
-        "verdict" => {
+        "approbo" => {
             let Ok(pin) = git(
                 Path::new(ROOT),
                 &[
                     "rev-parse",
                     "--verify",
-                    &format!("{VERDICT_PIN}^{{commit}}"),
+                    &format!("{APPROBO_PIN}^{{commit}}"),
                 ],
             ) else {
                 eprintln!(
-                    "perf: commit {VERDICT_PIN} isn't in this clone, skipping the verdict fixture"
+                    "perf: commit {APPROBO_PIN} isn't in this clone, skipping the approbo fixture"
                 );
                 return Ok(None);
             };
@@ -520,19 +520,19 @@ fn prepare_fixture(name: &str, dir: &Path) -> Result<Option<(PathBuf, String)>, 
             .is_err()
             {
                 eprintln!(
-                    "perf: the history before {VERDICT_PIN} is missing (a shallow clone?), skipping the verdict fixture"
+                    "perf: the history before {APPROBO_PIN} is missing (a shallow clone?), skipping the approbo fixture"
                 );
                 return Ok(None);
             }
-            let repo = fixtures.join("verdict");
+            let repo = fixtures.join("approbo");
             if !repo.join(".git").exists() {
-                eprintln!("perf: cloning this repository for the verdict fixture");
+                eprintln!("perf: cloning this repository for the approbo fixture");
                 git(
                     &fixtures,
-                    &["clone", "-q", "--shared", "--no-checkout", ROOT, "verdict"],
+                    &["clone", "-q", "--shared", "--no-checkout", ROOT, "approbo"],
                 )?;
             }
-            // The review only reads commits, but a checkout keeps `verdict` on familiar
+            // The review only reads commits, but a checkout keeps `approbo` on familiar
             // ground (a work tree, files on disk).
             if git(&repo, &["rev-parse", "HEAD"]).ok().as_deref() != Some(pin.as_str()) {
                 git(&repo, &["checkout", "-q", "--detach", &pin])?;

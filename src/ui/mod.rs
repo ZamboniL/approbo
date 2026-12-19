@@ -2,7 +2,7 @@
 //! What both interfaces share: the review mode and outcome, the background
 //! highlighter, choosing between the window and the terminal, and launching the
 //! terminal interface somewhere it can own a terminal (tmux, or a terminal emulator)
-//! when verdict runs as a hook.
+//! when approbo runs as a hook.
 
 #[cfg(not(any(feature = "gui", feature = "tui")))]
 compile_error!("enable at least one of the `gui` and `tui` features");
@@ -126,7 +126,7 @@ fn has_display() -> bool {
     has("DISPLAY") || has("WAYLAND_DISPLAY")
 }
 
-/// Whether `verdict hook` can safely spawn a detached GUI `verdict inbox` window.
+/// Whether `approbo hook` can safely spawn a detached GUI `approbo inbox` window.
 pub fn can_spawn_gui_inbox(c: Choice) -> bool {
     script::dir().is_none() && !want_tui(c) && has_display()
 }
@@ -142,7 +142,7 @@ fn want_tui(c: Choice) -> bool {
 /// Use the `[keys]` of config.toml, saying on stderr what it skips.
 fn load_keys() {
     for w in keys::load_keymap() {
-        eprintln!("verdict: {w}");
+        eprintln!("approbo: {w}");
     }
 }
 
@@ -196,7 +196,7 @@ fn run_gui(repo: PathBuf, review: Review, mode: Mode) -> Result<Option<Outcome>,
 
 #[cfg(not(feature = "gui"))]
 fn run_gui(_: PathBuf, _: Review, _: Mode) -> Result<Option<Outcome>, String> {
-    Err("verdict was built without the `gui` feature".into())
+    Err("approbo was built without the `gui` feature".into())
 }
 
 #[cfg(feature = "gui")]
@@ -206,7 +206,7 @@ fn run_gui_inbox(inbox: crate::inbox::Inbox, cfg: &UiConfig) -> Result<(), Strin
 
 #[cfg(not(feature = "gui"))]
 fn run_gui_inbox(_: crate::inbox::Inbox, _: &UiConfig) -> Result<(), String> {
-    Err("verdict was built without the `gui` feature".into())
+    Err("approbo was built without the `gui` feature".into())
 }
 
 #[cfg(feature = "tui")]
@@ -216,7 +216,7 @@ fn run_tui(repo: PathBuf, review: Review, mode: Mode) -> Result<Option<Outcome>,
 
 #[cfg(not(feature = "tui"))]
 fn run_tui(_: PathBuf, _: Review, _: Mode) -> Result<Option<Outcome>, String> {
-    Err("verdict was built without the `tui` feature".into())
+    Err("approbo was built without the `tui` feature".into())
 }
 
 #[cfg(feature = "tui")]
@@ -226,7 +226,7 @@ fn run_tui_inbox(inbox: crate::inbox::Inbox, cfg: &UiConfig) -> Result<(), Strin
 
 #[cfg(not(feature = "tui"))]
 fn run_tui_inbox(_: crate::inbox::Inbox, _: &UiConfig) -> Result<(), String> {
-    Err("verdict was built without the `tui` feature".into())
+    Err("approbo was built without the `tui` feature".into())
 }
 
 #[cfg(test)]

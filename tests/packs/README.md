@@ -4,8 +4,8 @@ One file per built-in pack in `src/packs/`, named after it. Each case is a chang
 to one file and exactly the flags it should raise. `tests/packs.rs` runs every
 case against the built binary, as its own test named after the pack and the case:
 it commits `old` to a new repository, writes `new` over it and asks
-`verdict pack flags` what a review would flag. The cases run in batches, a few
-`verdict` runs for them all, before the tests report. One runs on its own with
+`approbo pack flags` what a review would flag. The cases run in batches, a few
+`approbo` runs for them all, before the tests report. One runs on its own with
 `cargo test --test packs -- --exact php/var_dump` (without `--exact`, a filter
 matches by substring), and `cargo test --test packs -- --list` shows every name.
 `risk::tests::pack_files` checks that each built-in pack has its file, with the
@@ -26,7 +26,7 @@ flags = ["escape_hatch"]   # exactly these, or [] for none
 
 A pack that lists commands (`[commands]`) also has command cases: a shell line
 and what it should count as, `test`, `lint`, `build` or `other` (an install, or
-anything else), as `verdict pack command` says:
+anything else), as `approbo pack command` says:
 
 ```toml
 [[command]]
@@ -38,7 +38,7 @@ A case with `deleted = true` deletes the whole file (`old` is what it held), for
 a deleted test file.
 
 A pack with failure patterns (`[commands] failure`) also has output cases: what
-a check printed, and whether it shows a failure, as `verdict pack output` says:
+a check printed, and whether it shows a failure, as `approbo pack output` says:
 
 ```toml
 [[output]]

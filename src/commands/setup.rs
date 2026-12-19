@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! `verdict setup` and `verdict skill`: ask for the reviewer's preferences, wire
-//! verdict into the user's coding agent, and teach the agent to explain its changes.
+//! `approbo setup` and `approbo skill`: ask for the reviewer's preferences, wire
+//! approbo into the user's coding agent, and teach the agent to explain its changes.
 
 use crate::agents::{self, Agent, InstallHook, Layout};
 use clap::{Args, Subcommand};
@@ -8,27 +8,27 @@ use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-/// Options for `verdict setup`.
+/// Options for `approbo setup`.
 #[derive(Args, Debug)]
 #[command(
-    about = "Choose your preferences and connect verdict to your coding agent",
+    about = "Choose your preferences and connect approbo to your coding agent",
     long_about = "\
-Choose your preferences and connect verdict to your coding agent.
+Choose your preferences and connect approbo to your coding agent.
 
 In a terminal, asks for your preferences one question at a time (interface,
 layout, syntax theme, file order, checks, rules file, commit-when-approved)
 and writes them to config.toml, keeping other settings and comments intact.
 Then asks which agents you use (any of claude, antigravity, codex, or ones from
-plugins) and whether to add their hooks and verdict's skill. For an agent with a permission
-list, such as Claude Code, adding the hooks also allows `verdict hook --commit`,
+plugins) and whether to add their hooks and approbo's skill. For an agent with a permission
+list, such as Claude Code, adding the hooks also allows `approbo hook --commit`,
 so the agent can commit without a prompt when a review asks it to; it commits
 only after a review asks.
 
 --project, --no-skill, --remove, or running without a terminal implies --hooks.
 
 An update doesn't run setup again. When a review opens and a settings file
-with verdict's hooks is older than this version's setup, verdict asks whether
-to update it, once per version (VERDICT_NO_SETUP_CHECK=1 turns this off)."
+with approbo's hooks is older than this version's setup, approbo asks whether
+to update it, once per version (APPROBO_NO_SETUP_CHECK=1 turns this off)."
 )]
 pub struct SetupArgs {
     /// Agent pack to connect (default: claude; e.g. claude, antigravity, codex)
@@ -46,14 +46,14 @@ pub struct SetupArgs {
     /// Add only the hooks, not the skill
     #[arg(long)]
     pub no_skill: bool,
-    /// Remove verdict's hooks
+    /// Remove approbo's hooks
     #[arg(long, conflicts_with = "no_skill")]
     pub remove: bool,
 }
 
-/// Options for `verdict skill`.
+/// Options for `approbo skill`.
 #[derive(Args, Debug)]
-#[command(about = "Print the skill that teaches an agent to work with verdict")]
+#[command(about = "Print the skill that teaches an agent to work with approbo")]
 pub struct SkillArgs {
     #[command(subcommand)]
     pub cmd: Option<SkillCommand>,
@@ -61,7 +61,7 @@ pub struct SkillArgs {
 
 #[derive(Subcommand, Debug)]
 pub enum SkillCommand {
-    /// Print where `verdict setup` installs the skill
+    /// Print where `approbo setup` installs the skill
     Path {
         /// Agent pack (default: claude; e.g. claude, antigravity, codex)
         #[arg(long, value_name = "AGENT")]
@@ -72,15 +72,15 @@ pub enum SkillCommand {
     },
 }
 
-/// The skill: what an agent needs to know to work well under verdict.
+/// The skill: what an agent needs to know to work well under approbo.
 pub const SKILL: &str = r##"---
-name: verdict
-description: Explain your code changes to the human reviewer with `verdict note`, and answer their review questions where they asked them. Use whenever you change code in a repository where verdict reviews your work (it opens when you finish a turn), and when a message starts with "# Code review of your changes".
+name: approbo
+description: Explain your code changes to the human reviewer with `approbo note`, and answer their review questions where they asked them. Use whenever you change code in a repository where approbo reviews your work (it opens when you finish a turn), and when a message starts with "# Code review of your changes".
 ---
 
-# Working under verdict
+# Working under approbo
 
-verdict is the reviewer's tool. When you finish a turn, it shows them your
+approbo is the reviewer's tool. When you finish a turn, it shows them your
 changes hunk by hunk. They approve, reject (with a reason), comment, or ask a
 question. The review never changes your files or git's index: every change it
 asks for is yours to make. Their decisions come back to you as a message starting
@@ -91,15 +91,15 @@ with "# Code review of your changes".
 While you work, leave a note on anything the reviewer would otherwise have to
 guess about: why you chose this approach, what a non-obvious line protects
 against, what you deliberately left out, what you're unsure of. The note shows
-over the hunk, next to verdict's own risk flags.
+over the hunk, next to approbo's own risk flags.
 
 ```sh
-verdict note src/limiter.rs:31-33 "Refill by elapsed time, not all at once" \
+approbo note src/limiter.rs:31-33 "Refill by elapsed time, not all at once" \
   --why "A burst after a long idle period used to refill the whole bucket."
-verdict note src/limiter.rs:18 "Temporary debug output, removed in the next step" --confidence low
-verdict note --file src/limiter.rs "Proportional refill for the token bucket"
-verdict note --tour src/limiter.rs:31-33 "1. Proportional refill math" --why "Start here, then check callers."
-verdict note --summary "Proportional refill, plus tracing for the next step."
+approbo note src/limiter.rs:18 "Temporary debug output, removed in the next step" --confidence low
+approbo note --file src/limiter.rs "Proportional refill for the token bucket"
+approbo note --tour src/limiter.rs:31-33 "1. Proportional refill math" --why "Start here, then check callers."
+approbo note --summary "Proportional refill, plus tracing for the next step."
 ```
 
 - `PATH:LINE` or `PATH:START-END` are lines of the file as you left it. Add
@@ -108,34 +108,34 @@ verdict note --summary "Proportional refill, plus tracing for the next step."
 - Don't narrate the obvious ("add import"). A handful of notes on the parts that
   need judgment beats one on every hunk.
 - `--confidence low` tells the reviewer where to look hardest. Be honest.
-- Many notes at once: `verdict note --stdin` with
+- Many notes at once: `approbo note --stdin` with
   `{"files":[{"path":"a.rs","annotations":[{"newRange":[3,9],"summary":"...","rationale":"..."}]}]}`.
-- Send a whole guided tour in one call: `verdict note --tour --stdin` with one
+- Send a whole guided tour in one call: `approbo note --tour --stdin` with one
   `PATH[:LINE[-END]] | title | why` line per step (or a JSON array).
 
 ## When the review comes back
 
 - **Approved** hunks are done. Leave them as they are.
 - **Rejected** hunks (and **Rejected lines** inside partially decided hunks) are still in your code. Undo or redo each one as its reason says. If you already committed one, commit the fix too.
-- **Suggested edits** show a `Suggested edit:` diff block with the exact change the reviewer wants. Apply it in your code (verdict never edits files on disk).
+- **Suggested edits** show a `Suggested edit:` diff block with the exact change the reviewer wants. Apply it in your code (approbo never edits files on disk).
 - **Comments**: adjust as asked.
 - **Questions**: answer in your reply, and also put the answer on the question's
-  lines with `verdict note PATH:LINE "answer"`, so it shows right under the
+  lines with `approbo note PATH:LINE "answer"`, so it shows right under the
   question in the next review. Don't change the code for a question unless the
   answer shows it's wrong.
 - **New project rules**: add them to the rules file the message names, under a
   "Review rules" heading, and follow them from now on.
 - **Commit**: the reviewer wants the work committed. When the message gives a
-  `verdict hook --commit` command, commit with that command and nothing else: it
+  `approbo hook --commit` command, commit with that command and nothing else: it
   commits the files this session changed, so don't change them first. Run it
   as a shell command of its own, never chained with `cd`, `&&`, `;` or other
-  commands: a rule that lets you run it without asking, or verdict running it for
+  commands: a rule that lets you run it without asking, or approbo running it for
   you when your sandbox can't write to `.git`, only applies to it alone. When it
   says not to commit yet, address everything else; the next review asks again.
   Otherwise commit once everything else in the review is addressed.
 
-`verdict notes` lists the notes waiting for the next review, and
-`verdict notes --reviewer --json` shows what the reviewer has decided so far in a
+`approbo notes` lists the notes waiting for the next review, and
+`approbo notes --reviewer --json` shows what the reviewer has decided so far in a
 review that's open but not submitted yet.
 "##;
 
@@ -201,8 +201,8 @@ fn hook_command(agent: &Agent) -> String {
     }
 }
 
-/// The verdict binary path from a hook command (`verdict hook` or
-/// `verdict hook --agent <name>`), or `None` for any other command.
+/// The approbo binary path from a hook command (`approbo hook` or
+/// `approbo hook --agent <name>`), or `None` for any other command.
 fn hook_binary(command: &str) -> Option<&str> {
     let trimmed = command.trim();
     let bin = if let Some(rest) = trimmed.strip_suffix(" hook") {
@@ -216,35 +216,35 @@ fn hook_binary(command: &str) -> Option<&str> {
         return None;
     };
     let bin = bin.trim_matches('"');
-    (["verdict", "verdict.exe"].contains(&bin)
-        || ["/verdict", "\\verdict", "/verdict.exe", "\\verdict.exe"]
+    (["approbo", "approbo.exe"].contains(&bin)
+        || ["/approbo", "\\approbo", "/approbo.exe", "\\approbo.exe"]
             .iter()
             .any(|end| bin.ends_with(end)))
     .then_some(bin)
 }
 
-/// Whether one hook command is verdict's hook.
+/// Whether one hook command is approbo's hook.
 fn is_our_hook(h: &serde_json::Value) -> bool {
     h["command"]
         .as_str()
         .is_some_and(|c| hook_binary(c).is_some())
 }
 
-/// Whether a hook entry runs verdict's hook.
+/// Whether a hook entry runs approbo's hook.
 fn is_ours(entry: &serde_json::Value) -> bool {
     entry["hooks"]
         .as_array()
         .is_some_and(|hs| hs.iter().any(is_our_hook))
 }
 
-/// `entry` without verdict's hook commands; `None` when nothing else is left in it.
+/// `entry` without approbo's hook commands; `None` when nothing else is left in it.
 fn without_ours(mut entry: serde_json::Value) -> Option<serde_json::Value> {
     let hs = entry["hooks"].as_array_mut()?;
     hs.retain(|h| !is_our_hook(h));
     (!hs.is_empty()).then_some(entry)
 }
 
-/// Strip verdict's hooks from one event's hook list, preserving third-party entries.
+/// Strip approbo's hooks from one event's hook list, preserving third-party entries.
 fn strip_ours_from_list(list: &mut Vec<serde_json::Value>) {
     *list = std::mem::take(list)
         .into_iter()
@@ -260,7 +260,7 @@ fn strip_ours_from_list(list: &mut Vec<serde_json::Value>) {
         .collect();
 }
 
-/// `settings` with `agent`'s verdict hooks added (or, with `remove`, taken out).
+/// `settings` with `agent`'s approbo hooks added (or, with `remove`, taken out).
 /// Returns whether anything changed.
 pub fn edit_settings(
     agent: &Agent,
@@ -277,7 +277,7 @@ pub fn edit_settings(
         Layout::NamedHook => {
             let root = settings.as_object_mut().expect("an object");
             if remove {
-                root.remove("verdict");
+                root.remove("approbo");
             } else {
                 let mut entry = serde_json::Map::new();
                 for InstallHook {
@@ -297,7 +297,7 @@ pub fn edit_settings(
                     };
                     entry.insert(event.clone(), list);
                 }
-                root.insert("verdict".into(), Value::Object(entry));
+                root.insert("approbo".into(), Value::Object(entry));
             }
             return *settings != before && settings != &Value::Null;
         }
@@ -315,7 +315,7 @@ pub fn edit_settings(
             let Some(list) = val.as_array_mut() else {
                 return true;
             };
-            // Only verdict's commands go: an entry that also runs something else
+            // Only approbo's commands go: an entry that also runs something else
             // keeps it.
             strip_ours_from_list(list);
             !list.is_empty()
@@ -363,8 +363,8 @@ pub fn edit_settings(
         let list = list.as_array_mut().expect("an array");
         // A hook added by hand or by an older version may point at a binary
         // that moved, or time out too soon: the first one becomes this
-        // program with verdict's timeout, and any others go. If a shared matcher
-        // group has third-party hooks under a different matcher, split verdict out
+        // program with approbo's timeout, and any others go. If a shared matcher
+        // group has third-party hooks under a different matcher, split approbo out
         // into its own entry instead of mutating the third-party matcher.
         let mut kept = false;
         *list = std::mem::take(list)
@@ -431,7 +431,7 @@ pub fn edit_settings(
     *settings != before && settings != &Value::Null
 }
 
-/// The permission rule that lets `agent` run `verdict hook --commit` without a
+/// The permission rule that lets `agent` run `approbo hook --commit` without a
 /// prompt, for the binary the hook `command` runs: that binary writes the commit
 /// command into the review's feedback. The command commits only after a review
 /// asked for a commit, so allowing it allows no commit the reviewer didn't ask for.
@@ -442,8 +442,8 @@ fn commit_rule(agent: &Agent, command: &str) -> Option<String> {
     Some(template.replace("{bin}", bin))
 }
 
-/// Whether `rule` is a `verdict hook --commit` allow rule for `agent`, for any
-/// verdict binary.
+/// Whether `rule` is a `approbo hook --commit` allow rule for `agent`, for any
+/// approbo binary.
 fn is_commit_rule(agent: &Agent, rule: &str) -> bool {
     let Some(template) = agent.install.permission.as_deref() else {
         return false;
@@ -456,7 +456,7 @@ fn is_commit_rule(agent: &Agent, rule: &str) -> bool {
         .is_some_and(|c| is_our_hook(&serde_json::json!({ "command": format!("{c} hook") })))
 }
 
-/// `settings` with `agent`'s `verdict hook --commit` allow rule added as `rule`
+/// `settings` with `agent`'s `approbo hook --commit` allow rule added as `rule`
 /// (or, with `remove`, taken out). Returns whether anything changed.
 pub fn edit_permission(
     agent: &Agent,
@@ -497,7 +497,7 @@ pub fn edit_permission(
     *settings != before
 }
 
-/// `verdict setup ...`.
+/// `approbo setup ...`.
 pub fn setup(args: SetupArgs) -> ExitCode {
     let questions =
         !(args.agent.is_some() || args.hooks || args.project || args.no_skill || args.remove)
@@ -518,7 +518,7 @@ pub fn setup(args: SetupArgs) -> ExitCode {
     match done {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("verdict setup: {e}");
+            eprintln!("approbo setup: {e}");
             ExitCode::FAILURE
         }
     }
@@ -566,7 +566,7 @@ fn write_setup_in(
     } else {
         serde_json::from_str(&text).map_err(|e| {
             format!(
-                "{} isn't valid JSON ({e}); fix it first, verdict won't overwrite it",
+                "{} isn't valid JSON ({e}); fix it first, approbo won't overwrite it",
                 file.display()
             )
         })?
@@ -583,19 +583,19 @@ fn write_setup_in(
         print!("{out}");
     } else if changed {
         if file.exists() {
-            let backup = file.with_extension("json.bak-verdict");
+            let backup = file.with_extension("json.bak-approbo");
             std::fs::copy(&file, &backup).map_err(|e| format!("{}: {e}", backup.display()))?;
-            eprintln!("verdict: saved the old settings to {}", backup.display());
+            eprintln!("approbo: saved the old settings to {}", backup.display());
         }
         crate::store::write_atomic(&file, &out).map_err(|e| format!("{}: {e}", file.display()))?;
         eprintln!(
-            "verdict: {} {}",
+            "approbo: {} {}",
             if remove {
-                "removed verdict's hooks from"
+                "removed approbo's hooks from"
             } else if runs_our_hook(agent, &text) {
-                "updated verdict's hooks in"
+                "updated approbo's hooks in"
             } else {
-                "added verdict's hooks to"
+                "added approbo's hooks to"
             },
             file.display()
         );
@@ -604,13 +604,13 @@ fn write_setup_in(
             && let Some(rule) = rule.as_deref()
         {
             eprintln!(
-                "verdict: allowed `{rule}`, so the agent can commit when a review asks it to \
+                "approbo: allowed `{rule}`, so the agent can commit when a review asks it to \
                  (it commits only after a review asks, and only the session's files)"
             );
         }
     } else {
         eprintln!(
-            "verdict: {} already {} verdict's hooks",
+            "approbo: {} already {} approbo's hooks",
             file.display(),
             if remove { "has none of" } else { "has" }
         );
@@ -623,7 +623,7 @@ fn write_setup_in(
         return Ok(());
     };
     if dry {
-        println!("# {}\n(the output of `verdict skill`)", skill.display());
+        println!("# {}\n(the output of `approbo skill`)", skill.display());
         return Ok(());
     }
     if std::fs::read_to_string(&skill).ok().as_deref() == Some(SKILL) {
@@ -631,20 +631,20 @@ fn write_setup_in(
     }
     crate::store::write_atomic(&skill, SKILL).map_err(|e| format!("{}: {e}", skill.display()))?;
     eprintln!(
-        "verdict: installed the verdict skill in {}",
+        "approbo: installed the approbo skill in {}",
         skill.display()
     );
     Ok(())
 }
 
-/// Whether the settings in `text` run verdict's hook for any event of `agent`.
+/// Whether the settings in `text` run approbo's hook for any event of `agent`.
 fn runs_our_hook(agent: &Agent, text: &str) -> bool {
     serde_json::from_str::<serde_json::Value>(text)
         .ok()
         .is_some_and(|s| our_command(agent, &s).is_some())
 }
 
-/// Tell the reviewer about verdict's hooks in a settings file other than
+/// Tell the reviewer about approbo's hooks in a settings file other than
 /// `file`: with both, the agent runs the hook twice in this repo, and after
 /// `--remove` the other file still runs it.
 fn warn_elsewhere(agent: &Agent, file: &Path, remove: bool) {
@@ -657,7 +657,7 @@ fn warn_elsewhere(agent: &Agent, file: &Path, remove: bool) {
     if let Ok(user) = agent_dir(agent, false) {
         others.push((
             settings_file(agent, &user),
-            format!("verdict setup{flag} --remove"),
+            format!("approbo setup{flag} --remove"),
         ));
     }
     if let Some(repo) = std::env::current_dir()
@@ -667,7 +667,7 @@ fn warn_elsewhere(agent: &Agent, file: &Path, remove: bool) {
         let dir = repo.join(&agent.install.project_dir);
         others.push((
             settings_file(agent, &dir),
-            format!("verdict setup{flag} --remove --project"),
+            format!("approbo setup{flag} --remove --project"),
         ));
         for extra in &agent.install.other_settings {
             others.push((dir.join(extra), String::new()));
@@ -685,20 +685,20 @@ fn warn_elsewhere(agent: &Agent, file: &Path, remove: bool) {
         };
         if remove {
             eprintln!(
-                "verdict: {} still has verdict's hooks; {fix}",
+                "approbo: {} still has approbo's hooks; {fix}",
                 other.display()
             );
         } else {
             eprintln!(
-                "verdict: {} also has verdict's hooks, so the hook runs twice in this repo; {fix}",
+                "approbo: {} also has approbo's hooks, so the hook runs twice in this repo; {fix}",
                 other.display()
             );
         }
     }
 }
 
-/// A settings file with verdict's hooks that this version's `setup` would change:
-/// it was set up by an older verdict, which an update replaced without running
+/// A settings file with approbo's hooks that this version's `setup` would change:
+/// it was set up by an older approbo, which an update replaced without running
 /// `setup` again.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Stale {
@@ -715,11 +715,11 @@ pub struct Stale {
     pub missing: Vec<&'static str>,
 }
 
-/// The hook command verdict's hooks in `settings` run, if it has any.
+/// The hook command approbo's hooks in `settings` run, if it has any.
 fn our_command(agent: &Agent, settings: &serde_json::Value) -> Option<String> {
     let key = match agent.install.layout {
         Layout::MatcherGroups => "hooks",
-        Layout::NamedHook => "verdict",
+        Layout::NamedHook => "approbo",
     };
     let events = settings[key].as_object()?;
     for list in events.values().filter_map(serde_json::Value::as_array) {
@@ -738,8 +738,8 @@ fn our_command(agent: &Agent, settings: &serde_json::Value) -> Option<String> {
 }
 
 /// What `text` (a settings file in `dir`) lacks of this version's setup, keeping
-/// the hook command it already has. `None` when it has no verdict hooks: it was
-/// never set up, and verdict doesn't ask to set it up.
+/// the hook command it already has. `None` when it has no approbo hooks: it was
+/// never set up, and approbo doesn't ask to set it up.
 fn stale_in(agent: &Agent, dir: &Path, text: &str, project: bool) -> Option<Stale> {
     let settings: serde_json::Value = serde_json::from_str(text).ok()?;
     let command = our_command(agent, &settings)?;
@@ -766,7 +766,7 @@ fn stale_in(agent: &Agent, dir: &Path, text: &str, project: bool) -> Option<Stal
     })
 }
 
-/// The settings files (user and project, for each known agent) whose verdict
+/// The settings files (user and project, for each known agent) whose approbo
 /// setup is out of date.
 pub fn stale() -> Vec<Stale> {
     stale_for(None)
@@ -815,9 +815,9 @@ fn declined_path() -> PathBuf {
 pub fn offer() -> Vec<Stale> {
     let set = |k: &str| std::env::var_os(k).is_some_and(|v| !v.is_empty());
     if [
-        "VERDICT_NO_SETUP_CHECK",
-        "VERDICT_SCRIPT",
-        "VERDICT_SCREENSHOT",
+        "APPROBO_NO_SETUP_CHECK",
+        "APPROBO_SCRIPT",
+        "APPROBO_SCREENSHOT",
         "CI",
     ]
     .iter()
@@ -882,7 +882,7 @@ pub fn describe(list: &[Stale]) -> String {
         .and_then(|s| agents::get(&s.agent))
         .map_or("agent", |a| a.display.as_str());
     format!(
-        "This verdict changed its {label} setup: {}",
+        "This approbo changed its {label} setup: {}",
         parts.join("; ")
     )
 }
@@ -924,20 +924,20 @@ pub fn offer_in_terminal() {
     if list.is_empty() {
         return;
     }
-    eprintln!("verdict: {}.", describe(&list));
-    eprint!("verdict: update it now? [Y/n] ");
+    eprintln!("approbo: {}.", describe(&list));
+    eprint!("approbo: update it now? [Y/n] ");
     let Some(confirm) = read_confirmation(&mut std::io::stdin().lock()) else {
         return;
     };
     if confirm {
         if let Err(e) = refresh(&list) {
-            eprintln!("verdict setup: {e}");
+            eprintln!("approbo setup: {e}");
         }
     } else {
         decline();
         eprintln!(
-            "verdict: left it as it is; run `verdict setup --hooks` when you want it \
-             (verdict asks again after the next update)"
+            "approbo: left it as it is; run `approbo setup --hooks` when you want it \
+             (approbo asks again after the next update)"
         );
     }
 }
@@ -959,7 +959,7 @@ fn skill_path(agent: &Agent, dir: &Path) -> Option<PathBuf> {
     Some(path)
 }
 
-/// `verdict skill ...`.
+/// `approbo skill ...`.
 pub fn skill(args: SkillArgs) -> ExitCode {
     match args.cmd {
         None => {
@@ -978,7 +978,7 @@ pub fn skill(args: SkillArgs) -> ExitCode {
                     ExitCode::SUCCESS
                 }
                 Err(e) => {
-                    eprintln!("verdict skill: {e}");
+                    eprintln!("approbo skill: {e}");
                     ExitCode::FAILURE
                 }
             }
@@ -1000,19 +1000,19 @@ mod tests {
         let codex = agents::get("codex").unwrap();
         assert_eq!(
             skill_path(codex, Path::new("/h/.codex")).unwrap(),
-            Path::new("/h/.agents/skills/verdict/SKILL.md")
+            Path::new("/h/.agents/skills/approbo/SKILL.md")
         );
         assert_eq!(
             skill_path(claude(), Path::new("/h/.claude")).unwrap(),
-            Path::new("/h/.claude/skills/verdict/SKILL.md")
+            Path::new("/h/.claude/skills/approbo/SKILL.md")
         );
     }
 
     #[test]
-    fn allows_verdict_hook_commit_once_and_removes_it() {
+    fn allows_approbo_hook_commit_once_and_removes_it() {
         let a = claude();
-        let rule = "Bash(verdict hook --commit *)";
-        let mut s = json!({ "permissions": { "allow": ["Bash(ls)", "Bash(/old/verdict hook --commit *)"] } });
+        let rule = "Bash(approbo hook --commit *)";
+        let mut s = json!({ "permissions": { "allow": ["Bash(ls)", "Bash(/old/approbo hook --commit *)"] } });
         // An old binary's rule is replaced; other rules stay.
         assert!(edit_permission(a, &mut s, rule, false));
         assert_eq!(s["permissions"]["allow"], json!(["Bash(ls)", rule]));
@@ -1033,18 +1033,18 @@ mod tests {
             "theme": "dark",
             "hooks": { "Stop": [{ "hooks": [{ "type": "command", "command": "other" }] }] }
         });
-        assert!(edit_settings(a, &mut s, "verdict hook", false));
+        assert!(edit_settings(a, &mut s, "approbo hook", false));
         assert_eq!(s["theme"], "dark");
         assert_eq!(s["hooks"]["Stop"].as_array().unwrap().len(), 2);
         assert_eq!(s["hooks"]["Stop"][1]["hooks"][0]["timeout"], 86_400);
         assert_eq!(
             s["hooks"]["UserPromptSubmit"][0]["hooks"][0]["command"],
-            "verdict hook"
+            "approbo hook"
         );
         // Again: nothing changes.
-        assert!(!edit_settings(a, &mut s, "verdict hook", false));
+        assert!(!edit_settings(a, &mut s, "approbo hook", false));
         // Remove: only ours go.
-        assert!(edit_settings(a, &mut s, "verdict hook", true));
+        assert!(edit_settings(a, &mut s, "approbo hook", true));
         assert_eq!(
             s,
             json!({
@@ -1057,12 +1057,12 @@ mod tests {
     #[test]
     fn recognizes_absolute_and_quoted_commands() {
         let e = |c: &str| json!({ "hooks": [{ "type": "command", "command": c }] });
-        assert!(is_ours(&e("verdict hook")));
-        assert!(is_ours(&e("/home/u/.cargo/bin/verdict hook")));
+        assert!(is_ours(&e("approbo hook")));
+        assert!(is_ours(&e("/home/u/.cargo/bin/approbo hook")));
         assert!(is_ours(&e(
-            "\"C:\\Program Files\\verdict\\verdict.exe\" hook"
+            "\"C:\\Program Files\\approbo\\approbo.exe\" hook"
         )));
-        assert!(!is_ours(&e("verdictish hook")));
+        assert!(!is_ours(&e("approboish hook")));
         assert!(!is_ours(&e("other")));
     }
 
@@ -1073,12 +1073,12 @@ mod tests {
             "hooks": { "Stop": [{
                 "matcher": "",
                 "hooks": [
-                    { "type": "command", "command": "verdict hook" },
+                    { "type": "command", "command": "approbo hook" },
                     { "type": "command", "command": "notify-send done" }
                 ]
             }] }
         });
-        assert!(edit_settings(a, &mut s, "verdict hook", true));
+        assert!(edit_settings(a, &mut s, "approbo hook", true));
         assert_eq!(
             s["hooks"]["Stop"],
             json!([{
@@ -1086,8 +1086,8 @@ mod tests {
                 "hooks": [{ "type": "command", "command": "notify-send done" }]
             }])
         );
-        // Adding again: the entry with the other command isn't verdict's any more.
-        assert!(edit_settings(a, &mut s, "verdict hook", false));
+        // Adding again: the entry with the other command isn't approbo's any more.
+        assert!(edit_settings(a, &mut s, "approbo hook", false));
         assert_eq!(s["hooks"]["Stop"].as_array().unwrap().len(), 2);
     }
 
@@ -1098,30 +1098,30 @@ mod tests {
             "hooks": {
                 "Stop": [
                     { "hooks": [
-                        { "type": "command", "command": "/old/bin/verdict hook", "timeout": 600 },
+                        { "type": "command", "command": "/old/bin/approbo hook", "timeout": 600 },
                         { "type": "command", "command": "notify-send done" }
                     ] },
-                    { "hooks": [{ "type": "command", "command": "verdict hook" }] }
+                    { "hooks": [{ "type": "command", "command": "approbo hook" }] }
                 ],
                 "UserPromptSubmit": [
-                    { "hooks": [{ "type": "command", "command": "verdict hook", "timeout": 30 }] }
+                    { "hooks": [{ "type": "command", "command": "approbo hook", "timeout": 30 }] }
                 ]
             }
         });
-        assert!(edit_settings(a, &mut s, "/new/bin/verdict hook", false));
+        assert!(edit_settings(a, &mut s, "/new/bin/approbo hook", false));
         assert_eq!(
             s["hooks"]["Stop"],
             json!([{ "hooks": [
-                { "type": "command", "command": "/new/bin/verdict hook", "timeout": 86_400 },
+                { "type": "command", "command": "/new/bin/approbo hook", "timeout": 86_400 },
                 { "type": "command", "command": "notify-send done" }
             ] }])
         );
         assert_eq!(
             s["hooks"]["UserPromptSubmit"][0]["hooks"][0]["command"],
-            "/new/bin/verdict hook"
+            "/new/bin/approbo hook"
         );
         assert_eq!(s["hooks"]["SessionEnd"].as_array().unwrap().len(), 1);
-        assert!(!edit_settings(a, &mut s, "/new/bin/verdict hook", false));
+        assert!(!edit_settings(a, &mut s, "/new/bin/approbo hook", false));
     }
 
     #[test]
@@ -1129,7 +1129,7 @@ mod tests {
         let a = claude();
         assert!(runs_our_hook(
             a,
-            r#"{"hooks":{"Notification":[{"hooks":[{"command":"verdict hook"}]}]}}"#
+            r#"{"hooks":{"Notification":[{"hooks":[{"command":"approbo hook"}]}]}}"#
         ));
         assert!(!runs_our_hook(
             a,
@@ -1142,15 +1142,15 @@ mod tests {
     #[test]
     fn edits_named_hook_layout_for_antigravity() {
         let a = agents::get("antigravity").unwrap();
-        let cmd = "verdict hook --agent antigravity";
+        let cmd = "approbo hook --agent antigravity";
         let mut s = json!({
             "other-hook": { "Stop": [{ "type": "command", "command": "echo hi" }] }
         });
         assert!(edit_settings(a, &mut s, cmd, false));
         assert!(s["other-hook"].is_object());
-        assert_eq!(s["verdict"]["Stop"][0]["command"], cmd);
-        assert_eq!(s["verdict"]["Stop"][0]["timeout"], 86_400);
-        assert_eq!(s["verdict"]["PreToolUse"][0]["hooks"][0]["command"], cmd);
+        assert_eq!(s["approbo"]["Stop"][0]["command"], cmd);
+        assert_eq!(s["approbo"]["Stop"][0]["timeout"], 86_400);
+        assert_eq!(s["approbo"]["PreToolUse"][0]["hooks"][0]["command"], cmd);
         assert!(runs_our_hook(a, &s.to_string()));
         assert!(!edit_settings(a, &mut s, cmd, false));
         assert!(edit_settings(a, &mut s, cmd, true));
@@ -1169,18 +1169,18 @@ mod tests {
         let dir = dir.as_path();
         // Never set up: nothing to offer.
         assert_eq!(stale_in(a, dir, r#"{"theme":"dark"}"#, false), None);
-        // Set up by an older verdict: hooks without the commit permission or PostToolUse.
+        // Set up by an older approbo: hooks without the commit permission or PostToolUse.
         let old = json!({ "hooks": {
-            "Stop": [{ "hooks": [{ "type": "command", "command": "/opt/verdict hook", "timeout": 86_400 }] }]
+            "Stop": [{ "hooks": [{ "type": "command", "command": "/opt/approbo hook", "timeout": 86_400 }] }]
         } });
         let s = stale_in(a, dir, &old.to_string(), false).expect("stale");
-        assert_eq!(s.command, "/opt/verdict hook");
+        assert_eq!(s.command, "/opt/approbo hook");
         assert_eq!(s.missing, ["newer hooks", "the commit permission"]);
         assert!(!s.skill);
         // Up to date with its own command, whichever binary checks.
         let mut current = old.clone();
-        edit_settings(a, &mut current, "/opt/verdict hook", false);
-        edit_permission(a, &mut current, "Bash(/opt/verdict hook --commit *)", false);
+        edit_settings(a, &mut current, "/opt/approbo hook", false);
+        edit_permission(a, &mut current, "Bash(/opt/approbo hook --commit *)", false);
         assert_eq!(stale_in(a, dir, &current.to_string(), false), None);
         // An installed skill that's older than this version's.
         crate::store::write_atomic(&skill_path(a, dir).unwrap(), "old skill").unwrap();
@@ -1215,12 +1215,12 @@ mod tests {
     fn commit_rule_names_the_hooks_binary() {
         let a = claude();
         assert_eq!(
-            commit_rule(a, "verdict hook").as_deref(),
-            Some("Bash(verdict hook --commit *)")
+            commit_rule(a, "approbo hook").as_deref(),
+            Some("Bash(approbo hook --commit *)")
         );
         assert_eq!(
-            commit_rule(a, "\"C:\\Program Files\\verdict.exe\" hook").as_deref(),
-            Some("Bash(C:\\Program Files\\verdict.exe hook --commit *)")
+            commit_rule(a, "\"C:\\Program Files\\approbo.exe\" hook").as_deref(),
+            Some("Bash(C:\\Program Files\\approbo.exe hook --commit *)")
         );
     }
 
@@ -1228,29 +1228,29 @@ mod tests {
     fn removing_everything_leaves_no_empty_hooks() {
         let a = claude();
         let mut s = json!({});
-        edit_settings(a, &mut s, "verdict hook", false);
-        edit_settings(a, &mut s, "verdict hook", true);
+        edit_settings(a, &mut s, "approbo hook", false);
+        edit_settings(a, &mut s, "approbo hook", true);
         assert_eq!(s, json!({}));
     }
 
     #[test]
-    fn remove_cleans_verdict_hooks_from_any_event_not_just_current_install_events() {
+    fn remove_cleans_approbo_hooks_from_any_event_not_just_current_install_events() {
         let a = claude();
         let mut s = json!({
             "hooks": {
                 "Notification": [
-                    { "hooks": [{ "type": "command", "command": "verdict hook" }] }
+                    { "hooks": [{ "type": "command", "command": "approbo hook" }] }
                 ],
                 "LegacyEvent": [
                     { "hooks": [
-                        { "type": "command", "command": "/opt/verdict hook" },
+                        { "type": "command", "command": "/opt/approbo hook" },
                         { "type": "command", "command": "keep-me" }
                     ] }
                 ]
             }
         });
         assert!(runs_our_hook(a, &s.to_string()));
-        assert!(edit_settings(a, &mut s, "verdict hook", true));
+        assert!(edit_settings(a, &mut s, "approbo hook", true));
         assert!(!runs_our_hook(a, &s.to_string()));
         assert_eq!(
             s,
@@ -1272,10 +1272,10 @@ mod tests {
         let original = b"\xff\xfe{\"theme\":\"dark\"}";
         std::fs::write(&file, original).unwrap();
 
-        let err = write_setup_in(a, &dir, false, true, false, "verdict hook").unwrap_err();
+        let err = write_setup_in(a, &dir, false, true, false, "approbo hook").unwrap_err();
         assert!(err.contains(&file.display().to_string()), "{err}");
         assert_eq!(std::fs::read(&file).unwrap(), original);
-        assert!(!file.with_extension("json.bak-verdict").exists());
+        assert!(!file.with_extension("json.bak-approbo").exists());
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1309,11 +1309,11 @@ mod tests {
         let mut s = json!({
             "hooks": {
                 "Notification": [
-                    { "hooks": [{ "type": "command", "command": "verdict hook" }] }
+                    { "hooks": [{ "type": "command", "command": "approbo hook" }] }
                 ],
                 "LegacyEvent": [
                     { "hooks": [
-                        { "type": "command", "command": "/old/verdict hook" },
+                        { "type": "command", "command": "/old/approbo hook" },
                         { "type": "command", "command": "keep-me" }
                     ] }
                 ],
@@ -1321,7 +1321,7 @@ mod tests {
                     {
                         "matcher": "Read",
                         "hooks": [
-                            { "type": "command", "command": "/old/verdict hook", "timeout": 10 },
+                            { "type": "command", "command": "/old/approbo hook", "timeout": 10 },
                             { "type": "command", "command": "audit-read" }
                         ]
                     }
@@ -1330,14 +1330,14 @@ mod tests {
                     {
                         "matcher": "CustomStop",
                         "hooks": [
-                            { "type": "command", "command": "verdict hook" },
+                            { "type": "command", "command": "approbo hook" },
                             { "type": "command", "command": "notify-done" }
                         ]
                     }
                 ]
             }
         });
-        assert!(edit_settings(a, &mut s, "verdict hook", false));
+        assert!(edit_settings(a, &mut s, "approbo hook", false));
         assert!(s["hooks"].get("Notification").is_none());
         assert_eq!(
             s["hooks"]["LegacyEvent"],
@@ -1352,7 +1352,7 @@ mod tests {
                 },
                 {
                     "matcher": "Edit|Write|MultiEdit|NotebookEdit|Bash",
-                    "hooks": [{ "type": "command", "command": "verdict hook", "timeout": 30 }]
+                    "hooks": [{ "type": "command", "command": "approbo hook", "timeout": 30 }]
                 }
             ])
         );
@@ -1364,11 +1364,11 @@ mod tests {
                     "hooks": [{ "type": "command", "command": "notify-done" }]
                 },
                 {
-                    "hooks": [{ "type": "command", "command": "verdict hook", "timeout": 86_400 }]
+                    "hooks": [{ "type": "command", "command": "approbo hook", "timeout": 86_400 }]
                 }
             ])
         );
-        assert!(!edit_settings(a, &mut s, "verdict hook", false));
+        assert!(!edit_settings(a, &mut s, "approbo hook", false));
     }
 
     #[test]
@@ -1379,7 +1379,7 @@ mod tests {
         let settings = settings_file(claude(), &agent_dir);
         std::fs::write(
             &settings,
-            r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"/opt/verdict hook"}]}]}}"#,
+            r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"/opt/approbo hook"}]}]}}"#,
         )
         .unwrap();
         let skill = skill_path(claude(), &agent_dir).unwrap();
@@ -1399,7 +1399,7 @@ mod tests {
 
         let updated = std::fs::read_to_string(&settings).unwrap();
         assert!(updated.contains("UserPromptSubmit"), "{updated}");
-        assert!(updated.contains("/opt/verdict hook"), "{updated}");
+        assert!(updated.contains("/opt/approbo hook"), "{updated}");
         assert_eq!(std::fs::read_to_string(&skill).unwrap(), SKILL);
         assert!(
             stale_for(Some(&repo))

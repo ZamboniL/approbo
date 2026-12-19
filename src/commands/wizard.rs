@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The questions `verdict setup` asks in a terminal: the reviewer's preferences,
+//! The questions `approbo setup` asks in a terminal: the reviewer's preferences,
 //! written to config.toml, then which agent to connect and where to add its hooks.
 //!
 //! It edits the config in place: keys it doesn't ask about, comments and layout
@@ -26,7 +26,7 @@ struct Prefs {
 
 /// What the questions depend on besides the config.
 struct Ctx {
-    /// Every theme `verdict themes` lists.
+    /// Every theme `approbo themes` lists.
     themes: Vec<String>,
     /// Running inside tmux, where the hook's terminal interface opens in a popup,
     /// pane or window.
@@ -346,7 +346,7 @@ fn load_config_text(file: &std::path::Path) -> Result<(Option<String>, String), 
     // Refuse a broken config before asking anything, rather than after.
     let doc = text.parse::<DocumentMut>().map_err(|e| {
         format!(
-            "{} isn't valid TOML ({e}); fix it first, verdict won't overwrite it",
+            "{} isn't valid TOML ({e}); fix it first, approbo won't overwrite it",
             file.display()
         )
     })?;
@@ -355,7 +355,7 @@ fn load_config_text(file: &std::path::Path) -> Result<(Option<String>, String), 
             && !item.is_table_like()
         {
             return Err(format!(
-                "[{section}] in {} isn't a table; fix it first, verdict won't overwrite it",
+                "[{section}] in {} isn't a table; fix it first, approbo won't overwrite it",
                 file.display()
             ));
         }
@@ -380,7 +380,7 @@ pub fn run(dry: bool) -> Result<(), String> {
         input: stdin.lock(),
         output: std::io::stdout(),
     };
-    p.say("verdict setup: a few questions about how you like to review.");
+    p.say("approbo setup: a few questions about how you like to review.");
     p.say("Enter keeps the value in [brackets]. Ctrl+D stops without saving.");
     p.say(&format!("Your answers go in {}.", file.display()));
     let Ok(new) = p.ask(&old, &ctx) else {
@@ -440,7 +440,7 @@ fn setup_chosen_agents<'a>(
     if errs.is_empty() {
         Ok(())
     } else {
-        Err(errs.join("\nverdict setup: "))
+        Err(errs.join("\napprobo setup: "))
     }
 }
 
@@ -529,7 +529,7 @@ impl<R: BufRead, W: Write> Prompt<R, W> {
             where_.insert(1, ("project", project_label.as_str()));
         }
         let question = format!(
-            "Connect verdict to {}, so a review opens when the agent finishes a turn?",
+            "Connect approbo to {}, so a review opens when the agent finishes a turn?",
             and_list(
                 &chosen
                     .iter()
@@ -548,7 +548,7 @@ impl<R: BufRead, W: Write> Prompt<R, W> {
                 };
                 let cmds: Vec<String> = chosen
                     .iter()
-                    .map(|a| format!("`verdict setup --hooks{}`", flag(a)))
+                    .map(|a| format!("`approbo setup --hooks{}`", flag(a)))
                     .collect();
                 self.say(&format!("Run {} when you want them.", and_list(&cmds)));
                 Ok(None)
@@ -624,7 +624,7 @@ mod tests {
         assert!(out.contains("Which coding agents do you use?"), "{out}");
         assert!(out.contains("> [claude, codex]"), "{out}");
         assert!(
-            out.contains("Connect verdict to Claude Code and Codex"),
+            out.contains("Connect approbo to Claude Code and Codex"),
             "{out}"
         );
         assert!(
@@ -651,11 +651,11 @@ mod tests {
         let (got, out) = connect("claude\n2\n", &["claude"], false);
         assert_eq!(got, None);
         assert!(!out.contains("this repository"), "{out}");
-        assert!(out.contains("Run `verdict setup --hooks` when"), "{out}");
+        assert!(out.contains("Run `approbo setup --hooks` when"), "{out}");
         let (_, out) = connect("1,3\nno\n", &["claude"], true);
         assert!(
             out.contains(
-                "Run `verdict setup --hooks` and `verdict setup --hooks --agent codex` when"
+                "Run `approbo setup --hooks` and `approbo setup --hooks --agent codex` when"
             ),
             "{out}"
         );
@@ -922,7 +922,7 @@ mod tests {
         .unwrap_err();
         assert_eq!(
             err,
-            "claude: permission denied\nverdict setup: codex: disk full"
+            "claude: permission denied\napprobo setup: codex: disk full"
         );
         assert_eq!(err.matches("permission denied").count(), 1);
         assert_eq!(err.matches("disk full").count(), 1);

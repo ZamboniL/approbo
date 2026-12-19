@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Give verdict's main thread on Windows the 8 MiB of stack it gets on Linux and
+//! Give approbo's main thread on Windows the 8 MiB of stack it gets on Linux and
 //! macOS. Windows links programs with 1 MiB, and highlighting some grammars
 //! (Kotlin, C++) needs more than that in a debug build.
 

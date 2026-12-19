@@ -1,5 +1,5 @@
 ---
-// Interactive Verdict preview faithfully reproducing both the running native
+// Interactive Approbo preview faithfully reproducing both the running native
 // eframe window (Graphite / Stone Light) and the ratatui terminal interface
 // from a single shared review state, using the ratelimit demo fixture.
 // On mobile (<= 720px), displays a crisp screenshot of the running native app.
@@ -11,7 +11,7 @@ import heroShot from '../assets/hero-workbench.png';
 	<div class="wb-mobile-frame">
 		<Image
 			src={heroShot}
-			alt="Verdict native window reviewing ratelimit changes in Cargo.toml and src/limiter.rs"
+			alt="Approbo native window reviewing ratelimit changes in Cargo.toml and src/limiter.rs"
 			widths={[480, 760, 1200]}
 			sizes="(max-width: 720px) calc(100vw - 32px), 1px"
 			loading="eager"
@@ -46,14 +46,14 @@ import heroShot from '../assets/hero-workbench.png';
 		</div>
 	</div>
 
-	<div class="wb-frame" tabindex="0" aria-label="Interactive Verdict review preview">
+	<div class="wb-frame" tabindex="0" aria-label="Interactive Approbo review preview">
 		<div class="wb-stage">
 			<!-- ===================== NATIVE WINDOW (eframe GUI) ===================== -->
 			<div class="wb-pane wb-gui is-active" data-wb-gui>
 				<div class="wb-topbar-wrap">
 					<div class="wb-topbar">
 						<div class="wb-topbar-left">
-							<span class="wordmark">Verdict</span>
+							<span class="wordmark">Approbo</span>
 							<span class="wb-slash">/</span>
 							<span class="wb-repo">ratelimit</span>
 						</div>
@@ -542,7 +542,7 @@ import heroShot from '../assets/hero-workbench.png';
 		<div class="wb-sheet-backdrop" data-wb-drawer aria-hidden="true">
 			<div class="wb-sheet" role="dialog" aria-label="Compiled feedback preview">
 				<div class="wb-drawer-bar">
-					<span class="wb-drawer-path">.git/verdict-feedback.md</span>
+					<span class="wb-drawer-path">.git/approbo-feedback.md</span>
 					<span class="wb-drawer-sub">Returned to the Claude Code session automatically</span>
 					<button type="button" class="wb-drawer-close" data-wb-drawer-close aria-label="Close feedback preview">Close</button>
 				</div>

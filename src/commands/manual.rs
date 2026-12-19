@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! `verdict [--staged | RANGE] [PATH]`: a review started by hand, completely
-//! separate from `verdict hook` unless `--session ID` is passed explicitly.
+//! `approbo [--staged | RANGE] [PATH]`: a review started by hand, completely
+//! separate from `approbo hook` unless `--session ID` is passed explicitly.
 
 use super::sources::{self, Input};
 use crate::diff::FileDiff;
@@ -19,7 +19,7 @@ pub struct Opts {
     pub agent_context: Option<String>,
     /// What to review, when it's not the working tree, the index or a range.
     pub input: Input,
-    /// The commit range to review (`verdict A..B`), with the default input.
+    /// The commit range to review (`approbo A..B`), with the default input.
     pub range: Option<String>,
     /// Repository path when supplied by a subcommand (`show`, `pr`, ...).
     pub path: Option<PathBuf>,
@@ -29,7 +29,7 @@ pub struct Opts {
     pub base: Option<String>,
     /// Follow the diff while the review is open (`--watch`).
     pub watch: bool,
-    /// Post the review to the pull request (`verdict pr N --post`).
+    /// Post the review to the pull request (`approbo pr N --post`).
     pub post: bool,
 }
 
@@ -43,7 +43,7 @@ pub enum SessionArg {
     Off,
 }
 
-/// `verdict [--staged | RANGE] [PATH]`, or a subcommand's review. The command line
+/// `approbo [--staged | RANGE] [PATH]`, or a subcommand's review. The command line
 /// has already sorted the range from the path (see `parse_target` in `main.rs`).
 pub fn run(opts: Opts) -> Result<(), String> {
     let Opts {
@@ -102,7 +102,7 @@ pub fn run(opts: Opts) -> Result<(), String> {
             ));
         }
         eprintln!(
-            "verdict: reviewing the changes of session {}",
+            "approbo: reviewing the changes of session {}",
             state.label()
         );
         let source = git::Source::Session {
@@ -138,14 +138,14 @@ pub fn run(opts: Opts) -> Result<(), String> {
         ));
     }
     if files.is_empty() && watch {
-        eprintln!("verdict: nothing to review yet; watching for changes");
+        eprintln!("approbo: nothing to review yet; watching for changes");
     } else if files.is_empty() {
         match &source {
-            git::Source::Worktree => eprintln!("verdict: no unreviewed changes"),
+            git::Source::Worktree => eprintln!("approbo: no unreviewed changes"),
             git::Source::Range { label, .. } => {
-                eprintln!("verdict: no changes in {label} to review");
+                eprintln!("approbo: no changes in {label} to review");
             }
-            s => eprintln!("verdict: no {} to review", s.describe()),
+            s => eprintln!("approbo: no {} to review", s.describe()),
         }
         return Ok(());
     }
@@ -156,7 +156,8 @@ pub fn run(opts: Opts) -> Result<(), String> {
     review.cfg = config::load_for(&repo);
     if !review.cfg.untrusted_repo_checks.is_empty() {
         eprintln!(
-            "verdict: .verdict.toml defines checks that aren't trusted yet; run `verdict trust` to allow them"
+            "approbo: {} defines checks that aren't trusted yet; run `approbo trust` to allow them",
+            config::REPO_CONFIG_FILE
         );
     }
     review.extra_notes = extra_notes;
@@ -186,17 +187,17 @@ pub fn run(opts: Opts) -> Result<(), String> {
     if let Some(Some(gh)) = outcome.as_ref().map(|o| o.github.as_ref()) {
         let t = review_target.as_ref().expect("set with --post");
         match crate::github::post(t, gh) {
-            Ok(url) => eprintln!("verdict: review posted to {}#{} {url}", t.slug, t.number),
+            Ok(url) => eprintln!("approbo: review posted to {}#{} {url}", t.slug, t.number),
             Err(e) => {
-                eprintln!("verdict: {e}");
+                eprintln!("approbo: {e}");
                 // Keep the review, so the work isn't lost and can be posted again.
                 let dir = git::git_dir(&repo).unwrap_or_else(|| repo.clone());
                 match crate::github::save_unposted(&dir, t, gh) {
                     Ok((file, cmd)) => eprintln!(
-                        "verdict: the review is saved in {}; to post it again:\n  {cmd}",
+                        "approbo: the review is saved in {}; to post it again:\n  {cmd}",
                         file.display()
                     ),
-                    Err(e) => eprintln!("verdict: could not save the review: {e}"),
+                    Err(e) => eprintln!("approbo: could not save the review: {e}"),
                 }
             }
         }
@@ -209,15 +210,15 @@ pub fn run(opts: Opts) -> Result<(), String> {
         return Ok(());
     };
     if let Some(p) = git::git_dir(&repo) {
-        let saved = p.join("verdict-feedback.md");
+        let saved = p.join("approbo-feedback.md");
         if let Err(e) = std::fs::write(&saved, &m) {
-            eprintln!("verdict: could not save {}: {e}", saved.display());
+            eprintln!("approbo: could not save {}: {e}", saved.display());
         }
     }
     match &picked {
         Some((id, state)) => {
             let said = deliver_session_feedback(id, state, &m, &cfg.terminal);
-            eprintln!("verdict: {said}");
+            eprintln!("approbo: {said}");
         }
         None => print!("{m}"),
     }

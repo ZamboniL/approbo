@@ -136,7 +136,7 @@ impl App {
         if let Some(reg) = REG.get().filter(|r| !r.warnings.is_empty()) {
             spans.push(Span::styled(
                 format!(
-                    " · {} highlight warning(s), see `verdict langs`",
+                    " · {} highlight warning(s), see `approbo langs`",
                     reg.warnings.len()
                 ),
                 fg(pal::AMBER),
@@ -875,7 +875,7 @@ fn help(f: &mut Frame, area: Rect) {
     f.render_widget(
         Paragraph::new(lines).wrap(Wrap { trim: false }).block(
             Block::bordered()
-                .title(" verdict keys (any key closes) ")
+                .title(" approbo keys (any key closes) ")
                 .border_style(fg(pal::ACCENT))
                 .style(Style::new().bg(pal::PANEL)),
         ),

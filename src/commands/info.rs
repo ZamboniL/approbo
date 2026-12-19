@@ -15,7 +15,7 @@ fn print_warnings(reg: &highlight::Registry) {
     }
 }
 
-/// `verdict langs`: the config directory, every language with its aliases, and
+/// `approbo langs`: the config directory, every language with its aliases, and
 /// grammar warnings.
 pub fn langs() -> ExitCode {
     let reg = highlight::Registry::load();
@@ -36,7 +36,7 @@ pub fn langs() -> ExitCode {
     ExitCode::SUCCESS
 }
 
-/// `verdict themes`: every syntax theme, with `*` on the active one.
+/// `approbo themes`: every syntax theme, with `*` on the active one.
 pub fn themes() -> ExitCode {
     let reg = highlight::Registry::load();
     for (name, user) in &reg.themes {
@@ -47,7 +47,7 @@ pub fn themes() -> ExitCode {
     ExitCode::SUCCESS
 }
 
-/// `verdict keys`: every action `[keys]` can rebind, with the keys it has now.
+/// `approbo keys`: every action `[keys]` can rebind, with the keys it has now.
 pub fn keys() -> ExitCode {
     use crate::ui::keys::{ACTIONS, load_keymap};
     let warnings = load_keymap();
@@ -62,12 +62,12 @@ pub fn keys() -> ExitCode {
         println!("{mark} {:<width$}  {:<22}  {}", a.name, keys, a.title);
     }
     for w in warnings {
-        eprintln!("verdict: {w}");
+        eprintln!("approbo: {w}");
     }
     ExitCode::SUCCESS
 }
 
-/// `verdict lang FILE`: the language `file` is highlighted as.
+/// `approbo lang FILE`: the language `file` is highlighted as.
 pub fn lang(file: &str) -> ExitCode {
     let reg = highlight::Registry::load();
     let first = std::fs::read_to_string(file)
@@ -108,7 +108,7 @@ fn repo_relative(file: &str) -> Option<String> {
     Some(parts.join("/"))
 }
 
-/// `verdict plugins`: the plugins folder, each plugin with what it contributes,
+/// `approbo plugins`: the plugins folder, each plugin with what it contributes,
 /// and why any plugin or pack didn't load.
 pub fn plugins() -> ExitCode {
     let dir = plugins::dir();
@@ -166,13 +166,13 @@ pub fn plugins() -> ExitCode {
     ExitCode::SUCCESS
 }
 
-/// `verdict init`: create the config directory and its folders, and an example
+/// `approbo init`: create the config directory and its folders, and an example
 /// `config.toml` unless there's one already.
 pub fn init() -> ExitCode {
     let dir = highlight::config_dir();
     for sub in ["grammars", "themes", "extensions", "plugins"] {
         if let Err(e) = std::fs::create_dir_all(dir.join(sub)) {
-            eprintln!("verdict: {e}");
+            eprintln!("approbo: {e}");
             return ExitCode::FAILURE;
         }
     }
@@ -180,7 +180,7 @@ pub fn init() -> ExitCode {
     if cfg.exists() {
         println!("{} already exists, left untouched", cfg.display());
     } else if let Err(e) = std::fs::write(&cfg, highlight::EXAMPLE_CONFIG) {
-        eprintln!("verdict: {e}");
+        eprintln!("approbo: {e}");
         return ExitCode::FAILURE;
     } else {
         println!("wrote {}", cfg.display());
@@ -194,43 +194,43 @@ pub fn init() -> ExitCode {
         "unpacked VS Code extensions in {}/extensions,",
         dir.display()
     );
-    println!("or verdict plugins in {}/plugins", dir.display());
-    println!("`verdict setup` asks for your preferences and writes them for you");
+    println!("or approbo plugins in {}/plugins", dir.display());
+    println!("`approbo setup` asks for your preferences and writes them for you");
     ExitCode::SUCCESS
 }
 
-/// `verdict reset [PATH]`: forget the approvals a manual review saved, so the next
-/// `verdict` shows everything `git diff HEAD` shows.
+/// `approbo reset [PATH]`: forget the approvals a manual review saved, so the next
+/// `approbo` shows everything `git diff HEAD` shows.
 pub fn reset(path: Option<&std::path::Path>) -> ExitCode {
     let dir = path.unwrap_or(std::path::Path::new("."));
     let Some(repo) = git::toplevel(dir) else {
-        eprintln!("verdict: {} is not inside a git repository", dir.display());
+        eprintln!("approbo: {} is not inside a git repository", dir.display());
         return ExitCode::FAILURE;
     };
     match crate::base::reset(&repo) {
         Ok(0) => {
-            println!("verdict: no saved approvals");
+            println!("approbo: no saved approvals");
             ExitCode::SUCCESS
         }
         Ok(n) => {
-            println!("verdict: forgot saved approvals for {n} file(s)");
+            println!("approbo: forgot saved approvals for {n} file(s)");
             ExitCode::SUCCESS
         }
         Err(e) => {
-            eprintln!("verdict: {e}");
+            eprintln!("approbo: {e}");
             ExitCode::FAILURE
         }
     }
 }
 
-/// `verdict trust [--revoke | --list] [PATH]`: allow or revoke `[review].checks`
-/// from a repository's `.verdict.toml`.
+/// `approbo trust [--revoke | --list] [PATH]`: allow or revoke `[review].checks`
+/// from a repository's `.approbo.toml`.
 pub fn trust(path: Option<&std::path::Path>, revoke: bool, list: bool) -> ExitCode {
     if list {
         let map = match crate::config::list_trusted() {
             Ok(map) => map,
             Err(e) => {
-                eprintln!("verdict: {e}");
+                eprintln!("approbo: {e}");
                 return ExitCode::FAILURE;
             }
         };
@@ -249,22 +249,22 @@ pub fn trust(path: Option<&std::path::Path>, revoke: bool, list: bool) -> ExitCo
 
     let dir = path.unwrap_or(std::path::Path::new("."));
     let Some(repo) = git::toplevel(dir) else {
-        eprintln!("verdict: {} is not inside a git repository", dir.display());
+        eprintln!("approbo: {} is not inside a git repository", dir.display());
         return ExitCode::FAILURE;
     };
 
     if revoke {
         return match crate::config::revoke_trust(&repo) {
             Ok(true) => {
-                println!("verdict: revoked trust for {}", repo.display());
+                println!("approbo: revoked trust for {}", repo.display());
                 ExitCode::SUCCESS
             }
             Ok(false) => {
-                println!("verdict: {} was not trusted", repo.display());
+                println!("approbo: {} was not trusted", repo.display());
                 ExitCode::SUCCESS
             }
             Err(e) => {
-                eprintln!("verdict: {e}");
+                eprintln!("approbo: {e}");
                 ExitCode::FAILURE
             }
         };
@@ -274,28 +274,28 @@ pub fn trust(path: Option<&std::path::Path>, revoke: bool, list: bool) -> ExitCo
     let text = match read_repo_config(&repo, &cfg_path) {
         Ok(t) => t,
         Err(msg) => {
-            eprintln!("verdict: {msg}");
+            eprintln!("approbo: {msg}");
             return ExitCode::FAILURE;
         }
     };
     let info = crate::config::inspect(&text);
     if let Some(err) = info.parse_error {
-        eprintln!("verdict: {}: {err}", cfg_path.display());
+        eprintln!("approbo: {}: {err}", cfg_path.display());
         return ExitCode::FAILURE;
     }
     let checks = crate::config::parse_checks(&text);
     if checks.is_empty() {
         println!(
-            "verdict: {} has no checks to trust (other settings already apply automatically)",
+            "approbo: {} has no checks to trust (other settings already apply automatically)",
             cfg_path.display()
         );
         return ExitCode::SUCCESS;
     }
     if let Err(e) = crate::config::trust_repo(&repo, &checks) {
-        eprintln!("verdict: {e}");
+        eprintln!("approbo: {e}");
         return ExitCode::FAILURE;
     }
-    println!("verdict: trusted checks for {}:", repo.display());
+    println!("approbo: trusted checks for {}:", repo.display());
     for c in &checks {
         println!("  {c}");
     }
@@ -327,7 +327,7 @@ mod tests {
 
         let missing_err = read_repo_config(&dir, &cfg).unwrap_err();
         assert!(
-            missing_err.contains("no .verdict.toml in"),
+            missing_err.contains("no .approbo.toml in"),
             "expected NotFound message, got: {missing_err}"
         );
 
@@ -338,7 +338,7 @@ mod tests {
             "expected path in read error, got: {utf8_err}"
         );
         assert!(
-            !utf8_err.contains("no .verdict.toml in"),
+            !utf8_err.contains("no .approbo.toml in"),
             "non-NotFound error must not be masked as missing file: {utf8_err}"
         );
 

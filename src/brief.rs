@@ -386,7 +386,7 @@ fn other_notes(r: &Review) -> Option<Section> {
         s.lines.push(Line::new(
             Tone::Dim,
             format!(
-                "…and {} more (verdict notes lists them)",
+                "…and {} more (approbo notes lists them)",
                 others.len() - NOTES_LISTED
             ),
         ));

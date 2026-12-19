@@ -1,11 +1,11 @@
-# OpenAI Codex CLI: how verdict talks to it. The format is described in mod.rs.
+# OpenAI Codex CLI: how approbo talks to it. The format is described in mod.rs.
 version = 1
 name = "codex"
 display = "Codex"
 # Codex sets CODEX_THREAD_ID (its session id) for the commands it runs, so
-# `verdict note` inside it signs notes as "Codex" and files them under that session.
+# `approbo note` inside it signs notes as "Codex" and files them under that session.
 author = { env = "CODEX_THREAD_ID", name = "Codex", session = "CODEX_THREAD_ID" }
-# Codex's rollout transcript isn't a stable format, so verdict doesn't read it:
+# Codex's rollout transcript isn't a stable format, so approbo doesn't read it:
 # the review takes the agent's last reply from the Stop hook's input.
 transcript = "none"
 
@@ -20,8 +20,8 @@ tool = "/tool_name"
 command = "/tool_input/command"
 last_message = "/last_assistant_message"
 
-# Codex's event name -> what verdict does. Subagent, compaction and model events
-# aren't mapped, so verdict ignores them.
+# Codex's event name -> what approbo does. Subagent, compaction and model events
+# aren't mapped, so approbo ignores them.
 [events]
 UserPromptSubmit = "prompt"
 PreToolUse = "pre_tool"
@@ -31,7 +31,7 @@ SessionEnd = "end"
 
 # Codex reports its shell tools as `Bash`. `apply_patch` can write several files,
 # and its input is the patch text in `command`, so it's handled like a shell
-# command: verdict snapshots the session's repositories before it and diffs them
+# command: approbo snapshots the session's repositories before it and diffs them
 # after it.
 [tools]
 shell = ["Bash", "apply_patch"]
@@ -44,9 +44,9 @@ block = { decision = "block", reason = "{message}" }
 # Stop needs JSON on stdout when the hook exits 0; empty output is an error.
 allow_stop = {}
 
-# Codex's sandbox makes `.git` read-only, so `verdict note` and the review's
-# `verdict hook --commit` can't write there. Its hooks run outside the sandbox:
-# on PreToolUse, verdict runs those commands itself and denies the agent's copy,
+# Codex's sandbox makes `.git` read-only, so `approbo note` and the review's
+# `approbo hook --commit` can't write there. Its hooks run outside the sandbox:
+# on PreToolUse, approbo runs those commands itself and denies the agent's copy,
 # with what the command printed as the reason the agent sees.
 [relay]
 commands = ["note", "commit"]
@@ -66,7 +66,7 @@ user_dir = "~/.codex"
 project_dir = ".codex"
 settings = "hooks.json"
 other_settings = ["config.toml"]
-skill = "../.agents/skills/verdict/SKILL.md"
+skill = "../.agents/skills/approbo/SKILL.md"
 
 [[install.hooks]]
 event = "UserPromptSubmit"

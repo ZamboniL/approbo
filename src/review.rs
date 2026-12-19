@@ -150,7 +150,7 @@ pub struct Review {
     pub watch: Option<crate::watch::Watch>,
     /// Reload when the diff changes; without it a reload only happens on request.
     pub auto_reload: bool,
-    /// The pull request this review is posted to on submit (`verdict pr --post`).
+    /// The pull request this review is posted to on submit (`approbo pr --post`).
     pub github: Option<crate::github::Target>,
     /// Pick split or unified by the view's width (`layout = "auto"`).
     pub auto_split: bool,
@@ -359,7 +359,7 @@ impl Review {
         let (tx, rx) = mpsc::channel();
         self.risk_rx = Some((self.hunk_gen, rx));
         let _ = std::thread::Builder::new()
-            .name("verdict-risk".into())
+            .name("approbo-risk".into())
             .stack_size(8 * 1024 * 1024)
             .spawn(move || {
                 let insights = risk::analyze(search.as_deref(), &files, &cfg);
@@ -1991,7 +1991,7 @@ impl Review {
             || diff::has_suggestions(&self.files)
     }
 
-    /// Record the approvals in verdict's base (unless the review is read
+    /// Record the approvals in approbo's base (unless the review is read
     /// only), and return the feedback. Project rules go in it too, for the agent to
     /// add to the rules file.
     pub fn submit(&self, repo: &Path) -> Result<Submitted, String> {
@@ -2597,7 +2597,7 @@ pub(crate) mod tests {
         assert!(m.contains("## New project rules"), "{m}");
         assert!(m.contains("Add these to `AGENTS.md`"), "{m}");
         assert!(m.contains("- never use y\n"), "{m}");
-        // verdict doesn't write the file: the agent does.
+        // approbo doesn't write the file: the agent does.
         assert!(!dir.join("AGENTS.md").exists());
         assert_eq!(s.asked[0].kind, crate::followup::AskKind::Reject);
         let _ = std::fs::remove_dir_all(&dir);

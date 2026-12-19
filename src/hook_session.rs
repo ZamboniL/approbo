@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Global per-session state for `verdict hook` and `verdict session`.
+//! Global per-session state for `approbo hook` and `approbo session`.
 //!
-//! Hook reviews are completely separate from manual `verdict` and `.git/verdict/base.json`.
+//! Hook reviews are completely separate from manual `approbo` and `.git/approbo/base.json`.
 //! Each agent session has its own directory under `<config_dir>/sessions/<id>/`:
 //!
 //! - `state.json`: metadata, known repos, and the pre-edit baseline of every file the
 //!   agent has changed and the reviewer hasn't approved yet;
 //! - `blobs/<n>`: raw pre-edit bytes (or approved mixed bytes after partial approval);
 //! - `pending.md`: feedback queued for the next `UserPromptSubmit` when a session is
-//!   reviewed later via `verdict session <id>` while still running;
+//!   reviewed later via `approbo session <id>` while still running;
 //! - `feedback.md`: long feedback written to disk when it won't fit inline.
 //!
 //! Because pre-edit bytes are captured on `PreToolUse` (for `Edit|Write|MultiEdit|NotebookEdit`)
@@ -62,7 +62,7 @@ pub struct PreBashRepo {
 pub struct SessionState {
     pub id: String,
     /// The agent pack the session's hooks came from ([`crate::agents`]). Unset in
-    /// sessions recorded before verdict knew more than one agent: Claude Code's.
+    /// sessions recorded before approbo knew more than one agent: Claude Code's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -102,11 +102,11 @@ pub struct SessionState {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub display_map: BTreeMap<String, String>,
     /// Normalized abs paths this session changed since its last
-    /// `verdict hook --commit`: what that command commits.
+    /// `approbo hook --commit`: what that command commits.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub committable: BTreeSet<String>,
     /// The last review asked for a commit with nothing else to do, so
-    /// `verdict hook --commit` may commit `committable`. A later review that doesn't
+    /// `approbo hook --commit` may commit `committable`. A later review that doesn't
     /// ask for one takes it back; prompts in between don't.
     #[serde(default)]
     pub commit_ok: bool,
@@ -887,7 +887,7 @@ fn post_bash_with_home(id: &str, home: Option<&Path>) {
     save(&sdir, &state);
 }
 
-/// `SessionEnd`: mark the session as ended so `verdict --session` knows to resume it.
+/// `SessionEnd`: mark the session as ended so `approbo --session` knows to resume it.
 pub fn session_end(id: &str) {
     let Some(sdir) = session_dir(id) else {
         return;
@@ -902,7 +902,7 @@ pub fn session_end(id: &str) {
     save(&sdir, &state);
 }
 
-/// Remove a tracked session directory from verdict's local store without touching
+/// Remove a tracked session directory from approbo's local store without touching
 /// any repository files or git history.
 pub fn remove(id: &str) -> bool {
     let Some(sdir) = session_dir(id) else {
@@ -965,7 +965,7 @@ pub fn record_gate_bounce(id: &str) {
     save(&sdir, &state);
 }
 
-/// Update `asked` after a manual `verdict --session` review submits feedback.
+/// Update `asked` after a manual `approbo --session` review submits feedback.
 pub fn set_asked(id: &str, asked: Vec<Asked>) {
     let Some(sdir) = session_dir(id) else {
         return;
@@ -985,7 +985,7 @@ pub fn set_asked(id: &str, asked: Vec<Asked>) {
 /// Build the `FileDiff`s for session `id`, returning `(review_root, files)`.
 ///
 /// When `only_turn` is true (`Stop` hook), only files in `state.turn_touched` are
-/// included; when false (`verdict --session`), all unapproved files in `state.files`
+/// included; when false (`approbo --session`), all unapproved files in `state.files`
 /// are included. When `only_display` is `Some`, restricts to those display paths.
 pub fn load_diffs(
     id: &str,
@@ -1184,7 +1184,7 @@ pub fn apply_approvals(id: &str, files: &[FileDiff]) -> Result<(), String> {
 
 /// Record what a submitted review of session `id` decided about committing.
 /// `commit` says the review asked for a commit, and `feedback` that it also asked
-/// for changes. A commit with nothing else to do allows `verdict hook --commit`. A
+/// for changes. A commit with nothing else to do allows `approbo hook --commit`. A
 /// commit with changes to make waits for the next review. A review that doesn't
 /// ask for a commit takes back an earlier one. The files the review showed count
 /// as the session's work either way.
@@ -1216,7 +1216,7 @@ pub fn commit_next(id: &str) -> bool {
     load(id).is_some_and(|s| s.commit_next)
 }
 
-/// The files `verdict hook --commit` commits for session `id`: everything the
+/// The files `approbo hook --commit` commits for session `id`: everything the
 /// session changed since its last commit, once a review has asked for one. `Err`
 /// says why it can't commit.
 pub fn commit_files(id: &str) -> Result<Vec<PathBuf>, String> {
@@ -1375,7 +1375,7 @@ fn slash_path(p: &Path) -> String {
 
 // ---------------------------------------------------------------- lookup & handoff
 
-/// One row for `verdict session --list`.
+/// One row for `approbo session --list`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SessionEntry {
     pub id: String,
@@ -1525,7 +1525,7 @@ fn bound(id: &str, text: &str, max: usize) -> String {
     }
 }
 
-/// Deliver feedback to a session reviewed via `verdict --session <id>`.
+/// Deliver feedback to a session reviewed via `approbo --session <id>`.
 pub fn deliver(state: &SessionState, feedback: &str, terminal: &[String]) -> String {
     let is_tty = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
     deliver_with(state, feedback, terminal, is_tty, None)
@@ -1563,7 +1563,7 @@ fn deliver_with(
                 cmd.args(&terminal[1..]).args(argv).current_dir(&dir);
                 if let Ok(mut child) = cmd.spawn() {
                     let _ = std::thread::Builder::new()
-                        .name("verdict-reap-terminal".into())
+                        .name("approbo-reap-terminal".into())
                         .spawn(move || {
                             let _ = child.wait();
                         });

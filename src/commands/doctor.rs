@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! `verdict doctor`: diagnose hooks, config, repo `.verdict.toml`, packs,
+//! `approbo doctor`: diagnose hooks, config, repo `.approbo.toml`, packs,
 //! plugins, external tools, and interface availability, and migrate 0.x configs.
 
 use crate::commands::setup;
@@ -8,14 +8,14 @@ use clap::{Args, ValueHint};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
-/// Options for `verdict doctor`.
+/// Options for `approbo doctor`.
 #[derive(Args, Debug)]
 #[command(
     about = "Check hooks, config, packs, plugins, and external tools",
     long_about = "\
 Check hooks, config, packs, plugins, and external tools.
 
-Inspects your global config.toml, any repository .verdict.toml and its trust
+Inspects your global config.toml, any repository .approbo.toml and its trust
 status, installed agent hooks, loaded plugins and grammars, git/rg/gh
 availability, and compiled UI interfaces.
 
@@ -103,13 +103,13 @@ pub fn run(args: DoctorArgs) -> ExitCode {
     let exe = std::env::current_exe()
         .map(|p| p.display().to_string())
         .unwrap_or_else(|_| "unknown".into());
-    report.ok("verdict", format!("v{} ({exe})", update::CURRENT_VERSION));
+    report.ok("approbo", format!("v{} ({exe})", update::CURRENT_VERSION));
 
     // 2. Global config.toml (+ optional --fix migration).
     let cfg_path = highlight::config_dir().join("config.toml");
     check_global_config(&cfg_path, args.fix, &mut report);
 
-    // 3. Repo .verdict.toml and trust status.
+    // 3. Repo .approbo.toml and trust status.
     let target = args.path.as_deref().unwrap_or(Path::new("."));
     if let Some(repo) = git::toplevel(target) {
         check_repo_config(&repo, &mut report);
@@ -148,7 +148,7 @@ fn check_global_config(path: &Path, fix: bool, report: &mut Report) {
             report.ok(
                 "config",
                 format!(
-                    "{} (not created yet; run `verdict init` or `verdict setup`)",
+                    "{} (not created yet; run `approbo init` or `approbo setup`)",
                     path.display()
                 ),
             );
@@ -232,7 +232,7 @@ fn check_global_config(path: &Path, fix: bool, report: &mut Report) {
         report.warn(
             "config",
             format!(
-                "{} ({}; run `verdict doctor --fix` to migrate)",
+                "{} ({}; run `approbo doctor --fix` to migrate)",
                 path.display(),
                 reasons.join(", ")
             ),
@@ -309,13 +309,13 @@ fn check_repo_config(repo: &Path, report: &mut Report) {
                 format!("trusted ({} command(s))", checks.len()),
             );
         } else if let Err(e) = config::list_trusted() {
-            // `verdict trust` would fail the same way, so don't send them there.
+            // `approbo trust` would fail the same way, so don't send them there.
             report.warn("repo checks", format!("not trusted: {e}"));
         } else {
             report.warn(
                 "repo checks",
                 format!(
-                    "{} check(s) in {} are not trusted yet; run `verdict trust` to allow them",
+                    "{} check(s) in {} are not trusted yet; run `approbo trust` to allow them",
                     checks.len(),
                     config::REPO_CONFIG_FILE
                 ),
@@ -333,7 +333,7 @@ fn check_hooks(target: Option<&Path>, report: &mut Report) {
             report.warn(
                 "hooks",
                 format!(
-                    "{} ({}) is missing {}; run `verdict setup --hooks --agent {}`",
+                    "{} ({}) is missing {}; run `approbo setup --hooks --agent {}`",
                     s.file.display(),
                     s.agent,
                     s.missing.join(", "),
@@ -394,7 +394,7 @@ fn check_tools(report: &mut Report) {
     }
     match tool_version("gh", &["--version"]) {
         Some(v) => report.ok("gh", v),
-        None => report.ok("gh", "not found (optional; needed for `verdict pr --post`)"),
+        None => report.ok("gh", "not found (optional; needed for `approbo pr --post`)"),
     }
 }
 
@@ -497,7 +497,7 @@ mod tests {
         // Older Claude setup: only Stop hook, missing newer hooks and commit permission.
         std::fs::write(
             &settings,
-            r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"verdict hook"}]}]}}"#,
+            r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"approbo hook"}]}]}}"#,
         )
         .unwrap();
 

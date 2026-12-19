@@ -346,15 +346,15 @@ fn run_with_inbox(
         )
     };
     let title = if inbox.is_some() {
-        "verdict: Inbox".to_owned()
+        "approbo: Inbox".to_owned()
     } else {
-        format!("verdict: {name}")
+        format!("approbo: {name}")
     };
     let opts = eframe::NativeOptions {
         viewport: frame.viewport(
             egui::ViewportBuilder::default()
                 .with_title(title)
-                .with_app_id("verdict")
+                .with_app_id("approbo")
                 .with_inner_size([1320.0, 880.0])
                 .with_min_inner_size([680.0, 440.0]),
         ),
@@ -375,7 +375,7 @@ fn run_with_inbox(
     let res = result.clone();
     let capture_err = capture.as_ref().map(Capture::error_handle);
     eframe::run_native(
-        "verdict",
+        "approbo",
         opts,
         Box::new(move |cc| {
             let theme = theme_pref.resolve(cc.egui_ctx.system_theme());
@@ -596,14 +596,14 @@ struct App {
     hidden_file_notes: HashSet<usize>,
     /// Files still waiting for the background highlighter.
     hl_left: usize,
-    /// Scripted screenshot run (`VERDICT_SCREENSHOT`), for development and docs.
+    /// Scripted screenshot run (`APPROBO_SCREENSHOT`), for development and docs.
     capture: Option<Capture>,
     bench: Option<Bench>,
     /// The review saved as you go, until it's submitted or skipped.
     drafts: Drafts,
     /// Something to tell the reviewer, shown above the footer until dismissed.
     notice: Option<String>,
-    /// Settings files whose verdict setup is older than this version, offered to
+    /// Settings files whose approbo setup is older than this version, offered to
     /// update in a banner until the reviewer answers.
     setup_offer: Vec<crate::commands::setup::Stale>,
     /// Who draws the window's frame.
@@ -653,7 +653,7 @@ struct App {
     failed_inbox_loads: HashSet<(String, u64)>,
     /// Stable monotonic widget IDs for lasting rules.
     rule_ids: panels::RuleIdPool,
-    /// Multi-session inbox controller (`verdict inbox`).
+    /// Multi-session inbox controller (`approbo inbox`).
     inbox: Option<crate::inbox::Inbox>,
     /// Background update check and self-update state.
     update: UpdateState,
@@ -1648,7 +1648,7 @@ impl App {
                         _ => Some(SidebarPane::Sessions),
                     };
                 } else {
-                    self.notice = Some("Open `verdict inbox` to switch across sessions.".into());
+                    self.notice = Some("Open `approbo inbox` to switch across sessions.".into());
                 }
             }
             Command::FilterUndecided => {
@@ -2548,7 +2548,7 @@ mod tests {
         backed_review.set_decision(Decision::Comment);
         backed_review.files[0].hunks[0].note = "draft note".into();
         backed_drafts.save(&backed_review);
-        let draft_file = dir.join(".git").join("verdict").join("draft.json");
+        let draft_file = dir.join(".git").join("approbo").join("draft.json");
         assert!(draft_file.exists(), "draft should be saved on disk");
 
         let mut app = dummy_app(
@@ -2846,7 +2846,7 @@ mod tests {
         backed_review.set_decision(Decision::Comment);
         backed_review.files[0].hunks[0].note = "draft note".into();
         backed_drafts.save(&backed_review);
-        let draft_file = dir.join(".git").join("verdict").join("draft.json");
+        let draft_file = dir.join(".git").join("approbo").join("draft.json");
         assert!(draft_file.exists());
 
         let mut app = dummy_app(

@@ -3,22 +3,22 @@ title: "Configuration"
 slug: docs/configuration
 ---
 
-verdict reads `config.toml` from its config directory:
+approbo reads `config.toml` from its config directory:
 
 | System | Config directory |
 |---|---|
-| Linux, macOS | `$XDG_CONFIG_HOME/verdict` (or `~/.config/verdict`) |
-| Windows | `$XDG_CONFIG_HOME/verdict` (or `%APPDATA%\verdict`) |
+| Linux, macOS | `$XDG_CONFIG_HOME/approbo` (or `~/.config/approbo`) |
+| Windows | `$XDG_CONFIG_HOME/approbo` (or `%APPDATA%\approbo`) |
 
-Run `verdict langs` to see the exact path, or `verdict init` to create the
+Run `approbo langs` to see the exact path, or `approbo init` to create the
 directory with an example `config.toml` (it never overwrites an existing file).
 
 To change common settings without editing TOML by hand, run
-[`verdict setup`](cli.md#verdict-setup) or press `,` in the window to open
+[`approbo setup`](cli.md#approbo-setup) or press `,` in the window to open
 Settings. Both preserve your comments and formatting.
 
 Every setting is optional, and any list setting also accepts a single string.
-If `config.toml` has a syntax error, verdict ignores the file and `verdict
+If `config.toml` has a syntax error, approbo ignores the file and `approbo
 langs` prints the error.
 
 ```toml
@@ -69,7 +69,7 @@ Which interface reviews open in. Default `"auto"`.
 | `"gui"` or `"window"` | desktop window |
 | `"tui"` or `"terminal"` | terminal |
 
-`--gui`, `--tui`, `--ui`, and `VERDICT_UI` override this setting.
+`--gui`, `--tui`, `--ui`, and `APPROBO_UI` override this setting.
 
 ### `layout`
 
@@ -118,7 +118,7 @@ External editor launched when you press `e` or `Ctrl+O` (outside a text box) to
 open the current file at the selected line. Falls back to `$VISUAL`, then
 `$EDITOR`.
 
-verdict automatically passes the right line-number flag for common editors
+approbo automatically passes the right line-number flag for common editors
 (`code`, `cursor`, `zed`, `subl`, `nvim`, `vim`, `hx`, `nano`, `emacs`, `idea`,
 `rustrover`, and other JetBrains IDEs). For anything else, use a template with
 `{file}` and `{line}`:
@@ -134,13 +134,13 @@ backslashes don't need escaping.
 
 ### `inbox`
 
-Route `verdict hook` Stop turns into a single shared
-[`verdict inbox`](sessions.md#multi-session-inbox) window instead of opening a
+Route `approbo hook` Stop turns into a single shared
+[`approbo inbox`](sessions.md#multi-session-inbox) window instead of opening a
 new window per agent turn. Default `true`.
 
-When `inbox = true` and no `verdict inbox` window is open yet, the first hook
+When `inbox = true` and no `approbo inbox` window is open yet, the first hook
 launches one on demand and later hooks feed into it. Set `inbox = false` (or
-turn off **Route hooks to inbox** in Settings, or set `VERDICT_INBOX=0`) to
+turn off **Route hooks to inbox** in Settings, or set `APPROBO_INBOX=0`) to
 open a separate standalone review window per turn.
 
 ## `[review]`
@@ -222,12 +222,12 @@ Controls the pre-stop gate for hook reviews. Default `"off"`.
 | `"high"` or `true` | bounce the agent back before opening the review when an unexplained high-severity [risk flag](risk-flags.md) is found |
 | `"medium"` | bounce on unexplained medium- or high-severity risk flags |
 
-A flag counts as explained once the agent adds a [`verdict note`](agent-notes.md)
+A flag counts as explained once the agent adds a [`approbo note`](agent-notes.md)
 on that hunk or file.
 
 ### `gate_max_bounces`
 
-Maximum number of automatic pre-stop gate bounces per turn before verdict opens
+Maximum number of automatic pre-stop gate bounces per turn before approbo opens
 the review anyway. Default `1`. Set to `0` to disable bouncing.
 
 ## `[highlight]`
@@ -235,7 +235,7 @@ the review anyway. Default `1`. Set to `0` to disable bouncing.
 ### `theme`
 
 Syntax highlighting theme used in the terminal and the window's dark
-**Graphite** theme. Default `"dark-plus"`. Run `verdict themes` to list
+**Graphite** theme. Default `"dark-plus"`. Run `approbo themes` to list
 available themes. See [Syntax highlighting](highlighting.md).
 
 ### `light_theme`
@@ -263,7 +263,7 @@ valid values.
 
 Rebinds the review's keyboard shortcuts, in both the window and the terminal.
 Each key is an action name and the keys that should do it now: one string, or
-a list. `verdict keys` lists every action name with the keys it has.
+a list. `approbo keys` lists every action name with the keys it has.
 
 ```toml
 [keys]
@@ -293,8 +293,8 @@ while you pick lines) can't be rebound, and neither can the keys inside a text
 box. The help (`?`), the command palette and the terminal's hint bar show the
 keys you set.
 
-verdict skips an entry it can't read, such as an unknown action or key, and
-says why on stderr when the review opens. `verdict doctor` lists the same
+approbo skips an entry it can't read, such as an unknown action or key, and
+says why on stderr when the review opens. `approbo doctor` lists the same
 problems. You can also rebind keys in the window's Settings, under
 **Shortcuts**: click an action's key and press the new one.
 
@@ -304,28 +304,28 @@ problems. You can also rebind keys in the window's Settings, under
 
 Whether to check GitHub Releases in the background once a day and show update
 notices. Default `true`. Set `check = false` (or click **Stop seeing this** in
-the app) to turn off automatic checks; `verdict update` still works on demand.
+the app) to turn off automatic checks; `approbo update` still works on demand.
 
-## Per-repository `.verdict.toml`
+## Per-repository `.approbo.toml`
 
-You can commit a `.verdict.toml` file at the root of a repository to share
+You can commit a `.approbo.toml` file at the root of a repository to share
 `[review]` settings with everyone working on that repo. Settings in
-`.verdict.toml` layer on top of your global `config.toml`:
+`.approbo.toml` layer on top of your global `config.toml`:
 
 - `noise` globs are added to your global `noise` list (unless `noise_defaults =
   false`, which replaces it).
 - `noise_defaults`, `reasons`, `rules_file`, `order`, and
   `commit_when_approved` override your global values.
-- `checks` are ignored until you trust the repository with `verdict trust`.
+- `checks` are ignored until you trust the repository with `approbo trust`.
 
-Because `checks` runs shell commands, verdict records the exact list of
+Because `checks` runs shell commands, approbo records the exact list of
 commands you trusted in `trusted.json` inside your config directory. If a
-commit changes or adds a check in `.verdict.toml`, verdict skips repo checks
-again until you run `verdict trust`. Run `verdict trust --revoke` to remove
-trust, or `verdict trust --list` to see every trusted repository.
+commit changes or adds a check in `.approbo.toml`, approbo skips repo checks
+again until you run `approbo trust`. Run `approbo trust --revoke` to remove
+trust, or `approbo trust --list` to see every trusted repository.
 
-If verdict can't read `trusted.json` (say a hand edit left invalid JSON), it
-trusts no repository's checks, and `verdict trust` stops with an error rather
+If approbo can't read `trusted.json` (say a hand edit left invalid JSON), it
+trusts no repository's checks, and `approbo trust` stops with an error rather
 than overwriting the file. Fix the file, or delete it to start over with no
 trusted repositories.
 
@@ -333,10 +333,10 @@ trusted repositories.
 
 Config files use `version = 1`. Configs written by 0.x versions without a
 `version` field (or using the older `check` spelling in `[review]`) continue to
-work. Run `verdict doctor --fix` to add `version = 1` and rename `check` to
+work. Run `approbo doctor --fix` to add `version = 1` and rename `check` to
 `checks` while keeping your comments and formatting.
 
 ## See also
 
 - [Environment variables](environment.md)
-- [Files verdict keeps](files.md)
+- [Files approbo keeps](files.md)

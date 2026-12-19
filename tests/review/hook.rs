@@ -112,7 +112,7 @@ fn hook_rejected_hunk_left_alone_comes_back() {
     r.approve_all();
     r.submit();
     r.finish();
-    // The session review still shows the ignored change, while manual `verdict`
+    // The session review still shows the ignored change, while manual `approbo`
     // stays separate from hook approvals.
     let mut r = w.review(&["session", "s1"]);
     let s = r.open().unwrap();
@@ -324,8 +324,8 @@ fn hook_closed_review_can_be_finished_by_hand_and_reaches_the_session() {
     r.quit();
     assert_eq!(Agent::blocked(&r.finish()), None);
 
-    // Later, by hand: bare `verdict` does not auto-attach to the session, while
-    // `verdict session s1` opens only the session's changes and delivers feedback.
+    // Later, by hand: bare `approbo` does not auto-attach to the session, while
+    // `approbo session s1` opens only the session's changes and delivers feedback.
     let mut r = w.review(&["session", "s1"]);
     let s = r.open().unwrap();
     assert_eq!(s.files(), ["a.txt"]);
@@ -466,7 +466,7 @@ fn hook_reverting_a_rejected_change_lets_the_agent_stop() {
     let mut r = agent.stop();
     assert!(r.open().is_none(), "nothing left to review after the undo");
     assert_eq!(Agent::blocked(&r.finish()), None);
-    w.verdict_quiet(&[]);
+    w.approbo_quiet(&[]);
 }
 
 #[test]
@@ -544,8 +544,8 @@ fn hook_does_nothing_when_disabled() {
     let agent = Agent::new(&w, "s1");
     agent.prompt("edit a");
     agent.edit("a.txt", "a2\n");
-    let mut c = w.verdict(&["hook"]);
-    c.env("VERDICT_DISABLE", "1");
+    let mut c = w.approbo(&["hook"]);
+    c.env("APPROBO_DISABLE", "1");
     let mut r = Review::start(&w, c, Some(agent.hook_input("Stop", json!({}))));
     assert!(r.open().is_none());
     let out = r.finish();
@@ -569,7 +569,7 @@ fn hook_bad_input_never_fails_the_agent() {
         agent.hook_input("UserPromptSubmit", json!({ "transcript_path": "/nope" })),
         agent.hook_input("SomethingNew", json!({})),
     ] {
-        let mut r = Review::start(&w, w.verdict(&["hook"]), Some(input.clone()));
+        let mut r = Review::start(&w, w.approbo(&["hook"]), Some(input.clone()));
         assert!(r.open().is_none(), "{input}");
         let out = r.finish();
         assert!(out.stdout.is_empty(), "{input}");
@@ -586,13 +586,13 @@ fn hook_works_from_a_subdirectory() {
     agent.log(json!({ "type": "user", "message": { "content": "edit" } }));
     let mut r = Review::start(
         &w,
-        w.verdict(&["hook"]),
+        w.approbo(&["hook"]),
         Some(input(&agent, "UserPromptSubmit")),
     );
     r.finish();
     agent.edit("src/a.rs", "a2\n");
     agent.edit("b.txt", "b2\n");
-    let mut r = Review::start(&w, w.verdict(&["hook"]), Some(input(&agent, "Stop")));
+    let mut r = Review::start(&w, w.approbo(&["hook"]), Some(input(&agent, "Stop")));
     let s = r.open().unwrap();
     assert_eq!(s.files(), ["b.txt", "src/a.rs"]);
     r.quit();
@@ -600,7 +600,7 @@ fn hook_works_from_a_subdirectory() {
 }
 
 #[test]
-fn hook_session_id_cannot_escape_verdicts_directory() {
+fn hook_session_id_cannot_escape_approbos_directory() {
     let w = World::with("hook-session-id", &[("a.txt", "a\n")]);
     let transcript = w.root.join("evil.jsonl");
     std::fs::write(&transcript, "").unwrap();
@@ -619,14 +619,14 @@ fn hook_session_id_cannot_escape_verdicts_directory() {
     for p in [
         w.repo.join("escaped.json"),
         w.repo.join(".git/escaped.json"),
-        w.repo.join(".git/verdict/escaped.json"),
+        w.repo.join(".git/approbo/escaped.json"),
         w.root.join("escaped.json"),
         w.home.join("escaped"),
         w.home.join(".config/escaped"),
     ] {
         assert!(!p.exists(), "{} was written", p.display());
     }
-    let sessions = w.home.join(".config/verdict/sessions");
+    let sessions = w.home.join(".config/approbo/sessions");
     let state = sessions.join("escaped/state.json");
     assert!(
         state.is_file(),
@@ -715,7 +715,7 @@ fn hook_sessionend_then_new_session_starts_clean() {
     r.finish();
     let mut r = Review::start(
         &w,
-        w.verdict(&["hook"]),
+        w.approbo(&["hook"]),
         Some(one.hook_input("SessionEnd", json!({}))),
     );
     r.finish();
@@ -784,7 +784,7 @@ fn session_list_prints_id_and_summary_table() {
     r.quit();
     r.finish();
 
-    let out = w.verdict(&["session", "--list"]).output().unwrap();
+    let out = w.approbo(&["session", "--list"]).output().unwrap();
     assert!(out.status.success(), "{out:?}");
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(stdout.starts_with("ID"), "{stdout}");
@@ -822,7 +822,7 @@ fn hook_tracks_edits_in_another_repository_and_across_commits() {
 }
 
 #[test]
-fn hook_is_completely_separate_from_manual_verdict() {
+fn hook_is_completely_separate_from_manual_approbo() {
     let w = World::with("hook-sep", &[("a.txt", "a\n"), ("b.txt", "b\n")]);
     let agent = Agent::new(&w, "s1");
     agent.prompt("edit a");
@@ -834,7 +834,7 @@ fn hook_is_completely_separate_from_manual_verdict() {
     r.submit();
     r.finish();
 
-    // Bare `verdict` is pure manual git diff: it never auto-attaches to `s1` and
+    // Bare `approbo` is pure manual git diff: it never auto-attaches to `s1` and
     // is unaffected by hook approvals.
     let mut r = w.review(&[]);
     let s = r.open().unwrap();
@@ -865,9 +865,9 @@ fn hook_tracks_bash_edits_in_another_repository() {
     r.finish();
 }
 
-/// `verdict hook --commit` for session `s1`, as the agent would run it.
+/// `approbo hook --commit` for session `s1`, as the agent would run it.
 fn hook_commit(w: &World, msg: &str) -> std::process::Output {
-    w.verdict(&["hook", "--commit", "--session", "s1", "-m", msg])
+    w.approbo(&["hook", "--commit", "--session", "s1", "-m", msg])
         .output()
         .unwrap()
 }
@@ -1047,29 +1047,29 @@ fn hook_relays_notes_for_an_agent_whose_pack_says_so() {
             json!({ "tool_name": "Bash", "tool_input": { "command": command } }),
         )
     };
-    let out = note(r#"verdict note a.txt:1 "Why a changed" --why 'It had to.'"#);
+    let out = note(r#"approbo note a.txt:1 "Why a changed" --why 'It had to.'"#);
     let said = relayed(&out).expect("the hook ran the note");
     assert!(
         said.contains("status 0") && said.contains("saved"),
         "{said}"
     );
-    let notes = w.read(".git/verdict/notes.json");
+    let notes = w.read(".git/approbo/notes.json");
     assert!(
         notes.contains("Why a changed") && notes.contains("It had to."),
         "{notes}"
     );
     assert!(notes.contains(r#""author": "Codex""#), "{notes}");
     // A failing note is relayed too, with its error, so the agent can fix it.
-    let said = relayed(&note("verdict note")).unwrap();
+    let said = relayed(&note("approbo note")).unwrap();
     assert!(!said.contains("status 0"), "{said}");
-    // Anything more than one verdict command runs in the agent, as it is.
-    assert_eq!(relayed(&note("verdict note a.txt:1 x && echo hi")), None);
+    // Anything more than one approbo command runs in the agent, as it is.
+    assert_eq!(relayed(&note("approbo note a.txt:1 x && echo hi")), None);
     // Claude Code's pack doesn't relay.
     let claude = Agent::new(&w, "s2");
     claude.prompt("hi");
     let out = claude.fire_hook(
         "PreToolUse",
-        json!({ "tool_name": "Bash", "tool_input": { "command": "verdict note a.txt:1 x" } }),
+        json!({ "tool_name": "Bash", "tool_input": { "command": "approbo note a.txt:1 x" } }),
     );
     assert_eq!(relayed(&out), None);
 }
@@ -1106,7 +1106,7 @@ fn hook_pre_stop_gate_bounces_once_and_respects_notes() {
     let w = World::with(
         "hook-gate",
         &[
-            (".verdict.toml", "version = 1\n[review]\ngate = \"high\"\n"),
+            (".approbo.toml", "version = 1\n[review]\ngate = \"high\"\n"),
             (
                 "src/lib.rs",
                 "pub fn add(a: i32, b: i32) -> i32 { a + b }\n\n#[test]\nfn keeps_working() {\n    assert_eq!(add(1, 2), 3);\n}\n",
@@ -1138,7 +1138,7 @@ fn hook_pre_stop_gate_bounces_once_and_respects_notes() {
     r.submit();
     r.finish();
 
-    // New turn: removing a test WITH a `verdict note` passes the gate immediately.
+    // New turn: removing a test WITH a `approbo note` passes the gate immediately.
     let agent2 = Agent::new(&w, "s2");
     w.write(
         "src/lib.rs",
@@ -1152,7 +1152,7 @@ fn hook_pre_stop_gate_bounces_once_and_respects_notes() {
         "src/lib.rs",
         "pub fn add(a: i32, b: i32) -> i32 { a + b }\n",
     );
-    let note_out = w.verdict_quiet(&[
+    let note_out = w.approbo_quiet(&[
         "note",
         "--file",
         "src/lib.rs",
@@ -1187,14 +1187,14 @@ fn inbox_lists_switches_and_advances_across_parallel_sessions() {
     r2.quit();
     r2.finish();
 
-    // `verdict inbox --list` lists both pending sessions.
-    let list = w.verdict(&["inbox", "--list"]).output().unwrap();
+    // `approbo inbox --list` lists both pending sessions.
+    let list = w.approbo(&["inbox", "--list"]).output().unwrap();
     assert!(list.status.success(), "{list:?}");
     let table = String::from_utf8_lossy(&list.stdout);
     assert!(table.contains("Update alpha"), "{table}");
     assert!(table.contains("Update beta"), "{table}");
 
-    // Opening `verdict inbox` loads one, switches to the other, and auto-advances on submit.
+    // Opening `approbo inbox` loads one, switches to the other, and auto-advances on submit.
     let mut inbox = w.review(&["inbox"]);
     let open = inbox.open().unwrap();
     let items = open.0["inbox"]["items"].as_array().unwrap();
@@ -1222,7 +1222,7 @@ fn inbox_lists_switches_and_advances_across_parallel_sessions() {
     inbox.finish();
 }
 
-/// RAII guard for an asynchronous `verdict hook` subprocess so a panicking test
+/// RAII guard for an asynchronous `approbo hook` subprocess so a panicking test
 /// kills and reaps the child instead of leaving it orphaned.
 struct SpawnedHook {
     child: Option<std::process::Child>,
@@ -1297,8 +1297,8 @@ impl Drop for SpawnedHook {
 }
 
 fn spawn_inbox_stop(w: &World, a: &Agent) -> SpawnedHook {
-    let mut stop_cmd = w.verdict(&["hook"]);
-    stop_cmd.env("VERDICT_INBOX", "1");
+    let mut stop_cmd = w.approbo(&["hook"]);
+    stop_cmd.env("APPROBO_INBOX", "1");
     let payload = a.hook_input("Stop", json!({}));
     SpawnedHook::spawn(stop_cmd, &payload)
 }
@@ -1306,7 +1306,7 @@ fn spawn_inbox_stop(w: &World, a: &Agent) -> SpawnedHook {
 #[test]
 fn hook_routes_into_running_inbox_when_enabled() {
     let w = World::with("inbox-route", &[("a.txt", "one\n")]);
-    let cfg_dir = w.home.join(".config").join("verdict");
+    let cfg_dir = w.home.join(".config").join("approbo");
     std::fs::create_dir_all(&cfg_dir).unwrap();
     std::fs::write(
         cfg_dir.join("config.toml"),
@@ -1314,7 +1314,7 @@ fn hook_routes_into_running_inbox_when_enabled() {
     )
     .unwrap();
 
-    // Start `verdict inbox` first (empty, waiting for incoming turns).
+    // Start `approbo inbox` first (empty, waiting for incoming turns).
     let mut inbox = w.review(&["inbox"]);
     let open = inbox.open().unwrap();
     assert!(open.0["inbox"]["items"].as_array().unwrap().is_empty());
@@ -1348,7 +1348,7 @@ fn hook_routes_into_running_inbox_when_enabled() {
 #[test]
 fn inbox_closed_before_submit_ends_the_turn() {
     let w = World::with("inbox-closed", &[("a.txt", "one\n")]);
-    let cfg_dir = w.home.join(".config").join("verdict");
+    let cfg_dir = w.home.join(".config").join("approbo");
     std::fs::create_dir_all(&cfg_dir).unwrap();
     std::fs::write(
         cfg_dir.join("config.toml"),
@@ -1388,8 +1388,8 @@ fn a_session_review_shows_only_that_sessions_notes() {
     let w = World::with("notes-per-session", &[("a.txt", "a\n"), ("b.txt", "b\n")]);
     let note = |session: &str, args: &[&str]| {
         let out = w
-            .verdict(&[&["note"], args].concat())
-            .env("VERDICT_SESSION", session)
+            .approbo(&[&["note"], args].concat())
+            .env("APPROBO_SESSION", session)
             .output()
             .unwrap();
         assert!(out.status.success(), "{out:?}");
@@ -1421,7 +1421,7 @@ fn a_session_review_shows_only_that_sessions_notes() {
     r.finish();
 
     // Submitting s1's review cleared only s1's notes: s2's are still there.
-    let left = w.verdict(&["notes", "--json"]).output().unwrap();
+    let left = w.approbo(&["notes", "--json"]).output().unwrap();
     let left: Value = serde_json::from_slice(&left.stdout).unwrap();
     assert_eq!(
         left["files"][0]["annotations"][0]["summary"],
@@ -1447,8 +1447,8 @@ fn a_note_on_an_approved_file_is_listed_and_then_cleared() {
     a.prompt("change b");
     a.edit("b.txt", "B\n");
     let out = w
-        .verdict(&["note", "a.txt:1", "Uppercased for the header"])
-        .env("VERDICT_SESSION", "s1")
+        .approbo(&["note", "a.txt:1", "Uppercased for the header"])
+        .env("APPROBO_SESSION", "s1")
         .output()
         .unwrap();
     assert!(out.status.success(), "{out:?}");
@@ -1465,7 +1465,7 @@ fn a_note_on_an_approved_file_is_listed_and_then_cleared() {
     r.finish();
 
     // It was shown, so submitting cleared it like the others.
-    let left = w.verdict(&["notes", "--json"]).output().unwrap();
+    let left = w.approbo(&["notes", "--json"]).output().unwrap();
     let left: Value = serde_json::from_slice(&left.stdout).unwrap();
     assert_eq!(left["files"], json!([]), "{left}");
 }
@@ -1473,7 +1473,7 @@ fn a_note_on_an_approved_file_is_listed_and_then_cleared() {
 #[test]
 fn orphaned_inbox_request_falls_back_to_session_delivery() {
     let w = World::with("inbox-orphan", &[("a.txt", "one\n")]);
-    let cfg_dir = w.home.join(".config").join("verdict");
+    let cfg_dir = w.home.join(".config").join("approbo");
     let req_dir = cfg_dir.join("inbox").join("requests");
     std::fs::create_dir_all(&req_dir).unwrap();
 
@@ -1565,7 +1565,7 @@ fn inbox_scan_cache_invalidates_on_disk_edit_after_pre_edit() {
     let out = {
         use std::io::Write;
         let mut child = w
-            .verdict(&["hook"])
+            .approbo(&["hook"])
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
@@ -1603,7 +1603,7 @@ fn inbox_scan_cache_invalidates_on_disk_edit_after_pre_edit() {
 #[test]
 fn hook_routed_submit_finalizes_state_before_reload() {
     let w = World::with("inbox-sync-stop", &[("a.txt", "one\n")]);
-    let cfg_dir = w.home.join(".config").join("verdict");
+    let cfg_dir = w.home.join(".config").join("approbo");
     std::fs::create_dir_all(&cfg_dir).unwrap();
     std::fs::write(
         cfg_dir.join("config.toml"),
@@ -1659,7 +1659,7 @@ fn hook_routed_submit_finalizes_state_before_reload() {
 #[test]
 fn spawned_hook_kills_subprocess_on_drop_without_wait() {
     let w = World::with("hook-raii-drop", &[("a.txt", "one\n")]);
-    let cfg_dir = w.home.join(".config").join("verdict");
+    let cfg_dir = w.home.join(".config").join("approbo");
     std::fs::create_dir_all(&cfg_dir).unwrap();
     std::fs::write(
         cfg_dir.join("config.toml"),

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! `verdict lang FILE` matches path associations however FILE is spelled, and
+//! `approbo lang FILE` matches path associations however FILE is spelled, and
 //! whether or not it exists.
 
 use std::path::Path;
@@ -31,7 +31,7 @@ fn isolate(cmd: &mut Command, root: &Path) {
 }
 
 fn lang(root: &Path, dir: &Path, file: &str) -> String {
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_verdict"));
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_approbo"));
     cmd.args(["lang", file]).current_dir(dir);
     isolate(&mut cmd, root);
     let out = cmd.output().unwrap();
@@ -40,14 +40,14 @@ fn lang(root: &Path, dir: &Path, file: &str) -> String {
 
 #[test]
 fn a_missing_file_matches_path_associations_however_it_is_spelled() {
-    let root = std::env::temp_dir().join(format!("verdict-lang-{}", std::process::id()));
+    let root = std::env::temp_dir().join(format!("approbo-lang-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     let repo = root.join("repo");
     std::fs::create_dir_all(repo.join("docker/a")).unwrap();
     std::fs::create_dir_all(repo.join("sub")).unwrap();
-    std::fs::create_dir_all(root.join("config/verdict")).unwrap();
+    std::fs::create_dir_all(root.join("config/approbo")).unwrap();
     std::fs::write(
-        root.join("config/verdict/config.toml"),
+        root.join("config/approbo/config.toml"),
         "[languages]\n\"docker/**/*.env\" = \"shellscript\"\n",
     )
     .unwrap();

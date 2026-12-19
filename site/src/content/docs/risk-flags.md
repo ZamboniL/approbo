@@ -4,7 +4,7 @@ slug: docs/risk-flags
 ---
 
 Risk flags highlight hunks and files that deserve a closer look: a deleted
-test, a swallowed error, or a possible secret. Because verdict finds them with
+test, a swallowed error, or a possible secret. Because approbo finds them with
 pattern matching, treat them as pointers rather than proof: they can miss
 issues or flag harmless code. Risk flags are only for you and aren't sent to
 the agent unless you enable the [`gate`](configuration.md#gate) option for hook
@@ -15,7 +15,7 @@ colored by severity. Flagged files sort to the top of the review. To list flags
 for your unreviewed changes without opening a review, run:
 
 ```sh
-verdict pack flags
+approbo pack flags
 ```
 
 ```text
@@ -46,10 +46,10 @@ Debug output and escape hatches inside test files don't raise flags.
 
 General checks (`secret`, `todo`, `large_deletion`, deleted test files, CI
 configs, and dependency manifests) run on every file. Language-specific flags
-come from verdict's [language packs](language-packs.md) and only run on
+come from approbo's [language packs](language-packs.md) and only run on
 matching files, so JavaScript's `.skip(` won't flag a Rust iterator.
 
-verdict includes packs for Rust, JavaScript/TypeScript, Python, Go,
+approbo includes packs for Rust, JavaScript/TypeScript, Python, Go,
 Java/Kotlin, PHP, Ruby, shell, and CSS. Files in other languages still get the
 general flags.
 
@@ -59,7 +59,7 @@ triggers inside a comment.
 
 ## The callers check
 
-When a hunk changes a function's parameters, verdict searches unmodified files
+When a hunk changes a function's parameters, approbo searches unmodified files
 for calls to that function by name. It skips very common names (`new`,
 `default`, `__construct`), skips functions whose name appears in multiple
 definitions, and ignores signatures that were only reformatted across lines.

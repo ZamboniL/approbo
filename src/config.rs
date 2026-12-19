@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The `[review]` table of config.toml and per-repo `.verdict.toml`: what counts
+//! The `[review]` table of config.toml and per-repo `.approbo.toml`: what counts
 //! as noise, the saved reasons, the checks to run, where project rules go, and
 //! the order files are shown in.
 //!
@@ -24,7 +24,7 @@ use std::path::{Component, Path, PathBuf};
 pub const CONFIG_VERSION: i64 = 1;
 
 /// Per-repository config file checked at the repository root.
-pub const REPO_CONFIG_FILE: &str = ".verdict.toml";
+pub const REPO_CONFIG_FILE: &str = ".approbo.toml";
 
 const KNOWN_TOP_LEVEL_KEYS: &[&str] = &[
     "version",
@@ -160,11 +160,11 @@ pub struct ReviewConfig {
     /// feedback.
     pub commit_when_approved: bool,
     /// Minimum flag severity that bounces the agent back before opening a hook
-    /// review when the flagged change has no `verdict note`.
+    /// review when the flagged change has no `approbo note`.
     pub gate: GateLevel,
     /// Maximum automatic bounces per turn before opening the review anyway.
     pub gate_max_bounces: u8,
-    /// Checks found in `.verdict.toml` that were skipped because the repository
+    /// Checks found in `.approbo.toml` that were skipped because the repository
     /// isn't trusted yet (or its checks changed since it was trusted).
     pub untrusted_repo_checks: Vec<String>,
 }
@@ -187,7 +187,7 @@ impl Default for ReviewConfig {
     }
 }
 
-/// What [`inspect`] found in a `config.toml` or `.verdict.toml` file.
+/// What [`inspect`] found in a `config.toml` or `.approbo.toml` file.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ConfigInspection {
     /// Syntax error if the file failed to parse as TOML.
@@ -211,7 +211,7 @@ impl ConfigInspection {
     }
 }
 
-/// Inspect a `config.toml` or `.verdict.toml` without failing on 0.x files.
+/// Inspect a `config.toml` or `.approbo.toml` without failing on 0.x files.
 pub fn inspect(text: &str) -> ConfigInspection {
     let mut out = ConfigInspection::default();
     let table = match text.parse::<toml::Table>() {
@@ -400,10 +400,10 @@ pub fn parse(text: &str) -> ReviewConfig {
     c
 }
 
-/// Overlay a repository `.verdict.toml` onto `base`.
+/// Overlay a repository `.approbo.toml` onto `base`.
 ///
 /// Repo `checks` are only applied when `checks_trusted` is true; otherwise they
-/// are recorded in `untrusted_repo_checks` so verdict can warn the user.
+/// are recorded in `untrusted_repo_checks` so approbo can warn the user.
 pub fn overlay_repo(base: &ReviewConfig, text: &str, checks_trusted: bool) -> ReviewConfig {
     let mut c = base.clone();
     let Ok(v) = text.parse::<toml::Table>() else {
@@ -460,7 +460,7 @@ pub fn overlay_repo(base: &ReviewConfig, text: &str, checks_trusted: bool) -> Re
     c
 }
 
-/// Extract `[review].checks` from a `.verdict.toml` file, if any.
+/// Extract `[review].checks` from a `.approbo.toml` file, if any.
 pub fn parse_checks(text: &str) -> Vec<String> {
     let Ok(v) = text.parse::<toml::Table>() else {
         return Vec::new();
@@ -471,7 +471,7 @@ pub fn parse_checks(text: &str) -> Vec<String> {
     strings(t.get("checks").or_else(|| t.get("check"))).unwrap_or_default()
 }
 
-/// Path to `<repo>/.verdict.toml`.
+/// Path to `<repo>/.approbo.toml`.
 pub fn repo_config_path(repo: &Path) -> PathBuf {
     repo.join(REPO_CONFIG_FILE)
 }
@@ -483,7 +483,7 @@ fn repo_key(repo: &Path) -> String {
     s.strip_prefix(r"\\?\").unwrap_or(&s).to_owned()
 }
 
-/// Path to `~/.config/verdict/trusted.json`.
+/// Path to `~/.config/approbo/trusted.json`.
 pub fn trust_store_path() -> PathBuf {
     crate::highlight::config_dir().join("trusted.json")
 }
@@ -572,7 +572,7 @@ pub fn load() -> ReviewConfig {
 }
 
 /// The `[review]` table for `repo`: global `config.toml` layered with
-/// `<repo>/.verdict.toml` when present.
+/// [`repo_config_path`] when present.
 pub fn load_for(repo: &Path) -> ReviewConfig {
     let base = load();
     let path = repo_config_path(repo);
@@ -786,7 +786,7 @@ mod tests {
     #[test]
     fn trust_store_round_trips_and_treats_missing_as_empty() {
         let dir = tempfile::tempdir().unwrap();
-        let store = dir.path().join("verdict").join("trusted.json");
+        let store = dir.path().join("approbo").join("trusted.json");
         let (a, b) = (dir.path().join("a"), dir.path().join("b"));
         let checks = vec!["cargo test".to_owned()];
 

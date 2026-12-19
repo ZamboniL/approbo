@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! `verdict agent`: what an agent pack makes of a hook's input, and what it
+//! `approbo agent`: what an agent pack makes of a hook's input, and what it
 //! prints back, without running a hook. For writing and testing agent packs;
 //! `tests/agents.rs` drives the built-in ones through it.
 
@@ -9,7 +9,7 @@ use std::io::Read;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-/// Options for `verdict agent`.
+/// Options for `approbo agent`.
 #[derive(Args, Debug)]
 #[command(about = "Inspect what an agent pack reads from a hook's input and what it replies")]
 pub struct AgentArgs {
@@ -22,12 +22,12 @@ pub struct AgentArgs {
 
 #[derive(Subcommand, Debug)]
 pub enum AgentCommand {
-    /// Print what verdict reads from a hook's JSON input on stdin, as JSON
+    /// Print what approbo reads from a hook's JSON input on stdin, as JSON
     Read,
-    /// Print what verdict replies to the agent
+    /// Print what approbo replies to the agent
     #[command(subcommand)]
     Reply(ReplyCommand),
-    /// Print the verdict arguments the hook would run for the agent instead of shell
+    /// Print the approbo arguments the hook would run for the agent instead of shell
     /// COMMAND, as a JSON array (null: the agent runs it)
     Relay {
         /// The shell command, as the agent would run it
@@ -62,7 +62,7 @@ pub enum ReplyCommand {
     Block { message: String },
     /// The reply that hands MESSAGE to the agent when the user sends a prompt
     Context { message: String },
-    /// The reply that stops the agent running a command verdict ran for it, which
+    /// The reply that stops the agent running a command approbo ran for it, which
     /// printed MESSAGE; nothing when the pack relays nothing
     Relay { message: String },
     /// The reply when EVENT (prompt, pre_tool, post_tool, stop, end) needs no
@@ -78,7 +78,7 @@ fn parse_event(s: &str) -> Result<Event, String> {
         .map_err(|_| "one of prompt, pre_tool, post_tool, stop, end".to_owned())
 }
 
-/// `verdict agent ARGS...`.
+/// `approbo agent ARGS...`.
 pub fn run(args: AgentArgs) -> ExitCode {
     let agent = match args.agent.as_deref() {
         None => agents::default(),
@@ -86,7 +86,7 @@ pub fn run(args: AgentArgs) -> ExitCode {
             Some(a) => a,
             None => {
                 eprintln!(
-                    "verdict: no agent pack `{n}` (known: {})",
+                    "approbo: no agent pack `{n}` (known: {})",
                     agents::names().join(", ")
                 );
                 return ExitCode::FAILURE;
@@ -97,7 +97,7 @@ pub fn run(args: AgentArgs) -> ExitCode {
         AgentCommand::Read => {
             let mut text = String::new();
             if let Err(e) = std::io::stdin().read_to_string(&mut text) {
-                eprintln!("verdict: {e}");
+                eprintln!("approbo: {e}");
                 return ExitCode::FAILURE;
             }
             match serde_json::from_str(&text) {
@@ -106,7 +106,7 @@ pub fn run(args: AgentArgs) -> ExitCode {
                     ExitCode::SUCCESS
                 }
                 Err(e) => {
-                    eprintln!("verdict: the input isn't JSON: {e}");
+                    eprintln!("approbo: the input isn't JSON: {e}");
                     ExitCode::FAILURE
                 }
             }
@@ -158,7 +158,7 @@ pub fn run(args: AgentArgs) -> ExitCode {
 }
 
 /// What `agent` reads from the hook input `v`, as one flat JSON object, or `null`
-/// when verdict would ignore the input.
+/// when approbo would ignore the input.
 fn read(agent: &Agent, v: &serde_json::Value) -> serde_json::Value {
     let Some(h) = agent.read(v) else {
         return serde_json::Value::Null;

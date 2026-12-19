@@ -95,9 +95,9 @@ session = "abc"
 message = "Fix it."
 want = ["claude", "--resume", "abc", "Fix it."]
 
-# Claude Code runs verdict's commands itself.
+# Claude Code runs approbo's commands itself.
 [[relay]]
-run = 'verdict note a.rs:1 x'
+run = 'approbo note a.rs:1 x'
 want = []
 
 [[reply]]

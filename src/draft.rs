@@ -2,7 +2,7 @@
 //! Unsubmitted reviews, saved as you go, so a crash, a closed window or a hook that
 //! timed out doesn't lose your decisions and notes.
 //!
-//! Drafts live in `.git/verdict/draft.json`, one entry per file. An entry is keyed by
+//! Drafts live in `.git/approbo/draft.json`, one entry per file. An entry is keyed by
 //! the file's path and both its versions' content, so it only comes back for exactly
 //! the diff it was written for. Entries for other files are left alone, so two
 //! reviews open in the same repo don't overwrite each other's drafts. Submitting, or
@@ -91,7 +91,7 @@ fn parse_decision(v: serde_json::Value) -> Option<Decision> {
     serde_json::from_value(v).ok()
 }
 
-/// A saved decision. One verdict no longer has (a hunk edited by the reviewer,
+/// A saved decision. One approbo no longer has (a hunk edited by the reviewer,
 /// before editing was removed) comes back undecided.
 fn decision_or_pending<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Decision, D::Error> {
     let v = serde_json::Value::deserialize(d)?;
@@ -287,7 +287,7 @@ fn restore(f: &mut FileDiff, d: &FileDraft) -> bool {
 }
 
 /// One thing the reviewer has decided or written and not submitted yet, for
-/// `verdict notes --reviewer`.
+/// `approbo notes --reviewer`.
 #[derive(Serialize, Debug, PartialEq)]
 pub struct Peek {
     /// Empty for the general message.
@@ -746,7 +746,7 @@ mod tests {
     }
 
     #[test]
-    fn an_edit_from_an_older_verdict_comes_back_undecided() {
+    fn an_edit_from_an_older_approbo_comes_back_undecided() {
         let h: HunkDraft =
             serde_json::from_str(r#"{"header":"@@ -1 +1 @@","decision":"edit","edit":"x\n"}"#)
                 .unwrap();

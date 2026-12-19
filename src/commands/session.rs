@@ -1,19 +1,19 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! `verdict session [ID | --list]`: list captured Claude Code sessions in an
+//! `approbo session [ID | --list]`: list captured Claude Code sessions in an
 //! interactive filterable table, or open a session's review by id.
 
 use crate::commands::manual::{self, Opts, SessionArg};
 use crate::hook_session::{self, SessionEntry};
 use std::io::IsTerminal;
 
-/// Run `verdict session`.
+/// Run `approbo session`.
 pub fn run(id: Option<String>, list: bool, mut opts: Opts) -> Result<(), String> {
     let chosen = match id {
         Some(id) if !list => id,
         _ => {
             let entries = hook_session::list();
             if entries.is_empty() {
-                eprintln!("verdict: no sessions found");
+                eprintln!("approbo: no sessions found");
                 return Ok(());
             }
             if std::io::stdin().is_terminal() && std::io::stdout().is_terminal() {
@@ -31,7 +31,7 @@ pub fn run(id: Option<String>, list: bool, mut opts: Opts) -> Result<(), String>
     manual::run(opts)
 }
 
-/// Run `verdict inbox [--list]`: watch and review pending agent sessions across all repos.
+/// Run `approbo inbox [--list]`: watch and review pending agent sessions across all repos.
 pub fn run_inbox(list: bool, flag: Option<crate::ui::Choice>) -> Result<(), String> {
     if list {
         let inbox = crate::inbox::Inbox::open(false);
@@ -307,7 +307,7 @@ fn pick_interactive(entries: &[SessionEntry]) -> Result<Option<String>, String> 
 #[cfg(not(feature = "tui"))]
 fn pick_interactive(entries: &[SessionEntry]) -> Result<Option<String>, String> {
     print!("{}", format_table(entries));
-    eprintln!("verdict: built without the `tui` feature; run `verdict session ID` to open one");
+    eprintln!("approbo: built without the `tui` feature; run `approbo session ID` to open one");
     Ok(None)
 }
 

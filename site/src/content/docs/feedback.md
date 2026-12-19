@@ -3,7 +3,7 @@ title: "What the agent receives"
 slug: docs/feedback
 ---
 
-When you submit a review, verdict turns your decisions and notes into one
+When you submit a review, approbo turns your decisions and notes into one
 Markdown message for the agent. Every rejection, comment, and question includes
 the diff hunk it refers to, so the agent sees the exact code alongside your
 words.
@@ -13,12 +13,12 @@ Where the message goes depends on how you started the review:
 | Review | Where the message goes |
 |---|---|
 | Opened by the Claude Code hook | sent straight back as the agent's next instruction |
-| Opened with `verdict session` | sent or queued for that session ([how](sessions.md#where-late-feedback-goes)) and saved to `.git/verdict-feedback.md` |
-| Any other review | printed to stdout and saved to `.git/verdict-feedback.md` |
+| Opened with `approbo session` | sent or queued for that session ([how](sessions.md#where-late-feedback-goes)) and saved to `.git/approbo-feedback.md` |
+| Any other review | printed to stdout and saved to `.git/approbo-feedback.md` |
 
 If there's nothing for the agent to act on (you only approved hunks or left
 them undecided, wrote no notes or rules, and didn't
-[ask for a commit](reviewing.md#asking-for-a-commit)), verdict sends no message
+[ask for a commit](reviewing.md#asking-for-a-commit)), approbo sends no message
 and the agent finishes its turn.
 
 ## An example
@@ -84,7 +84,7 @@ Hunk 2/2 @@ -26,8 +27,10 @@
 +            self.tokens = (self.tokens + earned).min(self.capacity);
 ```
 
-To show an answer right under its question in the reviewer's next review, also record it on the question's lines: `verdict note PATH:LINE "your answer"`.
+To show an answer right under its question in the reviewer's next review, also record it on the question's lines: `approbo note PATH:LINE "your answer"`.
 ````
 
 ## The sections
@@ -108,7 +108,7 @@ The message includes these sections in order, skipping any that are empty:
 
 `## Questions (...)`
 : Hunks you asked about. The agent is told to answer without changing the code
-  unless the answer reveals a bug, and to record its answer with `verdict note`
+  unless the answer reveals a bug, and to record its answer with `approbo note`
   so it appears under your question next time.
 
 `## Checks that failed`
@@ -129,5 +129,5 @@ you reviewed (for example, `# Code review of HEAD~3..` or
 `# Code review of a patch from stdin`) and notes that the review is feedback
 only.
 
-For GitHub pull requests, `verdict pr N --post` also posts the review directly
+For GitHub pull requests, `approbo pr N --post` also posts the review directly
 to GitHub. See [Pull requests](pull-requests.md#post-the-review-to-github).

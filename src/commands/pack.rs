@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! `verdict pack`: what the language packs make of a change, a command or a check's
+//! `approbo pack`: what the language packs make of a change, a command or a check's
 //! output, printed plainly instead of shown in a review. For writing and testing
 //! packs; `tests/packs.rs` drives the built-in ones through it.
 
@@ -9,7 +9,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-/// Options for `verdict pack`.
+/// Options for `approbo pack`.
 #[derive(Args, Debug)]
 #[command(about = "Inspect what language packs make of a change, command, or check output")]
 pub struct PackArgs {
@@ -46,7 +46,7 @@ pub enum PackCommand {
     },
 }
 
-/// `verdict pack ARGS...`.
+/// `approbo pack ARGS...`.
 pub fn run(args: PackArgs) -> ExitCode {
     match args.cmd {
         PackCommand::Flags { paths } => {
@@ -71,7 +71,7 @@ pub fn run(args: PackArgs) -> ExitCode {
                         }
                     }
                     Err(e) => {
-                        eprintln!("verdict: {e}");
+                        eprintln!("approbo: {e}");
                         code = ExitCode::FAILURE;
                     }
                 }
@@ -86,7 +86,7 @@ pub fn run(args: PackArgs) -> ExitCode {
                 ExitCode::SUCCESS
             }
             Err(e) => {
-                eprintln!("verdict: {e}");
+                eprintln!("approbo: {e}");
                 ExitCode::FAILURE
             }
         },
@@ -98,7 +98,7 @@ pub fn run(args: PackArgs) -> ExitCode {
             let text = match stdin() {
                 Ok(text) => text,
                 Err(e) => {
-                    eprintln!("verdict: {e}");
+                    eprintln!("approbo: {e}");
                     return ExitCode::FAILURE;
                 }
             };

@@ -5,12 +5,12 @@
 // agent back to work and opens a second review with the reason pinned above
 // the fix; an approval ends the turn.
 //
-// The Verdict pane reuses the hero workbench's `wb-*` classes from site.css, so
+// The Approbo pane reuses the hero workbench's `wb-*` classes from site.css, so
 // it looks like the same window.
 const base = import.meta.env.BASE_URL.replace(/\/$/, '');
 const docs = (page: string) => `${base}/docs/${page}/`;
 
-const steps = ['The agent works', 'Verdict opens', 'You decide', 'The agent hears back'];
+const steps = ['The agent works', 'Approbo opens', 'You decide', 'The agent hears back'];
 const reason = 'Use the tracing crate instead of println.';
 ---
 
@@ -49,12 +49,12 @@ const reason = 'Use the tracing crate instead of println.';
 			</form>
 		</div>
 
-		<!-- The Verdict window -->
-		<div class="pane pane-verdict wb-frame" data-loop-verdict aria-hidden="true">
+		<!-- The Approbo window -->
+		<div class="pane pane-approbo wb-frame" data-loop-approbo aria-hidden="true">
 			<div class="wb-topbar-wrap">
 				<div class="wb-topbar v-topbar">
 					<div class="wb-topbar-left">
-						<span class="wordmark">Verdict</span>
+						<span class="wordmark">Approbo</span>
 						<span class="wb-slash">/</span>
 						<span class="wb-repo">ratelimit</span>
 					</div>
@@ -365,7 +365,7 @@ const reason = 'Use the tracing crate instead of println.';
 		color: var(--faint);
 	}
 
-	/* the hook handing control to Verdict */
+	/* the hook handing control to Approbo */
 	.term :global(.t-hook) {
 		display: flex;
 		align-items: center;
@@ -466,20 +466,20 @@ const reason = 'Use the tracing crate instead of println.';
 		cursor: default;
 	}
 
-	/* ---------- Verdict window ---------- */
+	/* ---------- Approbo window ---------- */
 
 	/* Closed until the agent's hook opens it in step 2. It keeps its place in
 	   the grid so the terminal doesn't jump when it pops up. */
-	.pane-verdict {
+	.pane-approbo {
 		transform-origin: 30% 60%;
 	}
 
-	.pane-verdict:not(.is-open) {
+	.pane-approbo:not(.is-open) {
 		visibility: hidden;
 		opacity: 0;
 	}
 
-	.pane-verdict.is-open {
+	.pane-approbo.is-open {
 		animation: loop-pop 520ms cubic-bezier(0.22, 1.25, 0.36, 1) both;
 	}
 
@@ -504,7 +504,7 @@ const reason = 'Use the tracing crate instead of println.';
 		font: 400 11px var(--font-mono);
 	}
 
-	.pane-verdict .wb-send-btn:disabled {
+	.pane-approbo .wb-send-btn:disabled {
 		opacity: 0.3;
 		cursor: default;
 	}
@@ -603,7 +603,7 @@ const reason = 'Use the tracing crate instead of println.';
 		font-size: 12.5px;
 	}
 
-	.pane-verdict .wb-code {
+	.pane-approbo .wb-code {
 		font-size: 10.5px;
 	}
 
@@ -665,7 +665,7 @@ const reason = 'Use the tracing crate instead of println.';
 	/* ---------- stacked layout (tablets and phones) ----------
 	   Both windows share one stage the size of a phone screen, like apps on a
 	   phone. The front window fills it; the one behind keeps a strip showing,
-	   and tapping that strip brings it forward. Verdict slides up as a sheet
+	   and tapping that strip brings it forward. Approbo slides up as a sheet
 	   when the agent's hook opens it. */
 	@media (max-width: 860px) {
 		.loop-scene {
@@ -689,12 +689,12 @@ const reason = 'Use the tracing crate instead of println.';
 			--peek: 46px;
 		}
 
-		/* Leave room for Verdict's peeking top bar under the terminal */
-		.loop-scene.has-verdict .pane-agent {
+		/* Leave room for Approbo's peeking top bar under the terminal */
+		.loop-scene.has-approbo .pane-agent {
 			bottom: calc(var(--pad) + var(--peek) + 6px);
 		}
 
-		.loop-scene[data-front='verdict'] .pane-agent {
+		.loop-scene[data-front='approbo'] .pane-agent {
 			transform: scale(0.94);
 			transform-origin: 50% 0;
 			opacity: 0.55;
@@ -702,8 +702,8 @@ const reason = 'Use the tracing crate instead of println.';
 			cursor: pointer;
 		}
 
-		/* The terminal's title bar stays visible above the Verdict sheet */
-		.pane-verdict {
+		/* The terminal's title bar stays visible above the Approbo sheet */
+		.pane-approbo {
 			top: calc(var(--pad) + 30px);
 			z-index: 1;
 			box-shadow:
@@ -711,23 +711,23 @@ const reason = 'Use the tracing crate instead of println.';
 				var(--shadow-lift);
 		}
 
-		.pane-verdict:not(.is-open) {
+		.pane-approbo:not(.is-open) {
 			visibility: hidden;
 			opacity: 1;
 			transform: translateY(105%);
 		}
 
-		.pane-verdict.is-open {
+		.pane-approbo.is-open {
 			animation: none;
 			transform: none;
 		}
 
-		.loop-scene[data-front='agent'] .pane-verdict.is-open {
+		.loop-scene[data-front='agent'] .pane-approbo.is-open {
 			transform: translateY(calc(100% - var(--peek)));
 			cursor: pointer;
 		}
 
-		.loop-scene[data-front='agent'] .pane-verdict.is-open .wb-topbar-wrap {
+		.loop-scene[data-front='agent'] .pane-approbo.is-open .wb-topbar-wrap {
 			box-shadow: 0 -1px 0 var(--border);
 		}
 
@@ -741,16 +741,16 @@ const reason = 'Use the tracing crate instead of println.';
 
 		/* Thumb-sized controls */
 		.term-send,
-		.pane-verdict .wb-send-btn {
+		.pane-approbo .wb-send-btn {
 			height: 34px;
 			padding: 0 14px;
 		}
 
-		.pane-verdict .wb-segbar {
+		.pane-approbo .wb-segbar {
 			padding: 3px;
 		}
 
-		.pane-verdict .wb-seg {
+		.pane-approbo .wb-seg {
 			height: 32px;
 			padding: 0 16px;
 			font-size: 13px;
@@ -821,7 +821,7 @@ const reason = 'Use the tracing crate instead of println.';
 			display: none;
 		}
 
-		.pane-verdict .wb-code {
+		.pane-approbo .wb-code {
 			font-size: 10px;
 		}
 
@@ -864,7 +864,7 @@ const reason = 'Use the tracing crate instead of println.';
 		working:
 			'The agent edits files and runs commands as usual. It can stage or commit its work along the way, and the review still shows it.',
 		open:
-			"When the agent tries to end its turn, Verdict's hook opens the review on what changed, and the agent waits for you. A hunk is one block of changed lines. <strong>Approve</strong> this one, or <strong>reject</strong> it.",
+			"When the agent tries to end its turn, Approbo's hook opens the review on what changed, and the agent waits for you. A hunk is one block of changed lines. <strong>Approve</strong> this one, or <strong>reject</strong> it.",
 		rejected:
 			'Say why you rejected it. The agent gets your reason with the code it\'s about. Then press <strong>Send review</strong>.',
 		approved:
@@ -876,7 +876,7 @@ const reason = 'Use the tracing crate instead of println.';
 		doneFix:
 			"Everything in the review is approved, so there's nothing to send back, and the agent finishes its turn. That's the whole loop: the agent works, you review, and the agent fixes what you rejected.",
 		doneApproved:
-			"You approved everything and wrote nothing, so Verdict sends no message, and the agent finishes its turn. The hunk won't come back unless its code changes. <strong>Start over</strong> and reject it to see the agent go back to work.",
+			"You approved everything and wrote nothing, so Approbo sends no message, and the agent finishes its turn. The hunk won't come back unless its code changes. <strong>Start over</strong> and reject it to see the agent go back to work.",
 	};
 
 	type Stage = 'prompt' | 'working' | 'open' | 'decide' | 'rework' | 'round2' | 'done';
@@ -919,7 +919,7 @@ const reason = 'Use the tracing crate instead of println.';
 		const term = $('[data-loop-term]');
 		const prompt = $<HTMLFormElement>('[data-loop-prompt]');
 		const start = $<HTMLButtonElement>('[data-loop-start]');
-		const verdict = $('[data-loop-verdict]');
+		const approbo = $('[data-loop-approbo]');
 		const round = $('[data-loop-round]');
 		const send = $<HTMLButtonElement>('[data-loop-send]');
 		const hlApprove = $('[data-loop-hl="approve"]');
@@ -1030,18 +1030,18 @@ const reason = 'Use the tracing crate instead of println.';
 		};
 
 		// Stacked (phones and tablets), only one window is in front at a time.
-		const setFront = (front: 'agent' | 'verdict') => {
+		const setFront = (front: 'agent' | 'approbo') => {
 			scene.dataset.front = front;
 		};
 
 		// Tapping the window behind brings it forward. Capture the tap so it
 		// can't also press a button in the strip that's showing.
-		const bringForward = (pane: HTMLElement, front: 'agent' | 'verdict') => {
+		const bringForward = (pane: HTMLElement, front: 'agent' | 'approbo') => {
 			pane.addEventListener(
 				'click',
 				(e) => {
 					if (!stacked.matches || scene.dataset.front === front) return;
-					if (front === 'verdict' && !verdict.classList.contains('is-open')) return;
+					if (front === 'approbo' && !approbo.classList.contains('is-open')) return;
 					e.preventDefault();
 					e.stopPropagation();
 					setFront(front);
@@ -1050,19 +1050,19 @@ const reason = 'Use the tracing crate instead of println.';
 			);
 		};
 		bringForward(agentPane, 'agent');
-		bringForward(verdict, 'verdict');
+		bringForward(approbo, 'approbo');
 
 		const openReview = (label: string) => {
 			// The window pops open the first time. Stacked, a window that's already
 			// open slides back up from its strip instead.
-			if (!(stacked.matches && verdict.classList.contains('is-open'))) {
-				verdict.classList.remove('is-open');
-				void verdict.offsetWidth; // restart the pop animation
-				verdict.classList.add('is-open');
+			if (!(stacked.matches && approbo.classList.contains('is-open'))) {
+				approbo.classList.remove('is-open');
+				void approbo.offsetWidth; // restart the pop animation
+				approbo.classList.add('is-open');
 			}
-			scene.classList.add('has-verdict');
-			setFront('verdict');
-			verdict.removeAttribute('aria-hidden');
+			scene.classList.add('has-approbo');
+			setFront('approbo');
+			approbo.removeAttribute('aria-hidden');
 			round.textContent = label;
 			vbody.hidden = false;
 			done.hidden = true;
@@ -1095,9 +1095,9 @@ const reason = 'Use the tracing crate instead of println.';
 			term.replaceChildren();
 			prompt.hidden = false;
 			start.disabled = false;
-			verdict.classList.remove('is-open');
-			verdict.setAttribute('aria-hidden', 'true');
-			scene.classList.remove('has-verdict');
+			approbo.classList.remove('is-open');
+			approbo.setAttribute('aria-hidden', 'true');
+			scene.classList.remove('has-approbo');
 			setFront('agent');
 			round.textContent = '';
 			vbody.hidden = true;
@@ -1143,7 +1143,7 @@ const reason = 'Use the tracing crate instead of println.';
 			say('Done. Each call now logs how many tokens are left.');
 			await wait(650);
 			if (id !== run) return;
-			hook('Stop hook opened Verdict · waiting for your review');
+			hook('Stop hook opened Approbo · waiting for your review');
 			openReview('review 1');
 			setStage(
 				'open',

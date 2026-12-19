@@ -1,4 +1,4 @@
-# Google Antigravity (App, CLI, IDE): how verdict talks to it.
+# Google Antigravity (App, CLI, IDE): how approbo talks to it.
 # The format is described in mod.rs.
 version = 1
 name = "antigravity"
@@ -19,7 +19,7 @@ file_path = [
 ]
 command = "/toolCall/args/CommandLine"
 
-# Antigravity's event name -> what verdict does.
+# Antigravity's event name -> what approbo does.
 [events]
 PreInvocation = "prompt"
 PreToolUse = "pre_tool"
@@ -52,7 +52,7 @@ layout = "named_hook"
 user_dir = "~/.gemini/config"
 project_dir = ".agents"
 settings = "hooks.json"
-skill = "skills/verdict/SKILL.md"
+skill = "skills/approbo/SKILL.md"
 
 [[install.hooks]]
 event = "PreInvocation"

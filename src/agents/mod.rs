@@ -1,20 +1,20 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Agent packs: how verdict talks to one coding agent.
+//! Agent packs: how approbo talks to one coding agent.
 //!
 //! A pack is a TOML file, like a language pack ([`crate::packs`]). It says:
 //!
-//! - where the values verdict needs are in a hook's JSON input (`[input]`, as JSON
+//! - where the values approbo needs are in a hook's JSON input (`[input]`, as JSON
 //!   pointers);
 //! - which of the agent's hook events does what (`[events]`): open a turn
 //!   (`prompt`), snapshot before a tool runs (`pre_tool`), diff after one
 //!   (`post_tool`), open the review (`stop`), end the session (`end`);
 //! - which tools write a named file and which run shell commands (`[tools]`);
-//! - what verdict prints back to the agent (`[reply]`), as text or a JSON value,
+//! - what approbo prints back to the agent (`[reply]`), as text or a JSON value,
 //!   with `{message}` standing for the feedback;
 //! - how to resume an ended session with the feedback (`[resume]`);
-//! - which of verdict's own commands the hook runs for the agent, outside a
+//! - which of approbo's own commands the hook runs for the agent, outside a
 //!   sandbox that keeps the agent from writing to `.git` (`[relay]`);
-//! - where `verdict setup` installs the hooks, the skill and the commit
+//! - where `approbo setup` installs the hooks, the skill and the commit
 //!   permission (`[install]`);
 //! - how to read the agent's transcript (`transcript`), and which environment
 //!   variable means a command runs inside the agent, and which holds its session
@@ -40,7 +40,7 @@ const BUILTIN: &[(&str, &str)] = &[
     ("codex", include_str!("codex.toml")),
 ];
 
-/// The agent verdict talks to when nothing says otherwise.
+/// The agent approbo talks to when nothing says otherwise.
 const DEFAULT: &str = "claude";
 
 #[derive(Deserialize)]
@@ -109,7 +109,7 @@ struct Input {
     last_message: Pointers,
 }
 
-/// What verdict does on one of the agent's hook events.
+/// What approbo does on one of the agent's hook events.
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum Event {
@@ -145,7 +145,7 @@ pub enum Tool {
     Other,
 }
 
-/// What verdict prints back: text, or a JSON value. `{message}` in it (in any
+/// What approbo prints back: text, or a JSON value. `{message}` in it (in any
 /// string of the JSON) is the feedback.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(untagged)]
@@ -181,13 +181,13 @@ struct ReplyFile {
     allow_end: Option<Template>,
 }
 
-/// One of verdict's own commands the hook can run for the agent.
+/// One of approbo's own commands the hook can run for the agent.
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum Relayed {
-    /// `verdict note ...`, which writes `.git/verdict/notes.json`.
+    /// `approbo note ...`, which writes `.git/approbo/notes.json`.
     Note,
-    /// `verdict hook --commit ...`, which commits.
+    /// `approbo hook --commit ...`, which commits.
     Commit,
 }
 
@@ -213,13 +213,13 @@ pub enum Layout {
     /// `{"hooks": {EVENT: [{"matcher": M, "hooks": [{"type": "command", ...}]}]}}`,
     /// with allowed commands in `permissions.allow`.
     MatcherGroups,
-    /// `{"verdict": {EVENT: [...]}}`, where events with a `matcher` are grouped
+    /// `{"approbo": {EVENT: [...]}}`, where events with a `matcher` are grouped
     /// (`[{"matcher": M, "hooks": [...]}]`) and events without one are flat
     /// (`[{"type": "command", ...}]`).
     NamedHook,
 }
 
-/// One hook `verdict setup` installs.
+/// One hook `approbo setup` installs.
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct InstallHook {
@@ -232,7 +232,7 @@ pub struct InstallHook {
     pub timeout: u64,
 }
 
-/// Where and how `verdict setup` connects verdict to the agent.
+/// Where and how `approbo setup` connects approbo to the agent.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Install {
@@ -249,7 +249,7 @@ pub struct Install {
     /// Where the skill goes, relative to the directory. Unset: no skill.
     #[serde(default)]
     pub skill: Option<String>,
-    /// The rule that allows `verdict hook --commit`; `{bin}` is the binary.
+    /// The rule that allows `approbo hook --commit`; `{bin}` is the binary.
     /// Unset: the agent asks before each commit.
     #[serde(default)]
     pub permission: Option<String>,
@@ -383,7 +383,7 @@ fn parse_transcript(origin: &str, t: TranscriptFile) -> Result<Transcript, Strin
     }
 }
 
-/// Who signs `verdict note` inside the agent.
+/// Who signs `approbo note` inside the agent.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Author {
@@ -391,7 +391,7 @@ pub struct Author {
     pub env: String,
     pub name: String,
     /// The variable holding the agent's session id (the one its hooks send), so
-    /// `verdict note` can tell which session's review a note belongs to.
+    /// `approbo note` can tell which session's review a note belongs to.
     #[serde(default)]
     pub session: Option<String>,
 }
@@ -419,7 +419,7 @@ struct AgentFile {
     install: Install,
 }
 
-/// One agent verdict can work with.
+/// One agent approbo can work with.
 #[derive(Debug)]
 pub struct Agent {
     /// The pack's name, stored with each session.
@@ -445,7 +445,7 @@ pub struct Agent {
     pub install: Install,
 }
 
-/// What one hook call says, in verdict's terms.
+/// What one hook call says, in approbo's terms.
 #[derive(Debug, PartialEq, Eq)]
 pub struct HookInput {
     pub event: Event,
@@ -465,7 +465,7 @@ pub fn parse(origin: &str, text: &str) -> Result<Agent, String> {
     let f: AgentFile = toml::from_str(text).map_err(|e| format!("{origin}: {e}"))?;
     if f.version != VERSION {
         return Err(format!(
-            "{origin}: agent pack version {} (this verdict reads version {VERSION})",
+            "{origin}: agent pack version {} (this approbo reads version {VERSION})",
             f.version
         ));
     }
@@ -521,7 +521,7 @@ pub fn parse(origin: &str, text: &str) -> Result<Agent, String> {
 
 impl Agent {
     /// What the hook input `v` says, or `None` when it names no session or is for
-    /// an event verdict doesn't handle.
+    /// an event approbo doesn't handle.
     pub fn read(&self, v: &serde_json::Value) -> Option<HookInput> {
         let i = &self.input;
         let session = i.session.str(v)?.to_owned();
@@ -589,8 +589,8 @@ impl Agent {
             .copied()
     }
 
-    /// The arguments to run verdict with for the agent, when shell `command` is one
-    /// of the commands the pack relays: a single verdict command, with nothing
+    /// The arguments to run approbo with for the agent, when shell `command` is one
+    /// of the commands the pack relays: a single approbo command, with nothing
     /// chained, piped, redirected or expanded. `None` lets the agent run it.
     pub fn relayed(&self, command: &str) -> Option<Vec<String>> {
         self.relayed_for(command, cfg!(windows))
@@ -600,7 +600,7 @@ impl Agent {
         let mut words = split_plain_for(command, windows)?.into_iter();
         let bin = words.next()?;
         let name = binary_name(&bin, windows)?;
-        if name != "verdict" && name != "verdict.exe" {
+        if name != "approbo" && name != "approbo.exe" {
             return None;
         }
         let args: Vec<String> = words.collect();
@@ -805,7 +805,7 @@ fn fill_json(v: &serde_json::Value, vars: &[(&str, &str)]) -> serde_json::Value 
     }
 }
 
-/// The agent packs built into verdict.
+/// The agent packs built into approbo.
 pub fn builtin() -> &'static [Agent] {
     static AGENTS: LazyLock<Vec<Agent>> = LazyLock::new(|| {
         BUILTIN
@@ -862,7 +862,7 @@ pub fn names() -> Vec<&'static str> {
     all().iter().map(|a| a.name.as_str()).collect()
 }
 
-/// The agent verdict talks to when nothing names one.
+/// The agent approbo talks to when nothing names one.
 pub fn default() -> &'static Agent {
     get(DEFAULT).expect("the default agent is built in")
 }
@@ -880,7 +880,7 @@ fn non_empty_env(env: &impl Fn(&str) -> Option<String>, name: &str) -> Option<St
 }
 
 fn session_from(agents: &[Agent], env: impl Fn(&str) -> Option<String>) -> String {
-    if let Some(id) = non_empty_env(&env, "VERDICT_SESSION") {
+    if let Some(id) = non_empty_env(&env, "APPROBO_SESSION") {
         return id;
     }
     agents
@@ -908,7 +908,7 @@ fn author_from(agents: &[Agent], env: impl Fn(&str) -> Option<String>) -> Option
         .map(|a| a.name.as_str())
 }
 
-/// The agent session a command runs in: `VERDICT_SESSION`, or the session
+/// The agent session a command runs in: `APPROBO_SESSION`, or the session
 /// variable of the agent whose `author` variable is set. Empty outside any.
 pub fn session_here() -> String {
     session_from(all(), |k| std::env::var(k).ok())
@@ -1007,8 +1007,8 @@ mod tests {
         // `relayed_preserves_windows_backslashes_and_rejects_cmd_metachars`.
         let split_plain = |command: &str| split_plain_for(command, false);
         assert_eq!(
-            split_plain(r#"verdict note 'a b' "c \"d\" \$e" f\ g """#).unwrap(),
-            ["verdict", "note", "a b", r#"c "d" $e"#, "f g", ""]
+            split_plain(r#"approbo note 'a b' "c \"d\" \$e" f\ g """#).unwrap(),
+            ["approbo", "note", "a b", r#"c "d" $e"#, "f g", ""]
         );
         for bad in [
             "a; b", "a && b", "a | b", "a > f", "a $(b)", "a `b`", "a \"$X\"", "a *", "a ~/x",
@@ -1020,15 +1020,15 @@ mod tests {
         assert_eq!(split_plain("a b~c").unwrap(), ["a", "b~c"]);
         // Unquoted and double-quoted backslash-newline continuations are elided.
         assert_eq!(
-            split_plain("verdict note src/a.rs:1 \\\n \"reason\"").unwrap(),
-            ["verdict", "note", "src/a.rs:1", "reason"]
+            split_plain("approbo note src/a.rs:1 \\\n \"reason\"").unwrap(),
+            ["approbo", "note", "src/a.rs:1", "reason"]
         );
         assert_eq!(
-            split_plain("verdict \\\r\n note no\\\nte \"hi\\\r\nthere\"").unwrap(),
-            ["verdict", "note", "note", "hithere"]
+            split_plain("approbo \\\r\n note no\\\nte \"hi\\\r\nthere\"").unwrap(),
+            ["approbo", "note", "note", "hithere"]
         );
         // Trailing unquoted backslash with nothing after it is rejected.
-        assert_eq!(split_plain("verdict note \\"), None);
+        assert_eq!(split_plain("approbo note \\"), None);
     }
 
     #[test]
@@ -1437,12 +1437,12 @@ mod tests {
     fn relayed_preserves_windows_backslashes_and_rejects_cmd_metachars() {
         assert_eq!(
             split_plain_for(
-                r#"C:\Users\me\.cargo\bin\verdict.exe note src\a.rs:1 "reason""#,
+                r#"C:\Users\me\.cargo\bin\approbo.exe note src\a.rs:1 "reason""#,
                 true
             )
             .unwrap(),
             [
-                r"C:\Users\me\.cargo\bin\verdict.exe",
+                r"C:\Users\me\.cargo\bin\approbo.exe",
                 "note",
                 r"src\a.rs:1",
                 "reason"
@@ -1452,18 +1452,18 @@ mod tests {
         assert_eq!(
             codex
                 .relayed_for(
-                    r#"C:\Users\me\.cargo\bin\verdict.exe note src\a.rs:1 reason"#,
+                    r#"C:\Users\me\.cargo\bin\approbo.exe note src\a.rs:1 reason"#,
                     true
                 )
                 .unwrap(),
             ["note", r"src\a.rs:1", "reason"]
         );
         for bad in [
-            "verdict note a.rs:1 ^& calc",
-            "verdict note a.rs:1 %TEMP%",
-            "verdict note a.rs:1 \"%TEMP%\"",
-            "verdict note @args",
-            "verdict note a.rs:1 foo\rbar",
+            "approbo note a.rs:1 ^& calc",
+            "approbo note a.rs:1 %TEMP%",
+            "approbo note a.rs:1 \"%TEMP%\"",
+            "approbo note @args",
+            "approbo note a.rs:1 foo\rbar",
         ] {
             assert_eq!(codex.relayed_for(bad, true), None, "{bad}");
         }

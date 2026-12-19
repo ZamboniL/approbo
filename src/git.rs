@@ -446,7 +446,7 @@ pub enum Status {
     Modified,
     Deleted,
     Untracked,
-    /// Deleted at one path and added at another with similar content. verdict pairs
+    /// Deleted at one path and added at another with similar content. approbo pairs
     /// these itself (see `pair_renames` in `diff/load.rs`); git never reports it to us.
     Renamed,
 }
@@ -472,7 +472,7 @@ pub struct Entry {
 /// What a review compares.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Source {
-    /// verdict's base (see `base.rs`) -> working tree, new files included.
+    /// approbo's base (see `base.rs`) -> working tree, new files included.
     /// Approvals are recorded with the base; nothing else changes.
     Worktree,
     /// HEAD -> index. Feedback only.
@@ -488,7 +488,7 @@ pub enum Source {
     /// files from `git difftool`, `jj diff`. Feedback only. `label` says where it
     /// came from.
     Patch { label: String },
-    /// Changes captured for a Claude Code session by `verdict hook`, stored
+    /// Changes captured for a Claude Code session by `approbo hook`, stored
     /// independently of git's base commit and approvals.
     Session { id: String },
 }
@@ -500,7 +500,7 @@ impl Source {
     }
 
     /// A live review against files on disk (working tree or hook session), where
-    /// caller search, background checks and `verdict note` apply.
+    /// caller search, background checks and `approbo note` apply.
     pub fn is_live(&self) -> bool {
         matches!(self, Source::Worktree | Source::Session { .. })
     }
@@ -572,7 +572,7 @@ pub fn parse_range(repo: &Path, spec: &str) -> Result<Source> {
 }
 
 /// A path git listed, as a string; `None`, with a warning on stderr (once per
-/// name), when it isn't valid UTF-8. verdict keeps paths as strings, and a lossy
+/// name), when it isn't valid UTF-8. approbo keeps paths as strings, and a lossy
 /// one would name neither the file on disk nor its entry in git.
 pub fn utf8_path(raw: &[u8]) -> Option<String> {
     if let Ok(p) = std::str::from_utf8(raw) {
@@ -585,7 +585,7 @@ pub fn utf8_path(raw: &[u8]) -> Option<String> {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     if warned.get_or_insert_default().insert(raw.to_owned()) {
         eprintln!(
-            "verdict: skipping {}: file name isn't valid UTF-8",
+            "approbo: skipping {}: file name isn't valid UTF-8",
             String::from_utf8_lossy(raw)
         );
     }
@@ -599,14 +599,14 @@ pub fn changed_in(repo: &Path, source: &Source) -> Result<Vec<Entry>> {
         "diff",
         "--name-status",
         "-z",
-        // Renames are paired by verdict, the same way for every source.
+        // Renames are paired by approbo, the same way for every source.
         "--no-renames",
         "--no-ext-diff",
     ];
     match source {
         Source::Worktree => {
             return Err(Error::Invalid(
-                "the working tree is compared with verdict's base".into(),
+                "the working tree is compared with approbo's base".into(),
             ));
         }
         Source::Staged => args.push("--cached"),
@@ -694,7 +694,7 @@ pub fn hash_objects(repo: &Path, contents: &[&[u8]]) -> Result<Vec<String>> {
     let Some(git) = git_dir(repo) else {
         return Err(Error::Invalid("no git directory".into()));
     };
-    let parent = git.join("verdict");
+    let parent = git.join("approbo");
     std::fs::create_dir_all(&parent)
         .map_err(|e| Error::Invalid(format!("{}: {e}", parent.display())))?;
     let dir = tempfile::Builder::new()
@@ -780,7 +780,7 @@ fn add_to_index_copy(repo: &Path, paths: &[&str]) -> Result<Vec<String>> {
     let Some(git) = git_dir(repo) else {
         return Err(Error::Invalid("no git directory".into()));
     };
-    let dir = git.join("verdict");
+    let dir = git.join("approbo");
     std::fs::create_dir_all(&dir).map_err(|e| Error::Invalid(format!("{}: {e}", dir.display())))?;
     let tmp = tempfile::Builder::new()
         .prefix("index-")
@@ -890,7 +890,7 @@ mod tests {
             run(&dir, &["cat-file", "blob", &oids[1]]).unwrap(),
             contents[1]
         );
-        let left = std::fs::read_dir(git_dir(&dir).unwrap().join("verdict")).unwrap();
+        let left = std::fs::read_dir(git_dir(&dir).unwrap().join("approbo")).unwrap();
         assert_eq!(left.count(), 0);
         let _ = std::fs::remove_dir_all(&dir);
     }

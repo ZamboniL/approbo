@@ -290,9 +290,9 @@ fn run(repo: &Path, command: &str, cur: &Current) -> Option<(bool, String)> {
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
-        .env("VERDICT_DISABLE", "1");
-    // The check stays in verdict's process group, so a Ctrl-C or hangup that
-    // ends verdict without dropping `Checks` ends the check too.
+        .env("APPROBO_DISABLE", "1");
+    // The check stays in approbo's process group, so a Ctrl-C or hangup that
+    // ends approbo without dropping `Checks` ends the check too.
     let mut child = {
         let mut pid = cur.pid.lock().unwrap_or_else(|e| e.into_inner());
         if cur.stopped.load(Ordering::SeqCst) {
@@ -329,7 +329,7 @@ fn run(repo: &Path, command: &str, cur: &Current) -> Option<(bool, String)> {
 /// each process is paused before its children are listed, so none can start
 /// another one in between, and then children are signaled before their parents
 /// with `SIGTERM`+`SIGCONT`, escalating to `SIGKILL` after a short grace period.
-/// verdict's own process group is left alone: under the hook it can hold Claude Code too.
+/// approbo's own process group is left alone: under the hook it can hold Claude Code too.
 fn kill(pid: u32) {
     use sysinfo::{Pid, ProcessRefreshKind, ProcessStatus, ProcessesToUpdate, Signal, System};
 
@@ -445,7 +445,7 @@ mod tests {
     }
 
     /// When the review ends (its `Checks` dropped), a check still running is
-    /// stopped: it doesn't go on working in the repository after verdict closes.
+    /// stopped: it doesn't go on working in the repository after approbo closes.
     #[test]
     fn checks_stop_when_the_review_ends() {
         let dir = crate::testutil::temp_dir("checks-stop");
@@ -468,12 +468,12 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Run by `checks_die_with_verdict_on_ctrl_c` in a child process: start a
+    /// Run by `checks_die_with_approbo_on_ctrl_c` in a child process: start a
     /// check in the folder it's given and wait to be killed.
     #[test]
-    #[ignore = "a helper process for checks_die_with_verdict_on_ctrl_c"]
+    #[ignore = "a helper process for checks_die_with_approbo_on_ctrl_c"]
     fn hold_a_running_check() {
-        let Some(dir) = std::env::var_os("VERDICT_TEST_CHECK_DIR") else {
+        let Some(dir) = std::env::var_os("APPROBO_TEST_CHECK_DIR") else {
             return;
         };
         let _c = Checks::start(
@@ -484,10 +484,10 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_secs(10));
     }
 
-    /// A Ctrl-C in the terminal (SIGINT to verdict's process group) ends verdict
+    /// A Ctrl-C in the terminal (SIGINT to approbo's process group) ends approbo
     /// without dropping `Checks`, so it has to reach the check too.
     #[test]
-    fn checks_die_with_verdict_on_ctrl_c() {
+    fn checks_die_with_approbo_on_ctrl_c() {
         use std::os::unix::process::CommandExt;
         let dir = crate::testutil::temp_dir("checks-sigint");
         let mut child = std::process::Command::new(std::env::current_exe().unwrap())
@@ -496,7 +496,7 @@ mod tests {
                 "--exact",
                 "--ignored",
             ])
-            .env("VERDICT_TEST_CHECK_DIR", &dir)
+            .env("APPROBO_TEST_CHECK_DIR", &dir)
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .process_group(0)
@@ -513,7 +513,7 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(400));
         let late = dir.join("late").exists();
         quiet("kill", &["-KILL", "--", &group]);
-        assert!(!late, "the check ran on after verdict was interrupted");
+        assert!(!late, "the check ran on after approbo was interrupted");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

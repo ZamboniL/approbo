@@ -57,11 +57,11 @@ fn line_content_hash(l: &DLine) -> u64 {
 const GALLEY_CACHE_MAX: NonZeroUsize = NonZeroUsize::new(4096).unwrap();
 
 fn galley_cache_id() -> egui::Id {
-    egui::Id::unique("verdict_galley_cache")
+    egui::Id::unique("approbo_galley_cache")
 }
 
 fn cache_gen_id() -> egui::Id {
-    egui::Id::unique("verdict_cache_gen")
+    egui::Id::unique("approbo_cache_gen")
 }
 
 /// Monotonic generation bumped by [`clear_galley_cache`], used by width caches
@@ -72,7 +72,7 @@ pub(super) fn cache_gen(ctx: &egui::Context) -> u64 {
 }
 
 fn layout_gen_id() -> egui::Id {
-    egui::Id::unique("verdict_layout_gen")
+    egui::Id::unique("approbo_layout_gen")
 }
 
 /// Monotonic generation bumped by [`clear_galley_cache`] but not by
@@ -146,7 +146,7 @@ impl CodeSelection {
 }
 
 fn code_sel_id() -> egui::Id {
-    egui::Id::unique("verdict_code_selection")
+    egui::Id::unique("approbo_code_selection")
 }
 
 fn get_code_sel(ctx: &egui::Context) -> Option<CodeSelection> {
@@ -171,7 +171,7 @@ pub(super) enum CodeNavAction {
 }
 
 fn code_nav_id() -> egui::Id {
-    egui::Id::unique("verdict_code_nav_action")
+    egui::Id::unique("approbo_code_nav_action")
 }
 
 fn push_code_nav(ctx: &egui::Context, action: CodeNavAction) {
@@ -209,7 +209,7 @@ struct GutterDrag {
 }
 
 fn gutter_drag_id() -> egui::Id {
-    egui::Id::unique("verdict_gutter_drag")
+    egui::Id::unique("approbo_gutter_drag")
 }
 
 fn get_gutter_drag(ctx: &egui::Context) -> Option<GutterDrag> {
@@ -739,7 +739,7 @@ fn diff_lines(
     let layout = if let Some(ww) = wrap_w {
         let wrap_px = ww.max(1.0).round() as u32;
         let layout_id = egui::Id::unique((
-            "verdict_wrap_layout_u",
+            "approbo_wrap_layout_u",
             c.id_salt.0,
             c.id_salt.1,
             rows.first().copied(),
@@ -1080,7 +1080,7 @@ fn split_code_width(widest: f32, char_w: f32, code_view_w: f32) -> f32 {
 /// Longest line (in expanded characters) on the left and right sides of `lines`,
 /// cached per hunk/gap so we don't rescan on every frame.
 fn split_widest(ctx: &egui::Context, lines: &[DLine], salt: (usize, usize)) -> (f32, f32) {
-    let cache_id = egui::Id::unique(("verdict_split_widest", salt.0, salt.1));
+    let cache_id = egui::Id::unique(("approbo_split_widest", salt.0, salt.1));
     let key = (lines.as_ptr() as usize, lines.len(), cache_gen(ctx));
     if let Some((k, widths)) =
         ctx.data(|d| d.get_temp::<((usize, usize, u64), (f32, f32))>(cache_id))
@@ -1464,7 +1464,7 @@ fn split_lines(
         let lw_px = lw.max(1.0).round() as u32;
         let rw_px = rw.max(1.0).round() as u32;
         let layout_id = egui::Id::unique((
-            "verdict_wrap_layout_s",
+            "approbo_wrap_layout_s",
             c.id_salt.0,
             c.id_salt.1,
             pairs.first().copied(),

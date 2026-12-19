@@ -4,7 +4,7 @@
 //! files compared by `git difftool`.
 //!
 //! A patch only holds the changed lines and a little context. When it names the
-//! old blob (`index abc123..def456`) and the repository has it, verdict reads the
+//! old blob (`index abc123..def456`) and the repository has it, approbo reads the
 //! whole old file and applies the patch to it, so the review has full files: the
 //! full-file view works and highlighting starts from line 1. Otherwise each file is
 //! rebuilt from the patch alone, with the lines it doesn't show left blank.

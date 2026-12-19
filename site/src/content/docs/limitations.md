@@ -3,12 +3,12 @@ title: "Limitations"
 slug: docs/limitations
 ---
 
-These are the known rough edges in verdict.
+These are the known rough edges in approbo.
 
 ## Concurrent sessions running shell commands
 
 When two agent sessions work in the same repository at the same time and one
-runs shell commands, verdict can't always tell which session modified a file.
+runs shell commands, approbo can't always tell which session modified a file.
 The review for that turn may include edits from the other session. Sessions
 that only use file-editing tools don't have this issue.
 
@@ -22,7 +22,7 @@ share a name with another definition.
 ## Partial rejections
 
 Rejecting one hunk while approving related hunks can leave the code in a state
-that doesn't compile. The agent gets your rejection and can fix it, but verdict
+that doesn't compile. The agent gets your rejection and can fix it, but approbo
 doesn't verify that the result builds.
 
 ## Commenting limits
@@ -36,7 +36,7 @@ left out of the review.
 
 ## Pull requests
 
-`verdict pr` snapshots the pull request when you run it; run it again to fetch
+`approbo pr` snapshots the pull request when you run it; run it again to fetch
 newer commits. `--post` only supports GitHub and requires the GitHub CLI (`gh`).
 
 ## Diffs without repository history
@@ -47,12 +47,12 @@ highlighting starts fresh at each hunk.
 
 ## git's pager
 
-When used as git's pager, verdict only sees what git outputs, so untracked
+When used as git's pager, approbo only sees what git outputs, so untracked
 files aren't included.
 
 ## Agents
 
 Hook integration works with Claude Code, Antigravity, Codex, and any other
 agent that provides blocking hooks through an [agent pack](agent-packs.md). For
-agents without hooks, run `verdict` manually and paste the feedback back. See
+agents without hooks, run `approbo` manually and paste the feedback back. See
 [Other coding agents](other-tools.md#other-coding-agents).

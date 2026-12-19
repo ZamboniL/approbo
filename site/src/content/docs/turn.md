@@ -6,9 +6,9 @@ slug: docs/turn
 A diff shows what changed, not whether it matches what you asked for or whether
 anyone ran the tests. When the [agent pack](agent-packs.md#transcript) reads
 session transcripts (as the built-in Claude Code and Antigravity packs do),
-verdict also reads the transcript to show your prompt, the commands the agent
+approbo also reads the transcript to show your prompt, the commands the agent
 ran, and its final reply. This works both in hook reviews and when reviewing
-later with [`verdict session`](sessions.md#reviewing-after-the-turn-is-over).
+later with [`approbo session`](sessions.md#reviewing-after-the-turn-is-over).
 
 ## Status at a glance
 
@@ -33,7 +33,7 @@ In the terminal, the top bar displays your prompt and the status directly:
 | `edited after last test` | the last check passed, but files were edited afterward |
 | `no tests or builds run` | the agent edited files without running any test, build, or lint |
 
-verdict recognizes test, build, and lint commands from its
+approbo recognizes test, build, and lint commands from its
 [language packs](language-packs.md#commands). A command whose output shows a
 failure counts as failed even if it exited 0 (for example, `cargo test | tail`).
 
@@ -54,7 +54,7 @@ What you asked
   show the original prompt.
 
 What the agent says it did
-: The summary left with `verdict note --summary`, followed by each
+: The summary left with `approbo note --summary`, followed by each
   [note](agent-notes.md) the agent added on a hunk or file.
 
 Notes on files not in this review

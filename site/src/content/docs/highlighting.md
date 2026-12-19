@@ -3,23 +3,23 @@ title: "Syntax highlighting"
 slug: docs/highlighting
 ---
 
-verdict uses VS Code's TextMate grammars and color themes (through
+approbo uses VS Code's TextMate grammars and color themes (through
 [giallo](https://github.com/getzola/giallo)), with 260 languages and 65 themes
-built in. Run `verdict langs` to list languages and aliases, or
-`verdict themes` to list themes (the active one is marked with `*`).
+built in. Run `approbo langs` to list languages and aliases, or
+`approbo themes` to list themes (the active one is marked with `*`).
 
 Set `theme` and `light_theme` under [`[highlight]`](configuration.md#highlight)
 to pick your syntax themes for dark and light modes.
 
 ## Add a language or theme
 
-verdict loads custom grammars, themes, and unpacked VS Code extensions from its
+approbo loads custom grammars, themes, and unpacked VS Code extensions from its
 config directory on startup, so changes take effect on your next review.
 
 1. Create the config folders if they don't exist yet:
 
    ```sh
-   verdict init
+   approbo init
    ```
 
 2. Place your files in the matching folder:
@@ -34,23 +34,23 @@ config directory on startup, so changes take effect on your next review.
    `extensions/`:
 
    ```sh
-   unzip svelte-vscode.vsix -d ~/.config/verdict/extensions/svelte
+   unzip svelte-vscode.vsix -d ~/.config/approbo/extensions/svelte
    ```
 
-3. Verify that verdict picked it up:
+3. Verify that approbo picked it up:
 
    ```sh
-   verdict langs | grep user
+   approbo langs | grep user
    ```
 
    Custom languages are marked `[user]`. Any grammars that failed to load
-   appear under `Warnings:` at the bottom of `verdict langs`.
+   appear under `Warnings:` at the bottom of `approbo langs`.
 
 Sublime Text's `.sublime-syntax` format isn't supported.
 
 ## Choose a file's language
 
-verdict picks a file's language in this order (with custom languages taking
+approbo picks a file's language in this order (with custom languages taking
 priority over built-in ones at each step):
 
 1. Your mappings in [`[languages]`](configuration.md#languages).
@@ -59,10 +59,10 @@ priority over built-in ones at each step):
 3. The file extension (longest match wins, so `d.ts` beats `ts`).
 4. The first line (for shebangs like `#!/usr/bin/env python3`).
 
-Run `verdict lang FILE` to check which language verdict picks for a path:
+Run `approbo lang FILE` to check which language approbo picks for a path:
 
 ```sh
-verdict lang src/types.d.ts
+approbo lang src/types.d.ts
 ```
 
 ```text
@@ -70,5 +70,5 @@ typescript
 ```
 
 In [`[languages]`](configuration.md#languages), values can be a language name
-or alias from `verdict langs`, a file extension (`ts`), or a custom grammar's
+or alias from `approbo langs`, a file extension (`ts`), or a custom grammar's
 scope (`source.svelte`). Files that match nothing render as plain text.

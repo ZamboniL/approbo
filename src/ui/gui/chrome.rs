@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The window's frame. By default verdict draws its own, so the window looks the
+//! The window's frame. By default approbo draws its own, so the window looks the
 //! same everywhere (WSLg's frame around X11 windows looks especially out of place):
 //! the top bar moves the window, buttons minimize, maximize and close it, its edges
 //! resize it, and a thin border outlines it. On macOS the system's traffic lights
@@ -14,16 +14,16 @@ use eframe::egui::{
 pub(super) enum Frame {
     /// The system's title bar and border.
     System,
-    /// No system frame: verdict draws the buttons, edges and border.
+    /// No system frame: approbo draws the buttons, edges and border.
     Own,
     /// macOS: the system's buttons over the top bar, which moves the window.
     Inline,
 }
 
 impl Frame {
-    /// `VERDICT_TITLE_BAR=system|own` overrides the default.
+    /// `APPROBO_TITLE_BAR=system|own` overrides the default.
     pub(super) fn pick() -> Frame {
-        match std::env::var("VERDICT_TITLE_BAR").as_deref() {
+        match std::env::var("APPROBO_TITLE_BAR").as_deref() {
             Ok("system") => Frame::System,
             Ok("own") if !cfg!(target_os = "macos") => Frame::Own,
             _ if cfg!(target_os = "macos") => Frame::Inline,
@@ -72,11 +72,11 @@ fn set_maximized(ctx: &egui::Context, on: bool) {
     ctx.send_viewport_cmd(ViewportCommand::Maximized(on));
 }
 
-/// WSLg shows a maximized X11 window without its own frame (verdict's) shifted by
+/// WSLg shows a maximized X11 window without its own frame (approbo's) shifted by
 /// the 32px margin of the frame WSLg's window manager puts around it, so its right
 /// and bottom edges, with the close button, end up off the screen. A normal window
 /// of the same size in the same place shows correctly. So on WSLg, once the
-/// window manager maximizes the window, verdict notes where it put it, restores it
+/// window manager maximizes the window, approbo notes where it put it, restores it
 /// and moves the normal window there; restoring goes back to the size it had.
 ///
 /// The window manager's changes arrive over several frames, the position after
@@ -121,7 +121,7 @@ const PLACE_TRIES: u8 = 5;
 const RESTORE_TRIES: u8 = 20;
 
 fn wslg_id() -> egui::Id {
-    egui::Id::unique("verdict wslg maximize")
+    egui::Id::unique("approbo wslg maximize")
 }
 
 fn wslg(ctx: &egui::Context) -> Wslg {

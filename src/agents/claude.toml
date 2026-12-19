@@ -1,8 +1,8 @@
-# Claude Code: how verdict talks to it. The format is described in mod.rs.
+# Claude Code: how approbo talks to it. The format is described in mod.rs.
 version = 1
 name = "claude"
 display = "Claude Code"
-# Inside Claude Code, `verdict note` signs notes as "Claude", and files them under
+# Inside Claude Code, `approbo note` signs notes as "Claude", and files them under
 # the session in CLAUDE_CODE_SESSION_ID so only that session's review shows them.
 author = { env = "CLAUDECODE", name = "Claude", session = "CLAUDE_CODE_SESSION_ID" }
 # What Claude Code's transcripts look like, for the turn panel and last reply.
@@ -21,7 +21,7 @@ file_path = ["/tool_input/file_path", "/tool_input/notebook_path"]
 command = "/tool_input/command"
 last_message = "/last_assistant_message"
 
-# Claude Code's event name -> what verdict does. "*" is any other event.
+# Claude Code's event name -> what approbo does. "*" is any other event.
 [events]
 UserPromptSubmit = "prompt"
 PreToolUse = "pre_tool"
@@ -36,9 +36,9 @@ SessionEnd = "end"
 edit = ["Edit", "Write", "MultiEdit", "NotebookEdit"]
 shell = ["Bash"]
 
-# What verdict prints back. `{message}` is the feedback.
+# What approbo prints back. `{message}` is the feedback.
 [reply]
-# On `prompt`, when feedback from `verdict session` is waiting.
+# On `prompt`, when feedback from `approbo session` is waiting.
 context = "{message}"
 # On `stop`, to keep the agent going with the review as its instructions.
 block = { decision = "block", reason = "{message}" }
@@ -52,11 +52,11 @@ layout = "matcher_groups"
 user_dir = "~/.claude"
 project_dir = ".claude"
 settings = "settings.json"
-# Settings files setup never writes, that may run verdict's hook too.
+# Settings files setup never writes, that may run approbo's hook too.
 other_settings = ["settings.local.json"]
-skill = "skills/verdict/SKILL.md"
-# Lets the agent run `verdict hook --commit` without a prompt. `{bin}` is the
-# verdict binary the hooks run.
+skill = "skills/approbo/SKILL.md"
+# Lets the agent run `approbo hook --commit` without a prompt. `{bin}` is the
+# approbo binary the hooks run.
 permission = "Bash({bin} hook --commit *)"
 
 [[install.hooks]]

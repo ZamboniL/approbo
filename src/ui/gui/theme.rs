@@ -317,7 +317,7 @@ static MONO_LIGHT: LazyLock<FontFamily> = LazyLock::new(|| FontFamily::Name("mon
 static MONO_MEDIUM: LazyLock<FontFamily> = LazyLock::new(|| FontFamily::Name("mono_medium".into()));
 static ICONS: LazyLock<FontFamily> = LazyLock::new(|| FontFamily::Name("icons".into()));
 
-/// Font family name for the editorial serif wordmark (`Verdict`).
+/// Font family name for the editorial serif wordmark (`Approbo`).
 pub(super) fn serif_family() -> FontFamily {
     SERIF.clone()
 }
@@ -353,7 +353,7 @@ pub(super) fn icon(size: f32) -> FontId {
 }
 
 /// Register the bundled Geist + Geist Mono weights as the default UI and code
-/// fonts, plus a system serif font (if available) for the editorial *Verdict*
+/// fonts, plus a system serif font (if available) for the editorial *Approbo*
 /// wordmark. Keeps egui's built-in fonts as fallbacks for symbols and emoji, and
 /// a system font (if one is installed) for Chinese, Japanese and Korean.
 pub(super) fn setup_fonts(ctx: &egui::Context) {
@@ -467,8 +467,8 @@ pub(super) fn setup_fonts(ctx: &egui::Context) {
     for path in candidates {
         if let Ok(bytes) = std::fs::read(path) {
             defs.font_data
-                .insert("verdict_serif".into(), FontData::from_owned(bytes).into());
-            serif_list.push("verdict_serif".into());
+                .insert("approbo_serif".into(), FontData::from_owned(bytes).into());
+            serif_list.push("approbo_serif".into());
             break;
         }
     }

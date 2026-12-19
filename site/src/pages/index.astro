@@ -6,7 +6,7 @@ import LoopGuide from '../components/LoopGuide.astro';
 
 const base = import.meta.env.BASE_URL.replace(/\/$/, '');
 const docs = (page = '') => `${base}/docs/${page ? `${page}/` : ''}`;
-const repo = 'https://github.com/ZamboniL/verdict';
+const repo = 'https://github.com/ZamboniL/approbo';
 
 const flags = [
 	{ name: 'possible secret', sev: 'high' },
@@ -21,18 +21,18 @@ const flags = [
 ];
 
 const commands = [
-	['verdict', 'review the changes you haven\'t approved yet'],
-	['verdict --watch', 'keep the review open and update it as the agent edits'],
-	['verdict pr 123 --post', 'review a GitHub PR and post comments back'],
-	['verdict main...feature', 'review a branch range or single commit'],
-	['verdict jj @-', 'review a Jujutsu revision natively'],
-	['git config core.pager "verdict pager"', 'use Verdict as your default git pager'],
+	['approbo', 'review the changes you haven\'t approved yet'],
+	['approbo --watch', 'keep the review open and update it as the agent edits'],
+	['approbo pr 123 --post', 'review a GitHub PR and post comments back'],
+	['approbo main...feature', 'review a branch range or single commit'],
+	['approbo jj @-', 'review a Jujutsu revision natively'],
+	['git config core.pager "approbo pager"', 'use Approbo as your default git pager'],
 ];
 ---
 
 <Site
-	title="Verdict — review AI-written code, hunk by hunk"
-	description="Verdict opens when your coding agent finishes a turn. Review each hunk in a native window or over SSH, and send your decisions straight back as the agent's next prompt."
+	title="Approbo — review AI-written code, hunk by hunk"
+	description="Approbo opens when your coding agent finishes a turn. Review each hunk in a native window or over SSH, and send your decisions straight back as the agent's next prompt."
 >
 	<!-- Hero + Interactive Workbench -->
 	<section class="hero">
@@ -44,14 +44,14 @@ const commands = [
 					Send the agent back to work.
 				</h1>
 				<p class="lede">
-					Verdict opens when Claude Code finishes a turn and shows you what the agent changed. You
-					approve, reject, comment on or ask about each hunk, a block of changed lines. Verdict then
+					Approbo opens when Claude Code finishes a turn and shows you what the agent changed. You
+					approve, reject, comment on or ask about each hunk, a block of changed lines. Approbo then
 					sends your notes back to the agent as its next prompt, with the code each note is about.
 					It only reads your repository, so it never edits, stages or commits anything.
 				</p>
 				<div class="hero-install">
 					<CopyCommand
-						lines={['cargo install --git https://github.com/ZamboniL/verdict', 'verdict setup']}
+						lines={['cargo install --git https://github.com/ZamboniL/approbo', 'approbo setup']}
 						comments={['', '# hooks + skill for Claude Code']}
 					/>
 					<div class="hero-links">
@@ -59,7 +59,7 @@ const commands = [
 						<a class="more" href={docs('quick-start')}>Quick start →</a>
 					</div>
 					<p class="hero-any">
-						Using Cursor, Codex, Aider or another agent? Run <code>verdict</code> in the repository
+						Using Cursor, Codex, Aider or another agent? Run <code>approbo</code> in the repository
 						after it finishes, and your review prints as Markdown you can paste back.{' '}
 						<a href={docs('other-tools')}>Other agents</a>
 					</p>
@@ -87,7 +87,7 @@ const commands = [
 	</section>
 
 	<!-- Swiss Ruled Engineering Index -->
-	<section class="index-section" aria-label="How Verdict works">
+	<section class="index-section" aria-label="How Approbo works">
 		<div class="wrap">
 			<div class="index-list">
 				<div class="index-row" data-reveal>
@@ -103,7 +103,7 @@ const commands = [
 							them.
 						</p>
 						<pre class="inline-term"><code><span class="c-dim">$</span> git commit -am "agent: proportional refill"
-<span class="c-dim">$</span> verdict
+<span class="c-dim">$</span> approbo
 <span class="c-dim"># 2 files, 3 hunks still pending your decision</span></code></pre>
 						<a class="more" href={docs('sessions')}>Sessions and turns →</a>
 					</div>
@@ -158,7 +158,7 @@ const commands = [
 							When the agent comes back with its fixes, the next review pins your earlier rejection
 							above the hunk that answers it, and points out any comment the agent ignored. If you
 							find yourself writing the same note every turn, press <code>!</code> to make it a
-							project rule. Verdict asks the agent to add the rule to <code>CLAUDE.md</code> and
+							project rule. Approbo asks the agent to add the rule to <code>CLAUDE.md</code> and
 							follow it from then on.
 						</p>
 						<div class="link-row">
@@ -175,10 +175,10 @@ const commands = [
 					</div>
 					<div class="index-body">
 						<p>
-							Verdict is one binary with two interfaces that share the same keys: a desktop window,
+							Approbo is one binary with two interfaces that share the same keys: a desktop window,
 							and a terminal interface that works over SSH and inside tmux. Both show diffs unified
 							or side by side, with syntax highlighting and a dark and a light theme. Besides the
-							agent's latest changes, Verdict can review a branch, a single commit, a GitHub pull
+							agent's latest changes, Approbo can review a branch, a single commit, a GitHub pull
 							request, a patch or a Jujutsu revision.
 						</p>
 						<div class="cmd-ledger">
@@ -206,13 +206,13 @@ const commands = [
 		<div class="wrap">
 			<div class="notes-head" data-reveal>
 				<span class="index-num">Field notes</span>
-				<h2>How Verdict fits beside existing tools.</h2>
+				<h2>How Approbo fits beside existing tools.</h2>
 			</div>
 			<div class="notes-grid">
 				<div class="note-col" data-reveal style="--i: 1">
 					<h3>Works with any agent</h3>
 					<p>
-						Not using Claude Code? Run <code>verdict</code> in any repository with Cursor, Codex,
+						Not using Claude Code? Run <code>approbo</code> in any repository with Cursor, Codex,
 						Aider, or hand-written code. Your review prints as Markdown to stdout, ready to
 						paste or pipe.
 					</p>
@@ -228,13 +228,13 @@ const commands = [
 				<div class="note-col" data-reveal style="--i: 3">
 					<h3>Reads Hunk's notes</h3>
 					<p>
-						Hunk is another tool for reviewing agent changes. Verdict reads the notes files agents
-						write for Hunk, so if your agent already writes them, they show up in Verdict's review
+						Hunk is another tool for reviewing agent changes. Approbo reads the notes files agents
+						write for Hunk, so if your agent already writes them, they show up in Approbo's review
 						next to the code they explain.
 					</p>
 				</div>
 			</div>
-			<a class="more" href={docs('other-tools')} data-reveal>Using Verdict with other tools →</a>
+			<a class="more" href={docs('other-tools')} data-reveal>Using Approbo with other tools →</a>
 		</div>
 	</section>
 
@@ -244,7 +244,7 @@ const commands = [
 			<div class="final-text" data-reveal>
 				<h2>Install and wire up Claude Code.</h2>
 				<p>
-					<code>verdict setup</code> asks your preferred interface, theme, and checks, then installs
+					<code>approbo setup</code> asks your preferred interface, theme, and checks, then installs
 					the session hooks.
 				</p>
 				<div class="final-cta">
@@ -254,7 +254,7 @@ const commands = [
 			</div>
 			<div class="final-cmd" data-reveal style="--i: 1">
 				<CopyCommand
-					lines={['cargo install --git https://github.com/ZamboniL/verdict', 'verdict setup']}
+					lines={['cargo install --git https://github.com/ZamboniL/approbo', 'approbo setup']}
 					comments={['', '']}
 				/>
 			</div>

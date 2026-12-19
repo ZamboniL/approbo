@@ -1,5 +1,5 @@
 [package]
-name = "verdict"
+name = "approbo"
 version = "0.7.4"
 edition = "2024"
 rust-version = "1.95"
@@ -34,7 +34,7 @@ similar = "3.2.1"
 sysinfo = { version = "0.40", default-features = false, features = ["system"] }
 tempfile = "3.27.0"
 toml = "1.2.3"
-# Already built by eframe; edits config.toml in place for `verdict configure`.
+# Already built by eframe; edits config.toml in place for `approbo configure`.
 toml_edit = { version = "0.25.21", default-features = false, features = ["parse", "display"] }
 # Already built by ratatui; truncates text by terminal cell width.
 unicode-truncate = { version = "2.0", optional = true }

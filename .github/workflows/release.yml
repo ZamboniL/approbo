@@ -57,9 +57,9 @@ jobs:
           # \r? because Windows checks these files out with CRLF line endings.
           # Each die stops the build if its pattern matched nothing.
           perl -0pi -e 's/^version = "[^"]*"/version = "'"$version"'"/m or die "no version in Cargo.toml\n"' Cargo.toml
-          perl -0pi -e 's/(name = "verdict"\r?\nversion = )"[^"]*"/$1"'"$version"'"/ or die "no verdict entry in Cargo.lock\n"' Cargo.lock
+          perl -0pi -e 's/(name = "approbo"\r?\nversion = )"[^"]*"/$1"'"$version"'"/ or die "no approbo entry in Cargo.lock\n"' Cargo.lock
           grep -m1 '^version' Cargo.toml
-          grep -A1 '^name = "verdict"' Cargo.lock
+          grep -A1 '^name = "approbo"' Cargo.lock
 
       # rustup comes preinstalled on GitHub's runners.
       - name: Install Rust
@@ -79,15 +79,15 @@ jobs:
       - name: Package
         shell: bash
         run: |
-          name="verdict-$TAG-${{ matrix.target }}"
+          name="approbo-$TAG-${{ matrix.target }}"
           mkdir "$name"
           cp LICENSE README.md CONTRIBUTING.md "$name/"
           if [ "$RUNNER_OS" = Windows ]; then
-            cp "target/${{ matrix.target }}/release/verdict.exe" "$name/"
+            cp "target/${{ matrix.target }}/release/approbo.exe" "$name/"
             7z a "$name.zip" "$name" > /dev/null
             sha256sum "$name.zip" > "$name.zip.sha256"
           else
-            cp "target/${{ matrix.target }}/release/verdict" "$name/"
+            cp "target/${{ matrix.target }}/release/approbo" "$name/"
             tar czf "$name.tar.gz" "$name"
             shasum -a 256 "$name.tar.gz" > "$name.tar.gz.sha256"
           fi
@@ -96,8 +96,8 @@ jobs:
         with:
           name: ${{ matrix.target }}
           path: |
-            verdict-*.tar.gz*
-            verdict-*.zip*
+            approbo-*.tar.gz*
+            approbo-*.zip*
 
   upload:
     name: upload release assets
@@ -135,7 +135,7 @@ jobs:
         run: |
           version="${TAG#v}"
           perl -0pi -e 's/^version = "[^"]*"/version = "'"$version"'"/m or die "no version in Cargo.toml\n"' Cargo.toml
-          perl -0pi -e 's/(name = "verdict"\r?\nversion = )"[^"]*"/$1"'"$version"'"/ or die "no verdict entry in Cargo.lock\n"' Cargo.lock
+          perl -0pi -e 's/(name = "approbo"\r?\nversion = )"[^"]*"/$1"'"$version"'"/ or die "no approbo entry in Cargo.lock\n"' Cargo.lock
           if git diff --quiet Cargo.toml Cargo.lock; then
             echo "Cargo.toml and Cargo.lock are already at $version"
             exit 0

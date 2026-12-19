@@ -41,7 +41,7 @@ impl Severity {
     }
 }
 
-/// Named in snake_case (`escape_hatch`) by `verdict pack flags` and the pack cases.
+/// Named in snake_case (`escape_hatch`) by `approbo pack flags` and the pack cases.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash, PartialOrd, Ord, serde::Serialize)]
 #[cfg_attr(test, derive(serde::Deserialize))]
 #[serde(rename_all = "snake_case")]
@@ -1754,7 +1754,7 @@ mod tests {
     }
 
     /// What this test needs of a file of `tests/packs/`. `tests/packs.rs` runs the
-    /// cases through `verdict pack` and owns the full format.
+    /// cases through `approbo pack` and owns the full format.
     #[derive(serde::Deserialize)]
     struct PackFile {
         pack: String,

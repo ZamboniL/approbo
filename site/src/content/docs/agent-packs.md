@@ -3,15 +3,15 @@ title: "Agent packs"
 slug: docs/agent-packs
 ---
 
-An agent pack tells verdict how to integrate with a coding agent. Because each
+An agent pack tells approbo how to integrate with a coding agent. Because each
 agent formats its hook input, event names, tool names, and expected responses
-differently, a pack maps those onto verdict's five session lifecycle events:
+differently, a pack maps those onto approbo's five session lifecycle events:
 starting a turn, snapshotting files before edits, checking changes after shell
 commands, opening the review when the agent stops, and ending the session.
 Everything else (the review UI, risk flags, and feedback format) stays the same
 across every agent.
 
-Each pack is a single TOML file. verdict includes built-in packs, and you can
+Each pack is a single TOML file. approbo includes built-in packs, and you can
 add new ones or replace built-in ones through [plugins](plugins.md).
 
 ## The built-in packs
@@ -22,29 +22,29 @@ add new ones or replace built-in ones through [plugins](plugins.md).
 | `antigravity` | Google Antigravity |
 | `codex` | OpenAI Codex CLI |
 
-Connect an agent through its pack with `verdict setup --hooks --agent NAME`.
-The installed hooks run `verdict hook --agent NAME`. See
-[`verdict setup`](cli.md#verdict-setup).
+Connect an agent through its pack with `approbo setup --hooks --agent NAME`.
+The installed hooks run `approbo hook --agent NAME`. See
+[`approbo setup`](cli.md#approbo-setup).
 
 ### Codex
 
-`verdict setup --hooks --agent codex` installs the hooks in
-`~/.codex/hooks.json` and the skill in `~/.agents/skills/verdict/SKILL.md` (or
+`approbo setup --hooks --agent codex` installs the hooks in
+`~/.codex/hooks.json` and the skill in `~/.agents/skills/approbo/SKILL.md` (or
 `.codex/hooks.json` and `.agents/skills/` with `--project`). After setup, open
-Codex, run `/hooks`, and trust verdict's hooks so Codex allows them to run. If
+Codex, run `/hooks`, and trust approbo's hooks so Codex allows them to run. If
 you use a custom `CODEX_HOME`, copy `hooks.json` there yourself.
 
 Because Codex edits files with `apply_patch` (which can touch several files at
-once), verdict snapshots your repositories around each patch the same way as a shell
+once), approbo snapshots your repositories around each patch the same way as a shell
 command. Codex doesn't have a stable transcript format yet, so Codex reviews
 don't include a [Turn overview](turn.md).
 
 Codex's `workspace-write` sandbox mounts `.git` read-only, which prevents
-`verdict note` and `verdict hook --commit` from writing there directly. Because
+`approbo note` and `approbo hook --commit` from writing there directly. Because
 Codex runs hooks outside the sandbox, the pack [relays](#relay) both commands:
 the `PreToolUse` hook runs the command on Codex's behalf and returns its output
 in the hook reply (Codex displays this as a command blocked by the hook with
-verdict's output attached).
+approbo's output attached).
 
 ## Add an agent pack
 
@@ -54,10 +54,10 @@ To add a custom agent pack (for example, `mine`), place it in a plugin's
 1. Create the plugin folder:
 
    ```sh
-   mkdir -p ~/.config/verdict/plugins/mine/agents
+   mkdir -p ~/.config/approbo/plugins/mine/agents
    ```
 
-2. Write `~/.config/verdict/plugins/mine/plugin.toml`:
+2. Write `~/.config/approbo/plugins/mine/plugin.toml`:
 
    ```toml
    version = 1
@@ -65,49 +65,49 @@ To add a custom agent pack (for example, `mine`), place it in a plugin's
    description = "My agent"
    ```
 
-3. Write `~/.config/verdict/plugins/mine/agents/mine.toml`. Starting from a copy
-   of [`src/agents/claude.toml`](https://github.com/ZamboniL/verdict/tree/main/src/agents)
+3. Write `~/.config/approbo/plugins/mine/agents/mine.toml`. Starting from a copy
+   of [`src/agents/claude.toml`](https://github.com/ZamboniL/approbo/tree/main/src/agents)
    is usually quickest; adjust `name`, `display`, and the hook mappings to
    match your agent (see [The pack format](#the-pack-format)).
 
-4. Check that verdict loaded it:
+4. Check that approbo loaded it:
 
    ```sh
-   verdict plugins
+   approbo plugins
    ```
 
 5. Install its hooks:
 
    ```sh
-   verdict setup --hooks --agent mine
+   approbo setup --hooks --agent mine
    ```
 
 A plugin pack with the same name as a built-in pack replaces it. Before
-removing a custom plugin later, run `verdict setup --remove --agent mine`.
+removing a custom plugin later, run `approbo setup --remove --agent mine`.
 
 ## Try a pack
 
-`verdict agent` lets you test how a pack parses hook inputs, formats replies,
+`approbo agent` lets you test how a pack parses hook inputs, formats replies,
 and relays commands without running a live hook (`--agent` selects the pack,
 defaulting to `claude`):
 
 ```sh
 # Parse a hook JSON payload from stdin
-echo '{"hook_event_name":"PreToolUse","session_id":"s1","cwd":"/repo","tool_name":"Bash","tool_input":{"command":"cargo test"}}' | verdict agent read
+echo '{"hook_event_name":"PreToolUse","session_id":"s1","cwd":"/repo","tool_name":"Bash","tool_input":{"command":"cargo test"}}' | approbo agent read
 
 # Inspect replies for block, context, allow, or relay events
-verdict agent --agent antigravity reply block "Fix the test."
-verdict agent --agent antigravity reply allow pre_tool
-verdict agent --agent codex reply relay "verdict: note saved"
+approbo agent --agent antigravity reply block "Fix the test."
+approbo agent --agent antigravity reply allow pre_tool
+approbo agent --agent codex reply relay "approbo: note saved"
 
 # Check whether a shell command would be relayed (prints JSON args or null)
-verdict agent --agent codex relay 'verdict note a.rs:3 "Refill by time"'
+approbo agent --agent codex relay 'approbo note a.rs:3 "Refill by time"'
 
 # Print the session resume command as a JSON array
-verdict agent resume abc "Fix the test."
+approbo agent resume abc "Fix the test."
 
 # Inspect what the pack reads from a session transcript
-verdict agent --agent antigravity transcript /path/to/transcript_full.jsonl --repo .
+approbo agent --agent antigravity transcript /path/to/transcript_full.jsonl --repo .
 ```
 
 ## The pack format
@@ -154,7 +154,7 @@ layout = "matcher_groups"
 user_dir = "~/.claude"
 project_dir = ".claude"
 settings = "settings.json"
-skill = "skills/verdict/SKILL.md"
+skill = "skills/approbo/SKILL.md"
 
 [[install.hooks]]
 event = "Stop"
@@ -162,7 +162,7 @@ timeout = 86400
 ```
 
 Unknown keys or syntax errors cause the plugin to be skipped; run
-`verdict plugins` to see any warnings.
+`approbo plugins` to see any warnings.
 
 ### Top-level keys
 
@@ -173,12 +173,12 @@ Unknown keys or syntax errors cause the plugin to be skipped; run
 : Pack identifier used by `--agent` and saved with sessions. Required.
 
 `display`
-: Human-readable agent name shown in `verdict setup` and `verdict plugins`.
+: Human-readable agent name shown in `approbo setup` and `approbo plugins`.
   Required.
 
 `author`
 : Optional `{ env = "...", name = "...", session = "..." }`. When `env` is set
-  in the environment, `verdict note` defaults its author label to `name`, and
+  in the environment, `approbo note` defaults its author label to `name`, and
   files the note under the session id in the `session` variable (if given), so
   only that session's review shows it.
 
@@ -207,7 +207,7 @@ match wins):
 
 ### `[events]`
 
-Maps the agent's event names to verdict's five events: `prompt`, `pre_tool`,
+Maps the agent's event names to approbo's five events: `prompt`, `pre_tool`,
 `post_tool`, `stop`, and `end`. `"*"` acts as a fallback for unmapped events.
 
 ### `[tools]`
@@ -217,7 +217,7 @@ Lists tool names under `edit` (writes a single file named by `file_path`) and
 
 ### `[reply]`
 
-Templates for what verdict prints back to the agent. Strings print verbatim and
+Templates for what approbo prints back to the agent. Strings print verbatim and
 tables serialize as JSON; `{message}` is replaced with the feedback text.
 
 - `block` (required): printed on `stop` when there is feedback.
@@ -235,17 +235,17 @@ prompt.
 ### `[relay]`
 
 For agents whose sandbox blocks writes to `.git` while their hooks run outside
-the sandbox. When the agent tries to run a matching `verdict` command, the
+the sandbox. When the agent tries to run a matching `approbo` command, the
 `pre_tool` hook executes it in the session directory and returns `reply` so the
 agent doesn't run it a second time.
 
-Only standalone `verdict` commands with plain or quoted arguments are relayed
+Only standalone `approbo` commands with plain or quoted arguments are relayed
 (commands with shell chaining, pipes, redirects, variable expansion, globs, or
-`verdict note --stdin` run normally in the agent). Relayed notes are signed
+`approbo note --stdin` run normally in the agent). Relayed notes are signed
 with the pack's `author`.
 
-- `commands` (required): list containing `note` (for `verdict note`) and/or
-  `commit` (for `verdict hook --commit`).
+- `commands` (required): list containing `note` (for `approbo note`) and/or
+  `commit` (for `approbo hook --commit`).
 - `reply` (required): reply template printed on `pre_tool` with `{message}`
   holding the command's exit status and output.
 
@@ -291,12 +291,12 @@ and each `*_kind` key accepts a single string or a list:
 | `result_output` | pointer to the tool result text |
 | `result_error`, `result_exit_code` | pointer to a boolean error flag, or a regex whose first capture group is the exit code |
 
-When `result_id` is unset or absent on a result entry, verdict pairs tool
+When `result_id` is unset or absent on a result entry, approbo pairs tool
 results with the turn's tool calls in order.
 
 ### `[install]`
 
-Tells `verdict setup` where to write hooks, skills, and permissions:
+Tells `approbo setup` where to write hooks, skills, and permissions:
 
 - `layout` (required): `matcher_groups` (Claude Code and Codex) or `named_hook`
   (Antigravity).
@@ -304,8 +304,8 @@ Tells `verdict setup` where to write hooks, skills, and permissions:
   per-repo folder, and settings file name.
 - `other_settings`: optional list of other settings files to check for
   duplicate hooks.
-- `skill`: optional path for the [verdict skill](cli.md#verdict-skill).
-- `permission`: optional allow rule for `verdict hook --commit` (`{bin}` is the
-  verdict binary path).
+- `skill`: optional path for the [approbo skill](cli.md#approbo-skill).
+- `permission`: optional allow rule for `approbo hook --commit` (`{bin}` is the
+  approbo binary path).
 - `[[install.hooks]]`: hooks to register, each with `event`, optional
   `matcher`, and `timeout` in seconds.

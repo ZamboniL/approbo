@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Posting a review of a pull request back to GitHub (`verdict pr N --post`):
+//! Posting a review of a pull request back to GitHub (`approbo pr N --post`):
 //! each rejection, comment and question becomes a review comment on its lines,
 //! and the review requests changes when anything was rejected.
 
@@ -206,7 +206,7 @@ pub fn review(files: &[FileDiff], general: &str, target: &Target) -> Option<Valu
         return None;
     }
     body.push_str(&format!(
-        "_Reviewed hunk by hunk with verdict: {approved} of {total} approved, {rejected} rejected._"
+        "_Reviewed hunk by hunk with approbo: {approved} of {total} approved, {rejected} rejected._"
     ));
     Some(json!({
         "commit_id": target.commit,
@@ -317,7 +317,7 @@ pub fn save_unposted(
     target: &Target,
     review: &Value,
 ) -> Result<(PathBuf, String), String> {
-    let file = dir.join(format!("verdict-review-{}.json", target.number));
+    let file = dir.join(format!("approbo-review-{}.json", target.number));
     let text = serde_json::to_string_pretty(review).map_err(|e| e.to_string())?;
     crate::store::write_atomic(&file, text).map_err(|e| format!("{}: {e}", file.display()))?;
     let host_flag = match target.host.as_deref().filter(|h| !h.is_empty()) {

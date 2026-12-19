@@ -183,7 +183,7 @@ fn peek_is_not_thrown_by_the_users_ripgrep_config() {
     // A ripgreprc that adds a column number to every match.
     let rc = w.root.join("ripgreprc");
     std::fs::write(&rc, "--column\n").unwrap();
-    let mut c = w.verdict(&[]);
+    let mut c = w.approbo(&[]);
     c.env("RIPGREP_CONFIG_PATH", &rc);
     let mut r = Review::start(&w, c, None);
     r.open().unwrap();
@@ -257,7 +257,7 @@ fn assert_same_path(got: &str, expected: &std::path::Path) {
 fn open_editor_uses_editor_and_opens_the_hunks_first_change_or_the_picked_line() {
     let w = World::with("nav-editor", &[("a.txt", &ten())]);
     w.write("a.txt", &ten_with(&[(5, "five")]));
-    let mut c = w.verdict(&[]);
+    let mut c = w.approbo(&[]);
     c.env_remove("VISUAL").env("EDITOR", "nvim");
     let mut r = Review::start(&w, c, None);
     r.open().unwrap();
@@ -285,10 +285,10 @@ fn open_editor_uses_editor_and_opens_the_hunks_first_change_or_the_picked_line()
 fn open_editor_prefers_the_configured_editor_over_editor() {
     let w = World::with("nav-editor-config", &[("a.txt", "one\n")]);
     w.write("a.txt", "two\n");
-    let cfg = w.home.join(".config/verdict");
+    let cfg = w.home.join(".config/approbo");
     std::fs::create_dir_all(&cfg).unwrap();
     std::fs::write(cfg.join("config.toml"), "[ui]\neditor = \"code\"\n").unwrap();
-    let mut c = w.verdict(&[]);
+    let mut c = w.approbo(&[]);
     c.env_remove("VISUAL").env("EDITOR", "nvim");
     let mut r = Review::start(&w, c, None);
     r.open().unwrap();
@@ -312,7 +312,7 @@ fn open_editor_prefers_the_configured_editor_over_editor() {
 fn open_editor_without_any_editor_set_says_how_to_set_one() {
     let w = World::with("nav-editor-none", &[("a.txt", "one\n")]);
     w.write("a.txt", "two\n");
-    let mut c = w.verdict(&[]);
+    let mut c = w.approbo(&[]);
     c.env_remove("VISUAL").env_remove("EDITOR");
     let mut r = Review::start(&w, c, None);
     r.open().unwrap();

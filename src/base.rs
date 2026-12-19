@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! What a manual `verdict` compares the working tree with: HEAD, and the versions
+//! What a manual `approbo` compares the working tree with: HEAD, and the versions
 //! of files the reviewer approved.
 //!
-//! The old side is always HEAD, so a bare `verdict` shows what `git diff HEAD`
+//! The old side is always HEAD, so a bare `approbo` shows what `git diff HEAD`
 //! shows, less what was already approved. Nothing else is saved: commits, branch
 //! switches, resets and merges are taken as they come.
 //!
-//! Approvals are kept per file in `.git/verdict/approved.json`: the content the
+//! Approvals are kept per file in `.git/approbo/approved.json`: the content the
 //! reviewer approved, and what HEAD held for the file at the time. An approval
 //! counts only while HEAD still holds that; once a commit changes the file (with
 //! the approved content or anything else) it's dropped and the file is compared
@@ -109,7 +109,7 @@ fn items_at(repo: &Path, commit: &str, paths: &[&str]) -> git::Result<HashMap<St
     git::items(repo, Rev::Tree(commit), paths)
 }
 
-/// Acquire an exclusive advisory lock on `.git/verdict/approved.lock` so
+/// Acquire an exclusive advisory lock on `.git/approbo/approved.lock` so
 /// concurrent `load`, `record`, and `reset` calls serialize read-modify-writes
 /// on `approved.json`.
 fn lock(repo: &Path) -> git::Result<std::fs::File> {
@@ -226,7 +226,7 @@ pub fn record(repo: &Path, versions: Vec<(String, Option<(Mode, String)>)>) -> g
     write(repo, "approved.json", &approved)
 }
 
-/// What versions before 0.3 kept: a reviewed index in `.git/verdict/index`. Its
+/// What versions before 0.3 kept: a reviewed index in `.git/approbo/index`. Its
 /// differences from HEAD become approvals, and it's removed.
 fn migrate(repo: &Path, head: &str) {
     let Ok(dir) = file(repo, "") else {
@@ -286,7 +286,7 @@ fn migrate(repo: &Path, head: &str) {
     }
     let _ = std::fs::remove_file(&index);
     let _ = std::fs::remove_file(dir.join("baseline-head"));
-    let _ = git::run(repo, &["update-ref", "-d", "refs/verdict/baseline"]);
+    let _ = git::run(repo, &["update-ref", "-d", "refs/approbo/baseline"]);
 }
 
 impl Base {
@@ -589,7 +589,7 @@ pub(crate) mod tests {
         std::fs::write(dir.join("a.txt"), "two\n").unwrap();
         std::fs::remove_file(dir.join("gone.txt")).unwrap();
         // What 0.2 left: a reviewed index with a's change and gone's deletion.
-        let index = dir.join(".git/verdict/index");
+        let index = dir.join(".git/approbo/index");
         std::fs::create_dir_all(index.parent().unwrap()).unwrap();
         std::fs::copy(dir.join(".git/index"), &index).unwrap();
         let env = |args: &[&str]| {
@@ -603,14 +603,14 @@ pub(crate) mod tests {
             assert!(out.status.success());
         };
         env(&["add", "-A"]);
-        git(&dir, &["update-ref", "refs/verdict/baseline", "HEAD"]);
+        git(&dir, &["update-ref", "refs/approbo/baseline", "HEAD"]);
         assert!(changed(&dir).is_empty());
         assert!(!index.exists());
         assert!(
             std::process::Command::new("git")
                 .arg("-C")
                 .arg(&dir)
-                .args(["rev-parse", "--verify", "--quiet", "refs/verdict/baseline"])
+                .args(["rev-parse", "--verify", "--quiet", "refs/approbo/baseline"])
                 .output()
                 .unwrap()
                 .stdout

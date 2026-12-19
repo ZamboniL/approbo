@@ -5,12 +5,12 @@ use eframe::egui::{self, Event, Key, Modifiers};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-/// `VERDICT_SCREENSHOT=out.png` opens the review, presses the keys in `VERDICT_KEYS`
+/// `APPROBO_SCREENSHOT=out.png` opens the review, presses the keys in `APPROBO_KEYS`
 /// once highlighting is done, saves the window as a PNG and closes without
 /// submitting, so nothing in git changes. It lets an agent (or a docs script) see
 /// the window it's working on.
 ///
-/// `VERDICT_KEYS` is a space-separated list: a key as the window takes it (`a`, `j`,
+/// `APPROBO_KEYS` is a space-separated list: a key as the window takes it (`a`, `j`,
 /// `A` for Shift+A, `Space`, `Escape`, `Down`, `[`), or `"quoted text"` to type into
 /// the focused text box. One step runs per frame. Ctrl isn't available, so a script
 /// can't submit.
@@ -32,12 +32,12 @@ enum Step {
 
 impl Capture {
     pub(super) fn from_env() -> Option<Capture> {
-        let path = std::env::var_os("VERDICT_SCREENSHOT").filter(|p| !p.is_empty())?;
-        let keys = std::env::var("VERDICT_KEYS").unwrap_or_default();
+        let path = std::env::var_os("APPROBO_SCREENSHOT").filter(|p| !p.is_empty())?;
+        let keys = std::env::var("APPROBO_KEYS").unwrap_or_default();
         let steps = match parse_steps(&keys) {
             Ok(s) => s,
             Err(e) => {
-                eprintln!("verdict: VERDICT_KEYS: {e}");
+                eprintln!("approbo: APPROBO_KEYS: {e}");
                 std::process::exit(2);
             }
         };
@@ -115,7 +115,7 @@ fn handle_screenshot_result(
     error_slot: &Mutex<Option<String>>,
 ) {
     match res {
-        Ok(()) => eprintln!("verdict: screenshot saved to {}", path.display()),
+        Ok(()) => eprintln!("approbo: screenshot saved to {}", path.display()),
         Err(e) => {
             let msg = format!("can't save the screenshot to {}: {e}", path.display());
             if let Ok(mut guard) = error_slot.lock() {
@@ -194,7 +194,7 @@ mod tests {
     #[test]
     fn screenshot_write_error_sets_error_without_duplicating_path() {
         let bad_path = std::env::temp_dir()
-            .join("verdict_nonexistent_dir_for_capture_test")
+            .join("approbo_nonexistent_dir_for_capture_test")
             .join("out.png");
         let img = egui::ColorImage::new([1, 1], vec![egui::Color32::BLACK]);
         let res = write_png(&bad_path, &img);

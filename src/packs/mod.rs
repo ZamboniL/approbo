@@ -481,7 +481,7 @@ pub fn parse(origin: &str, text: &str) -> Result<Pack, String> {
     let f: PackFile = toml::from_str(text).map_err(|e| format!("{origin}: {e}"))?;
     if f.version != VERSION {
         return Err(format!(
-            "{origin}: pack version {} (this verdict reads version {VERSION})",
+            "{origin}: pack version {} (this approbo reads version {VERSION})",
             f.version
         ));
     }
@@ -596,7 +596,7 @@ pub fn parse(origin: &str, text: &str) -> Result<Pack, String> {
     })
 }
 
-/// The packs built into verdict.
+/// The packs built into approbo.
 pub fn builtin() -> &'static [Pack] {
     static PACKS: LazyLock<Vec<Pack>> = LazyLock::new(|| {
         BUILTIN

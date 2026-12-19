@@ -257,7 +257,7 @@ struct App {
     rail: crate::rail::Rail,
     /// The file rail's rows as last drawn, for the mouse.
     rail_rows: std::sync::Arc<[crate::rail::RailRow]>,
-    /// Multi-session inbox controller (`verdict inbox`).
+    /// Multi-session inbox controller (`approbo inbox`).
     inbox: Option<crate::inbox::Inbox>,
     /// Deferred inbox active-session reload detected while a modal/input was open.
     pending_inbox_reload: bool,
@@ -381,7 +381,7 @@ fn run_with_inbox(
                 Ok(info) => {
                     if app.flash.is_none() {
                         app.info(format!(
-                            "update available: v{} → v{} · run `verdict update` (or set [update] check = false)",
+                            "update available: v{} → v{} · run `approbo update` (or set [update] check = false)",
                             crate::update::CURRENT_VERSION,
                             info.version
                         ));

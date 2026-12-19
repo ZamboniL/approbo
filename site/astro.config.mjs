@@ -7,7 +7,7 @@ import { remarkDefinitionList, defListHastHandlers } from 'remark-definition-lis
 import remarkMdLinks from './src/plugins/remark-md-links.mjs';
 
 const base = '/';
-const repo = 'https://github.com/ZamboniL/verdict';
+const repo = 'https://github.com/ZamboniL/approbo';
 
 export default defineConfig({
 	site: 'https://verdict-two-peach.vercel.app',
@@ -21,7 +21,7 @@ export default defineConfig({
 	},
 	integrations: [
 		starlight({
-			title: 'Verdict',
+			title: 'Approbo',
 			description: 'Hunk-by-hunk review of AI-written code changes, fed back to the agent.',
 			favicon: '/favicon.svg',
 			social: [{ icon: 'github', label: 'GitHub', href: repo }],
@@ -51,7 +51,7 @@ export default defineConfig({
 					items: ['docs/install', 'docs/quick-start', 'docs/claude-code'],
 				},
 				{
-					label: 'How verdict works',
+					label: 'How approbo works',
 					items: ['docs/how-it-works', 'docs/sessions', 'docs/feedback'],
 				},
 				{

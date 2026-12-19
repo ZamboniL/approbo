@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! `verdict hook`: the agent hook entry point. What the agent sends and expects
+//! `approbo hook`: the agent hook entry point. What the agent sends and expects
 //! back comes from its pack ([`crate::agents`]); this file only says what each
 //! event does.
 
@@ -10,8 +10,8 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-/// `verdict hook` options. The agent runs the bare command as a hook; the agent
-/// runs `verdict hook --commit` when a review asks it to commit.
+/// `approbo hook` options. The agent runs the bare command as a hook; the agent
+/// runs `approbo hook --commit` when a review asks it to commit.
 #[derive(clap::Args, Debug, Default)]
 pub struct HookArgs {
     /// Agent pack to speak (default: claude; e.g. claude, antigravity, codex)
@@ -31,7 +31,7 @@ pub struct HookArgs {
 /// Agent hook entry point. The agent's pack maps its events to these:
 ///
 /// - [`Event::Prompt`]: open a turn for this session (unless one is already open).
-///   Prints nothing unless feedback from a `verdict --session` review is waiting.
+///   Prints nothing unless feedback from a `approbo --session` review is waiting.
 /// - [`Event::PreTool`]:
 ///   - an edit tool: snapshot the file's pre-edit bytes before the agent writes to
 ///     it, regardless of which repository (if any) it lives in.
@@ -43,9 +43,9 @@ pub struct HookArgs {
 /// - [`Event::Stop`]: review only the files this session changed during the turn.
 ///   Exit 0 with no output lets the agent stop; printing the pack's block reply
 ///   makes it continue with the feedback as instructions.
-/// - [`Event::End`]: mark the session as ended, so `verdict --session` resumes it.
+/// - [`Event::End`]: mark the session as ended, so `approbo --session` resumes it.
 ///
-/// Hook reviews are completely separate from manual `verdict` and `.git/verdict/base.json`.
+/// Hook reviews are completely separate from manual `approbo` and `.git/approbo/base.json`.
 /// Any failure on our side must never wedge the agent, so every error path exits 0 silently.
 pub fn run(agent_name: Option<&str>, flag: Option<Choice>) -> ExitCode {
     let mut input = String::new();
@@ -54,7 +54,7 @@ pub fn run(agent_name: Option<&str>, flag: Option<Choice>) -> ExitCode {
         .and_then(agents::get)
         .unwrap_or_else(agents::default);
     let v: serde_json::Value = serde_json::from_str(&input).unwrap_or_default();
-    if std::env::var_os("VERDICT_DISABLE").is_some() {
+    if std::env::var_os("APPROBO_DISABLE").is_some() {
         if let Some(reply) = agent.event_of(&v).and_then(|e| agent.allow_reply(e)) {
             println!("{reply}");
         }
@@ -121,7 +121,7 @@ impl Hook {
         }
     }
 
-    /// Run the shell command the agent is about to run, when it's one of verdict's
+    /// Run the shell command the agent is about to run, when it's one of approbo's
     /// commands its pack relays, and print the pack's relay reply so the agent's
     /// own copy doesn't run. The hook runs outside the agent's sandbox, so the
     /// command can write to `.git` when the agent can't. True when it ran.
@@ -134,7 +134,7 @@ impl Hook {
         };
         if !commit_session_matches(&args, &self.input.session) {
             if let Some(reply) = self.agent.relay_reply(
-                "verdict: refused `verdict hook --commit` because --session does not match this session",
+                "approbo: refused `approbo hook --commit` because --session does not match this session",
             ) {
                 println!("{reply}");
             }
@@ -157,7 +157,7 @@ impl Hook {
         if let Some(author) = &self.agent.author {
             cmd.env(&author.env, &self.input.session);
         }
-        cmd.env("VERDICT_SESSION", &self.input.session);
+        cmd.env("APPROBO_SESSION", &self.input.session);
         let Ok(out) = cmd.output() else {
             return false;
         };
@@ -168,7 +168,7 @@ impl Hook {
             .code()
             .map_or("a signal".into(), |c| c.to_string());
         let message = format!(
-            "verdict ran this command for you, outside your sandbox, so don't run it \
+            "approbo ran this command for you, outside your sandbox, so don't run it \
              again. It exited with status {status} and printed:\n\n{}",
             text.trim_end()
         );
@@ -262,7 +262,7 @@ impl Hook {
                 }
                 crate::inbox::RouteResult::ClosedBeforeSubmit => {
                     // The inbox closed before reviewing this session: let the agent stop
-                    // without losing the captured diffs (reviewable later in `verdict inbox`).
+                    // without losing the captured diffs (reviewable later in `approbo inbox`).
                     // The turn still ends, so the next prompt starts a fresh one and its
                     // Stop doesn't review this turn's files again.
                     hook_session::finish_stop(sess, false, None, turn_to);
@@ -317,14 +317,14 @@ impl Hook {
             }
             Ok(_) => self.allow(Event::Stop),
             Err(e) => {
-                eprintln!("verdict: could not open the review: {e}");
+                eprintln!("approbo: could not open the review: {e}");
                 self.allow(Event::Stop);
             }
         }
     }
 }
 
-/// `verdict hook --commit --session ID -m MESSAGE`: commit the session's work once a
+/// `approbo hook --commit --session ID -m MESSAGE`: commit the session's work once a
 /// review asked for it. The permission comes from the review itself (see
 /// [`hook_session::record_commit`]) and is used up by the commit. It commits the
 /// files the session changed since its last commit, so another session's files and
@@ -333,19 +333,19 @@ pub fn commit(session: &str, message: &str) -> ExitCode {
     match try_commit(session, message) {
         Ok(lines) => {
             for l in lines {
-                println!("verdict: {l}");
+                println!("approbo: {l}");
             }
             ExitCode::SUCCESS
         }
         Err(e) => {
-            eprintln!("verdict: {e}");
+            eprintln!("approbo: {e}");
             ExitCode::FAILURE
         }
     }
 }
 
 /// Whether a relayed command is safe to run for `session`: non-commit commands
-/// always pass, while `verdict hook --commit` must carry a single `--session`
+/// always pass, while `approbo hook --commit` must carry a single `--session`
 /// matching `session`.
 fn commit_session_matches(args: &[String], session: &str) -> bool {
     if args.first().map(String::as_str) != Some("hook") || !args.iter().any(|a| a == "--commit") {
@@ -786,11 +786,11 @@ fn gate_message(
     };
     Some(format!(
         "# Pre-review check\n\n\
-         Before opening the review for the user, verdict flagged {severity_word} changes \
+         Before opening the review for the user, approbo flagged {severity_word} changes \
          with no explanation:\n\n\
          {}\n\n\
          Fix any unintended issues, or explain why each change is intentional with \
-         `verdict note PATH:LINE \"reason\"` (or `verdict note --file PATH \"reason\"`), \
+         `approbo note PATH:LINE \"reason\"` (or `approbo note --file PATH \"reason\"`), \
          then finish your turn.",
         items.join("\n")
     ))
@@ -1217,7 +1217,7 @@ mod tests {
                 transcript: None,
                 prompt: String::new(),
                 tool: Tool::Shell(
-                    "verdict hook --commit --session other-session -m \"steal\"".into(),
+                    "approbo hook --commit --session other-session -m \"steal\"".into(),
                 ),
                 last_message: None,
             },

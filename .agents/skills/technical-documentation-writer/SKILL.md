@@ -1,11 +1,11 @@
 ---
 name: technical-documentation-writer
-description: Style guide and checklist for writing verdict's documentation. Use every time you create or edit anything under site/src/content/docs/ (the Starlight docs in the Astro site), the landing page in site/src/pages/, README.md or CONTRIBUTING.md, including small edits that keep the docs in step with a code change (a new flag, key, config option, command, language pack or feedback-message change).
+description: Style guide and checklist for writing approbo's documentation. Use every time you create or edit anything under site/src/content/docs/ (the Starlight docs in the Astro site), the landing page in site/src/pages/, README.md or CONTRIBUTING.md, including small edits that keep the docs in step with a code change (a new flag, key, config option, command, language pack or feedback-message change).
 ---
 
 # Technical documentation writer
 
-verdict's docs are Markdown pages in `site/src/content/docs/`, built by
+approbo's docs are Markdown pages in `site/src/content/docs/`, built by
 Starlight as part of the Astro site in `site/` (the sidebar is in
 `site/astro.config.mjs`), plus `README.md` and `CONTRIBUTING.md`. Each page's
 title lives in its frontmatter, not in a `#` heading, next to
@@ -20,11 +20,11 @@ Write like these two, not like a product landing page.
 ### Jujutsu docs (https://docs.jj-vcs.dev/latest/)
 
 - **Explain the model first, then the commands.** Say what a concept *is* before
-  listing commands, so the commands follow naturally. For verdict: say once that
-  verdict keeps its own record of approved hunks and never edits your files or
-  git, and approvals, rejections, and `verdict reset` all make sense from there.
+  listing commands, so the commands follow naturally. For approbo: say once that
+  approbo keeps its own record of approved hunks and never edits your files or
+  git, and approvals, rejections, and `approbo reset` all make sense from there.
 - **Calm, plain voice.** Speak to the reader as "you". Write full sentences.
-  Hold opinions without selling. State plainly where verdict differs from other
+  Hold opinions without selling. State plainly where approbo differs from other
   tools without claiming to be better.
 - **Show real sessions.** Give a command, then its real output, then a sentence
   or two on what to notice.
@@ -58,14 +58,14 @@ voice, like a colleague explaining the tool at their desk.
   every fact is exact, and the DON'Ts below still apply. Avoid hype, slang,
   jokes, or filler.
 
-### How this maps onto verdict
+### How this maps onto approbo
 
 | Page kind | Model | Shape |
 |---|---|---|
 | Concepts (`how-it-works`, `reviewing`, `feedback`) | jj | the idea, then how it behaves, then an example |
 | Reference (`cli`, `keys`, `configuration`, `notes-format`) | PHP | consistent structure per entry: synopsis, what it does, options and defaults, example |
 | Task pages (`install`, `quick-start`, `claude-code`, `troubleshooting`) | jj tutorial | numbered steps the reader runs, with what they should see |
-| README | — | what verdict is, one install path, one screenshot, links into the docs |
+| README | — | what approbo is, one install path, one screenshot, links into the docs |
 | CONTRIBUTING | — | for contributors only: layout, rules, checks, how to send a change |
 
 ## DO
@@ -92,7 +92,7 @@ voice, like a colleague explaining the tool at their desk.
   options after it.
 - **Keep headings plain and descriptive.** "Commenting on lines", not
   "Line comments: precision feedback". Keep command headings short
-  (``### `verdict reset` `` rather than ``### `verdict reset [PATH]` ``) so
+  (``### `approbo reset` `` rather than ``### `approbo reset [PATH]` ``) so
   heading anchors stay stable.
 - **Keep code fences tagged** (`sh`, `toml`, `json`). Tag output as `text`.
 - **Update the sidebar in `site/astro.config.mjs`** when you add, rename, or
@@ -108,8 +108,8 @@ voice, like a colleague explaining the tool at their desk.
   instead. Reserve bold for the one thing on a page the reader must not miss.
 - **Marketing voice.** Avoid "seamless", "powerful", "blazing fast",
   "effortless", "robust", "stays out of the way", "simply", "just", "easily".
-  Describe what verdict does and let the reader judge it.
-- **Feature-list padding.** Avoid "Why verdict?" or "Key features" bullet lists.
+  Describe what approbo does and let the reader judge it.
+- **Feature-list padding.** Avoid "Why approbo?" or "Key features" bullet lists.
   Say what it does in a short paragraph and show a screenshot.
 - **Algebraic contrasts.** Avoid formulas like "It's not X, it's Y", "X, not Y",
   "Not just X, but Y", or "Think of it as X for Y". State what the thing is
@@ -133,15 +133,15 @@ voice, like a colleague explaining the tool at their desk.
   internal byte limits, polling intervals, regex enumerations, and storage
   filenames belong in `CONTRIBUTING.md` or `files.md`, not in conceptual or
   getting-started pages. If a user can run a command like
-  `verdict setup --hooks --dry-run` to see generated JSON, point to that instead
+  `approbo setup --hooks --dry-run` to see generated JSON, point to that instead
   of pasting 30 lines of raw JSON.
 - **Made-up details.** Never invent flags, config keys, output, version numbers,
   or platform behavior you didn't verify in the code.
 - **Emoji, decorative em-dashes, and sprinkled "Note:"/"Tip:" boxes.** One
   admonition per page at most.
 - **Copying content between pages** instead of linking to it.
-- **Describing the change instead of the current behavior.** Write how verdict
-  works now; "verdict now supports..." and "previously..." belong in release
+- **Describing the change instead of the current behavior.** Write how approbo
+  works now; "approbo now supports..." and "previously..." belong in release
   notes or commit messages.
 
 ## Before and after
@@ -150,7 +150,7 @@ Before:
 
 ```markdown
 - **Decisions are non-destructive.** Approving records the hunk in
-  `.git/verdict/approved.json`. Rejecting leaves the working tree intact.
+  `.git/approbo/approved.json`. Rejecting leaves the working tree intact.
 ```
 
 After:
@@ -171,16 +171,16 @@ Use this shape for commands in `cli.md` and options in `configuration.md`. Skip
 any section that doesn't apply.
 
 ````markdown
-### `verdict show`
+### `approbo show`
 
 ```text
-verdict show [REV] [OPTIONS] [-- PATH...]
+approbo show [REV] [OPTIONS] [-- PATH...]
 ```
 
 Reviews one commit (default `HEAD`) against its first parent. Feedback only.
 
 ```sh
-verdict show HEAD~2
+approbo show HEAD~2
 ```
 ````
 

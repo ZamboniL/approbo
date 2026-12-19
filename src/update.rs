@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Self-update system: checks GitHub Releases for newer versions of `verdict`,
+//! Self-update system: checks GitHub Releases for newer versions of `approbo`,
 //! caches results in `<config_dir>/update.json`, verifies SHA-256 checksums,
 //! and atomically replaces the running binary.
 //!
@@ -20,7 +20,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// GitHub repository slug where releases are published.
-pub const REPO: &str = "ZamboniL/verdict";
+pub const REPO: &str = "ZamboniL/approbo";
 
 /// How often automatic background checks query GitHub (24 hours).
 const CHECK_INTERVAL_SECS: u64 = 24 * 60 * 60;
@@ -156,9 +156,9 @@ pub fn set_check_enabled(enabled: bool) -> Result<(), String> {
 /// True when environment variables suppress automatic background update checks.
 pub fn checks_disabled_by_env() -> bool {
     let set = |k: &str| std::env::var_os(k).is_some_and(|v| !v.is_empty());
-    set("VERDICT_NO_UPDATE_CHECK")
-        || set("VERDICT_SCRIPT")
-        || set("VERDICT_SCREENSHOT")
+    set("APPROBO_NO_UPDATE_CHECK")
+        || set("APPROBO_SCRIPT")
+        || set("APPROBO_SCREENSHOT")
         || set("CI")
 }
 
@@ -270,7 +270,7 @@ pub fn maybe_print_cli_notice() {
     }
     if let Some(info) = cached_available_for_cli() {
         eprintln!(
-            "verdict: update available: v{CURRENT_VERSION} -> v{} (run `verdict update` to install, or set [update] check = false to silence)",
+            "approbo: update available: v{CURRENT_VERSION} -> v{} (run `approbo update` to install, or set [update] check = false to silence)",
             info.version
         );
     }
@@ -359,7 +359,7 @@ fn record_fetched_release_at(path: &Path, info: &ReleaseInfo) {
 }
 
 fn fetch_latest() -> Result<ReleaseInfo, String> {
-    let env_url = std::env::var("VERDICT_UPDATE_URL").ok();
+    let env_url = std::env::var("APPROBO_UPDATE_URL").ok();
     let (url, require_https) = resolve_update_check_url(env_url.as_deref());
     let body = http_get_text(&url, require_https)?;
     let info = parse_release_json(&body, current_target())?;
@@ -424,9 +424,9 @@ pub fn install_release(info: &ReleaseInfo, on_progress: impl Fn(&str)) -> Result
     extract_archive(&archive_path, &extract_dir)?;
 
     let bin_name = if cfg!(windows) {
-        "verdict.exe"
+        "approbo.exe"
     } else {
-        "verdict"
+        "approbo"
     };
     let extracted_bin = find_binary(&extract_dir, bin_name)
         .ok_or_else(|| format!("downloaded archive did not contain `{bin_name}`"))?;
@@ -497,7 +497,7 @@ fn expected_archive_name(tag: &str, target: &str) -> String {
     } else {
         "tar.gz"
     };
-    format!("verdict-{tag}-{target}.{ext}")
+    format!("approbo-{tag}-{target}.{ext}")
 }
 
 /// Fixed local archive filename inside the temporary directory so untrusted
@@ -662,7 +662,7 @@ fn build_curl_get_cmd(url: &str, require_https: bool) -> Result<Command, String>
         "-H",
         "Accept: application/json",
         "-H",
-        &format!("User-Agent: verdict/{CURRENT_VERSION}"),
+        &format!("User-Agent: approbo/{CURRENT_VERSION}"),
         "--",
         url,
     ]);
@@ -699,7 +699,7 @@ fn build_curl_download_cmd(url: &str, dest: &Path) -> Result<Command, String> {
         "--max-time",
         "180",
         "-H",
-        &format!("User-Agent: verdict/{CURRENT_VERSION}"),
+        &format!("User-Agent: approbo/{CURRENT_VERSION}"),
         "-o",
     ])
     .arg(dest)
@@ -733,10 +733,10 @@ fn powershell_expand_archive_cmd(archive: &Path, dest: &Path) -> Command {
         "-NoProfile",
         "-NonInteractive",
         "-Command",
-        "Expand-Archive -Force -LiteralPath $env:VERDICT_ARCHIVE -DestinationPath $env:VERDICT_DEST",
+        "Expand-Archive -Force -LiteralPath $env:APPROBO_ARCHIVE -DestinationPath $env:APPROBO_DEST",
     ])
-    .env("VERDICT_ARCHIVE", archive)
-    .env("VERDICT_DEST", dest);
+    .env("APPROBO_ARCHIVE", archive)
+    .env("APPROBO_DEST", dest);
     cmd
 }
 
@@ -835,7 +835,7 @@ fn replace_executable(new_bin: &Path, target: &Path) -> Result<(), String> {
 
     let suffix = if cfg!(windows) { ".exe" } else { ".tmp" };
     let mut staged = tempfile::Builder::new()
-        .prefix(".verdict-update-")
+        .prefix(".approbo-update-")
         .suffix(suffix)
         .tempfile_in(parent)
         .map_err(|e| {
@@ -1188,18 +1188,18 @@ mod tests {
     fn parses_github_release_json() {
         let json = r#"{
             "tag_name": "v0.5.0",
-            "html_url": "https://github.com/ZamboniL/verdict/releases/tag/v0.5.0",
+            "html_url": "https://github.com/ZamboniL/approbo/releases/tag/v0.5.0",
             "assets": [
                 {
-                    "name": "verdict-v0.5.0-x86_64-unknown-linux-gnu.tar.gz",
+                    "name": "approbo-v0.5.0-x86_64-unknown-linux-gnu.tar.gz",
                     "browser_download_url": "https://example.test/linux.tar.gz"
                 },
                 {
-                    "name": "verdict-v0.5.0-x86_64-unknown-linux-gnu.tar.gz.sha256",
+                    "name": "approbo-v0.5.0-x86_64-unknown-linux-gnu.tar.gz.sha256",
                     "browser_download_url": "https://example.test/linux.tar.gz.sha256"
                 },
                 {
-                    "name": "verdict-v0.5.0-x86_64-pc-windows-msvc.zip",
+                    "name": "approbo-v0.5.0-x86_64-pc-windows-msvc.zip",
                     "browser_download_url": "https://example.test/win.zip"
                 }
             ]
@@ -1231,13 +1231,13 @@ mod tests {
         assert_eq!(
             web.asset_url.as_deref(),
             Some(
-                "https://github.com/ZamboniL/verdict/releases/download/v0.5.0/verdict-v0.5.0-x86_64-unknown-linux-gnu.tar.gz"
+                "https://github.com/ZamboniL/approbo/releases/download/v0.5.0/approbo-v0.5.0-x86_64-unknown-linux-gnu.tar.gz"
             )
         );
         assert_eq!(
             web.sha256_url.as_deref(),
             Some(
-                "https://github.com/ZamboniL/verdict/releases/download/v0.5.0/verdict-v0.5.0-x86_64-unknown-linux-gnu.tar.gz.sha256"
+                "https://github.com/ZamboniL/approbo/releases/download/v0.5.0/approbo-v0.5.0-x86_64-unknown-linux-gnu.tar.gz.sha256"
             )
         );
     }
@@ -1263,7 +1263,7 @@ mod tests {
         let hash = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
         assert_eq!(
             parse_sha256_file(&format!(
-                "{hash}  verdict-v0.5.0-x86_64-unknown-linux-gnu.tar.gz\n"
+                "{hash}  approbo-v0.5.0-x86_64-unknown-linux-gnu.tar.gz\n"
             ))
             .as_deref(),
             Some(hash)
@@ -1278,8 +1278,8 @@ mod tests {
     #[test]
     fn old_exe_path_appends_suffix() {
         assert_eq!(
-            old_exe_path(Path::new("C:\\bin\\verdict.exe")),
-            PathBuf::from("C:\\bin\\verdict.exe.old")
+            old_exe_path(Path::new("C:\\bin\\approbo.exe")),
+            PathBuf::from("C:\\bin\\approbo.exe.old")
         );
     }
 
@@ -1332,7 +1332,7 @@ mod tests {
                 "-NoProfile",
                 "-NonInteractive",
                 "-Command",
-                "Expand-Archive -Force -LiteralPath $env:VERDICT_ARCHIVE -DestinationPath $env:VERDICT_DEST",
+                "Expand-Archive -Force -LiteralPath $env:APPROBO_ARCHIVE -DestinationPath $env:APPROBO_DEST",
             ]
         );
         // Neither path is interpolated into the PowerShell command arguments.
@@ -1347,11 +1347,11 @@ mod tests {
             .filter_map(|(k, v)| Some((k.to_os_string(), v?.to_os_string())))
             .collect();
         assert_eq!(
-            envs.get(std::ffi::OsStr::new("VERDICT_ARCHIVE")),
+            envs.get(std::ffi::OsStr::new("APPROBO_ARCHIVE")),
             Some(&archive.as_os_str().to_os_string())
         );
         assert_eq!(
-            envs.get(std::ffi::OsStr::new("VERDICT_DEST")),
+            envs.get(std::ffi::OsStr::new("APPROBO_DEST")),
             Some(&dest.as_os_str().to_os_string())
         );
     }
@@ -1362,16 +1362,16 @@ mod tests {
         let base = ReleaseInfo {
             version: "0.5.0".to_owned(),
             tag: "v0.5.0".to_owned(),
-            release_url: "https://github.com/ZamboniL/verdict/releases/tag/v0.5.0".to_owned(),
-            asset_url: Some("https://example.test/verdict.tar.gz".to_owned()),
-            sha256_url: Some("https://example.test/verdict.tar.gz.sha256".to_owned()),
+            release_url: "https://github.com/ZamboniL/approbo/releases/tag/v0.5.0".to_owned(),
+            asset_url: Some("https://example.test/approbo.tar.gz".to_owned()),
+            sha256_url: Some("https://example.test/approbo.tar.gz.sha256".to_owned()),
         };
 
         assert_eq!(
             resolve_release_urls(&base, target).unwrap(),
             (
-                "https://example.test/verdict.tar.gz".to_owned(),
-                "https://example.test/verdict.tar.gz.sha256".to_owned()
+                "https://example.test/approbo.tar.gz".to_owned(),
+                "https://example.test/approbo.tar.gz.sha256".to_owned()
             )
         );
 
@@ -1382,13 +1382,13 @@ mod tests {
         assert!(resolve_release_urls(&no_sha, target).is_err());
 
         let http_asset = ReleaseInfo {
-            asset_url: Some("http://example.test/verdict.tar.gz".to_owned()),
+            asset_url: Some("http://example.test/approbo.tar.gz".to_owned()),
             ..base.clone()
         };
         assert!(resolve_release_urls(&http_asset, target).is_err());
 
         let http_sha = ReleaseInfo {
-            sha256_url: Some("http://example.test/verdict.tar.gz.sha256".to_owned()),
+            sha256_url: Some("http://example.test/approbo.tar.gz.sha256".to_owned()),
             ..base.clone()
         };
         assert!(resolve_release_urls(&http_sha, target).is_err());
@@ -1433,14 +1433,14 @@ mod tests {
         let bad_asset = r#"{
             "tag_name": "v0.5.0",
             "assets": [{
-                "name": "verdict-v0.5.0-x86_64-unknown-linux-gnu.tar.gz",
+                "name": "approbo-v0.5.0-x86_64-unknown-linux-gnu.tar.gz",
                 "browser_download_url": "file:///etc/passwd"
             }]
         }"#;
         assert!(parse_release_json(bad_asset, Some("x86_64-unknown-linux-gnu")).is_err());
 
         // Local archive path never embeds tag_name.
-        let tmp = Path::new("/tmp/verdict-test");
+        let tmp = Path::new("/tmp/approbo-test");
         assert_eq!(
             local_archive_path(tmp, "x86_64-pc-windows-msvc"),
             tmp.join("archive.zip")
@@ -1553,20 +1553,20 @@ mod tests {
         let outside = dir.join("outside");
         std::fs::create_dir_all(&extract).unwrap();
         std::fs::create_dir_all(&outside).unwrap();
-        std::fs::write(outside.join("verdict"), "evil").unwrap();
+        std::fs::write(outside.join("approbo"), "evil").unwrap();
 
-        // Directory symlink cycle + escaping file symlink named `verdict`.
+        // Directory symlink cycle + escaping file symlink named `approbo`.
         symlink(&extract, extract.join("loop")).unwrap();
-        symlink(outside.join("verdict"), extract.join("verdict")).unwrap();
+        symlink(outside.join("approbo"), extract.join("approbo")).unwrap();
 
-        assert_eq!(find_binary(&extract, "verdict"), None);
+        assert_eq!(find_binary(&extract, "approbo"), None);
 
         // Real nested binary is still found.
         let nested = extract.join("pkg/bin");
         std::fs::create_dir_all(&nested).unwrap();
-        let real_bin = nested.join("verdict");
+        let real_bin = nested.join("approbo");
         std::fs::write(&real_bin, "good").unwrap();
-        assert_eq!(find_binary(&extract, "verdict"), Some(real_bin));
+        assert_eq!(find_binary(&extract, "approbo"), Some(real_bin));
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1582,13 +1582,13 @@ mod tests {
             too_deep.push("d");
         }
         std::fs::create_dir_all(&too_deep).unwrap();
-        std::fs::write(too_deep.join("verdict"), "too-deep").unwrap();
-        assert_eq!(find_binary(&too_deep_root, "verdict"), None);
+        std::fs::write(too_deep.join("approbo"), "too-deep").unwrap();
+        assert_eq!(find_binary(&too_deep_root, "approbo"), None);
 
         let deeper = too_deep.join("d");
         std::fs::create_dir_all(&deeper).unwrap();
-        std::fs::write(deeper.join("verdict"), "deeper").unwrap();
-        assert_eq!(find_binary(&too_deep_root, "verdict"), None);
+        std::fs::write(deeper.join("approbo"), "deeper").unwrap();
+        assert_eq!(find_binary(&too_deep_root, "approbo"), None);
 
         // Depth 63 is within MAX_DEPTH (64), so the binary is found.
         let within_root = dir.join("within_limit");
@@ -1597,9 +1597,9 @@ mod tests {
             within.push("d");
         }
         std::fs::create_dir_all(&within).unwrap();
-        let bin_at_63 = within.join("verdict");
+        let bin_at_63 = within.join("approbo");
         std::fs::write(&bin_at_63, "ok").unwrap();
-        assert_eq!(find_binary(&within_root, "verdict"), Some(bin_at_63));
+        assert_eq!(find_binary(&within_root, "approbo"), Some(bin_at_63));
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1607,14 +1607,14 @@ mod tests {
     #[test]
     fn replace_executable_uses_exclusive_temp_and_ignores_predictable_staged_path() {
         let dir = crate::testutil::temp_dir("update-replace");
-        let target = dir.join("verdict");
-        let new_bin = dir.join("new_verdict");
+        let target = dir.join("approbo");
+        let new_bin = dir.join("new_approbo");
         std::fs::write(&target, b"old-binary").unwrap();
         std::fs::write(&new_bin, b"new-binary").unwrap();
 
         // Pre-seed the old predictable staging path (and on Unix, a symlink).
         let predictable = dir.join(format!(
-            ".verdict-update-{}.{}",
+            ".approbo-update-{}.{}",
             std::process::id(),
             if cfg!(windows) { "exe" } else { "tmp" }
         ));
@@ -1632,7 +1632,7 @@ mod tests {
             assert_eq!(std::fs::read(&predictable).unwrap(), b"DO NOT TOUCH");
         }
 
-        // Failed replacement (missing source) leaves no `.verdict-update-*` temp files.
+        // Failed replacement (missing source) leaves no `.approbo-update-*` temp files.
         let missing = dir.join("does-not-exist");
         assert!(replace_executable(&missing, &target).is_err());
         let leftover_tmp = std::fs::read_dir(&dir)
@@ -1640,7 +1640,7 @@ mod tests {
             .flatten()
             .filter(|e| {
                 let name = e.file_name().to_string_lossy().into_owned();
-                name.starts_with(".verdict-update-") && e.path() != predictable
+                name.starts_with(".approbo-update-") && e.path() != predictable
             })
             .count();
         assert_eq!(leftover_tmp, 0);
@@ -1809,7 +1809,7 @@ mod tests {
         let dir = crate::testutil::temp_dir("update-cleanup-old");
         let real_dir = dir.join("real");
         std::fs::create_dir_all(&real_dir).unwrap();
-        let real_exe = real_dir.join("verdict.exe");
+        let real_exe = real_dir.join("approbo.exe");
         let real_old = old_exe_path(&real_exe);
         std::fs::write(&real_exe, b"cur").unwrap();
         std::fs::write(&real_old, b"old").unwrap();
@@ -1818,7 +1818,7 @@ mod tests {
         {
             let link_dir = dir.join("bin");
             std::fs::create_dir_all(&link_dir).unwrap();
-            let link_exe = link_dir.join("verdict");
+            let link_exe = link_dir.join("approbo");
             std::os::unix::fs::symlink(&real_exe, &link_exe).unwrap();
             cleanup_old_exe_at(&link_exe);
             assert!(!real_old.exists(), "canonical .old exe should be removed");

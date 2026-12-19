@@ -3,7 +3,7 @@ title: "Reviews and approvals"
 slug: docs/how-it-works
 ---
 
-When you run a plain `verdict`, it compares your current files against `HEAD`
+When you run a plain `approbo`, it compares your current files against `HEAD`
 plus any hunks you've already approved. In practice, that means you see every
 uncommitted change you haven't signed off on yet, including staged changes and
 new untracked files. Once a change is committed, `HEAD` moves forward and it
@@ -30,17 +30,17 @@ The agent makes every change you ask for. If it ignores a rejected hunk, that
 hunk stays in the next review so you can tell right away. A line comment on an
 approved hunk keeps the approval while still sending the comment to the agent.
 
-verdict never commits on its own, though you can ask the agent to commit when
+approbo never commits on its own, though you can ask the agent to commit when
 you submit (see [Asking for a commit](reviewing.md#asking-for-a-commit)).
 
 ## How long an approval lasts
 
 Approvals stick around as long as the file in `HEAD` hasn't changed. As soon as
-a commit, reset, rebase, or branch switch updates that file in `HEAD`, verdict
+a commit, reset, rebase, or branch switch updates that file in `HEAD`, approbo
 drops the saved approval and compares against the new `HEAD` again.
 
 If you want to clear all saved approvals and review the full diff from `HEAD`
-again, run [`verdict reset`](cli.md#verdict-reset).
+again, run [`approbo reset`](cli.md#approbo-reset).
 
 ## Feedback-only reviews
 
@@ -65,8 +65,8 @@ leaves everything else untouched. See [Commits, ranges and stashes](sources.md).
 
 ## Unsubmitted reviews
 
-verdict saves your in-progress decisions and comments automatically (see
-[Files verdict keeps](files.md)). If you close the window, lose your terminal,
+approbo saves your in-progress decisions and comments automatically (see
+[Files approbo keeps](files.md)). If you close the window, lose your terminal,
 or let a hook time out, reopening the same review restores your decisions for
 every file whose contents haven't changed.
 

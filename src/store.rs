@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Where verdict keeps its state: `.git/verdict` in the repository, written so a
+//! Where approbo keeps its state: `.git/approbo` in the repository, written so a
 //! reader never sees half a file.
 
 use crate::git;
 use std::path::{Path, PathBuf};
 
-/// `.git/verdict` (or the worktree's own git dir's). `None` outside a repository.
+/// `.git/approbo` (or the worktree's own git dir's). `None` outside a repository.
 pub fn dir(repo: &Path) -> Option<PathBuf> {
-    Some(git::git_dir(repo)?.join("verdict"))
+    Some(git::git_dir(repo)?.join("approbo"))
 }
 
 /// Write `contents` to `path` through a temporary file and a rename, so a crash or

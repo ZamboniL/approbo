@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Recording the approvals: the approved version of each file goes in verdict's
+//! Recording the approvals: the approved version of each file goes in approbo's
 //! base (see `base.rs`). Nothing else changes. The working tree, git's index and
 //! HEAD are the agent's, and the rest of the review goes to it as feedback.
 
@@ -283,7 +283,7 @@ mod tests {
         assert_eq!(blob(&dir, "t.txt").unwrap(), crlf(NEW));
         assert!(load(&dir, &git::Source::Worktree, None).unwrap().is_empty());
         // The index copy the stored form came from is gone, and the index is as it was.
-        let left = std::fs::read_dir(dir.join(".git/verdict")).unwrap();
+        let left = std::fs::read_dir(dir.join(".git/approbo")).unwrap();
         assert!(
             left.flatten()
                 .all(|e| !e.file_name().to_string_lossy().starts_with("index"))

@@ -660,7 +660,7 @@ fn grep_rg_cmd(cmd: Command) -> Option<Vec<GrepHit>> {
     }
 }
 
-/// Search with `git grep`, which every repository verdict reviews has.
+/// Search with `git grep`, which every repository approbo reviews has.
 fn grep_git(repo: &Path, symbol: &str) -> Vec<GrepHit> {
     let mut cmd = Command::new("git");
     cmd.arg("-C")
@@ -1501,7 +1501,7 @@ pub fn spawn_editor_detached(plan: &EditorPlan, terminal: &[String]) -> Result<(
 }
 
 /// Start `cmd` with no stdio and don't wait for it. A thread waits for it to exit
-/// instead, so it doesn't linger as a zombie process until verdict quits.
+/// instead, so it doesn't linger as a zombie process until approbo quits.
 fn spawn_detached(mut cmd: Command) -> std::io::Result<()> {
     let mut child = cmd
         .stdin(Stdio::null())
@@ -2096,7 +2096,7 @@ mod tests {
     }
 
     /// Without someone waiting for it, an editor that exits stays a zombie process
-    /// until verdict quits.
+    /// until approbo quits.
     #[cfg(target_os = "linux")]
     #[test]
     fn a_detached_editor_is_reaped_when_it_exits() {

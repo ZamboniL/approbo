@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Plugins: what the user adds to verdict without rebuilding it.
+//! Plugins: what the user adds to approbo without rebuilding it.
 //!
 //! A plugin is a folder of the config dir's `plugins/` with a `plugin.toml` that
 //! names it and lists what it contributes:
@@ -12,7 +12,7 @@
 //!
 //! Each kind of contribution gets its own key in `plugin.toml`, so new kinds can
 //! be added without changing the ones there are. A plugin that fails to load is
-//! skipped with a warning, never an error: `verdict plugins` shows the warnings.
+//! skipped with a warning, never an error: `approbo plugins` shows the warnings.
 
 use crate::agents::{self, Agent};
 use crate::packs::{self, Pack};
@@ -128,7 +128,7 @@ fn load_one(folder: &Path, manifest: &Path) -> Result<Plugin, String> {
     let m: ManifestFile = toml::from_str(&text).map_err(|e| format!("{shown}: {e}"))?;
     if m.version != VERSION {
         return Err(format!(
-            "{shown}: plugin version {} (this verdict reads version {VERSION})",
+            "{shown}: plugin version {} (this approbo reads version {VERSION})",
             m.version
         ));
     }

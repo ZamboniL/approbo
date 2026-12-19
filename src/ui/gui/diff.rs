@@ -203,9 +203,9 @@ fn agent_note(n: &Note, reply: bool, pal: &Palette) -> CardNote {
         color: pal.muted,
         text,
         tip: Some(if place.is_empty() {
-            "What the agent wrote about this change (verdict note)".to_owned()
+            "What the agent wrote about this change (approbo note)".to_owned()
         } else {
-            format!("What the agent wrote about {place} (verdict note)")
+            format!("What the agent wrote about {place} (approbo note)")
         }),
     }
 }
@@ -1790,7 +1790,7 @@ fn cached_widest(
     gaps: Option<&Vec<Vec<DLine>>>,
     expanded_gaps: &HashMap<(usize, usize), ExpandedGap>,
 ) -> f32 {
-    let id = egui::Id::unique(("verdict_widest", fi));
+    let id = egui::Id::unique(("approbo_widest", fi));
     let (exp_top, exp_bot) = expanded_gaps
         .iter()
         .filter(|&((efi, _), _)| *efi == fi)

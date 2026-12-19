@@ -148,7 +148,7 @@ pub(super) struct EditorRun<T> {
 pub(super) fn run_editor(tty: &mut Tty, text: &str, ext: &str) -> EditorRun<String> {
     let ext = if ext.is_empty() { "txt" } else { ext };
     let mut tmp = match tempfile::Builder::new()
-        .prefix("verdict-")
+        .prefix("approbo-")
         .suffix(&format!(".{ext}"))
         .tempfile()
     {
@@ -294,14 +294,14 @@ mod tests {
 
     #[test]
     fn windows_editor_raw_arg_preserves_quoted_editor_path() {
-        let path = Path::new(r"C:\tmp\verdict-1.md");
+        let path = Path::new(r"C:\tmp\approbo-1.md");
         assert_eq!(
             windows_editor_raw_arg(r#""C:\Program Files\VS Code\code.cmd" --wait"#, path),
-            r#"""C:\Program Files\VS Code\code.cmd" --wait "C:\tmp\verdict-1.md"""#
+            r#"""C:\Program Files\VS Code\code.cmd" --wait "C:\tmp\approbo-1.md"""#
         );
         assert_eq!(
             windows_editor_raw_arg("notepad", path),
-            r#""notepad "C:\tmp\verdict-1.md"""#
+            r#""notepad "C:\tmp\approbo-1.md"""#
         );
     }
 

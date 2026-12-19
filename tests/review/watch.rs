@@ -41,7 +41,7 @@ fn watch_picks_up_new_changes_and_keeps_decisions() {
     r.approve_all();
     r.submit();
     r.finish();
-    w.verdict_quiet(&[]);
+    w.approbo_quiet(&[]);
 }
 
 #[test]
@@ -215,7 +215,7 @@ fn watch_follows_new_files_even_after_a_previous_session() {
     r.quit();
     r.finish();
 
-    // `verdict --watch` without `--session` must follow newly edited files too.
+    // `approbo --watch` without `--session` must follow newly edited files too.
     let mut r = w.review(&["--watch"]);
     assert_eq!(r.open().unwrap().files(), ["a.txt"]);
     w.write("b.txt", "b2\n");

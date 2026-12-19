@@ -600,7 +600,7 @@ impl App {
                     self.submit(ui.ctx());
                 }
 
-                // Left zone: Serif "Verdict" / repo (+ subtle read-only or warning pills)
+                // Left zone: Serif "Approbo" / repo (+ subtle read-only or warning pills)
                 let mut left_w = ui.available_width();
                 if switcher {
                     left_w = left_w.min(full_rect.center().x - SWITCH_W / 2.0 - 12.0 - ui.max_rect().left());
@@ -616,7 +616,7 @@ impl App {
                     |ui| {
                         ui.spacing_mut().item_spacing.x = 8.0;
                                 ui.label(
-                            RichText::new("Verdict")
+                            RichText::new("Approbo")
                                 .font(FontId::new(17.5, serif_family()))
                                 .italics()
                                 .color(pal.text),
@@ -1041,7 +1041,7 @@ impl App {
                                     ui.add(
                                         egui::Label::new(
                                             RichText::new(format!(
-                                                "Updating verdict to v{}: {step}",
+                                                "Updating approbo to v{}: {step}",
                                                 info.version
                                             ))
                                             .size(12.0)
@@ -1059,7 +1059,7 @@ impl App {
                                     ui.add(
                                         egui::Label::new(
                                             RichText::new(format!(
-                                                "Updated verdict to v{version} — restart verdict to use the new version."
+                                                "Updated approbo to v{version} — restart approbo to use the new version."
                                             ))
                                             .size(12.0)
                                             .color(fg),
@@ -1118,7 +1118,7 @@ impl App {
     }
 
     /// The offer to bring an older Claude Code setup up to date, after an update
-    /// replaced verdict without running `setup` again.
+    /// replaced approbo without running `setup` again.
     fn setup_banner(&mut self, ui: &mut egui::Ui, pal: &Palette) {
         if self.setup_offer.is_empty() {
             return;
@@ -1139,7 +1139,7 @@ impl App {
                             not_now = true;
                         }
                         if text_link(ui, "Update setup", pal.text, pal.amber)
-                            .on_hover_text("Run `verdict setup --hooks` on these files")
+                            .on_hover_text("Run `approbo setup --hooks` on these files")
                             .clicked()
                         {
                             update = true;
@@ -1166,11 +1166,11 @@ impl App {
             match crate::commands::setup::refresh(&self.setup_offer) {
                 Ok(()) => {
                     self.notice = Some(
-                        "Updated verdict's Claude Code setup. New Claude Code sessions use it."
+                        "Updated approbo's Claude Code setup. New Claude Code sessions use it."
                             .into(),
                     );
                 }
-                Err(e) => self.error = Some(format!("verdict setup: {e}")),
+                Err(e) => self.error = Some(format!("approbo setup: {e}")),
             }
             self.setup_offer.clear();
         } else if not_now {
@@ -2819,9 +2819,9 @@ mod tests {
         InboxItem {
             id: "sess-1".into(),
             short_id: "sess-1".into(),
-            repo_name: "verdict-shim-test".into(),
-            repo_root: PathBuf::from("/tmp/verdict-shim-test"),
-            repos: vec![PathBuf::from("/tmp/verdict-shim-test")],
+            repo_name: "approbo-shim-test".into(),
+            repo_root: PathBuf::from("/tmp/approbo-shim-test"),
+            repos: vec![PathBuf::from("/tmp/approbo-shim-test")],
             agent: "antigravity".into(),
             summary: "1.".into(),
             files: 1,

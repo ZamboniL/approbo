@@ -2,7 +2,7 @@
 //! Syntax highlighting with giallo, which runs VS Code's TextMate grammars and
 //! themes as they are, plus the user's own.
 //!
-//! Layout of the config dir (`$XDG_CONFIG_HOME/verdict`, default `~/.config/verdict`):
+//! Layout of the config dir (`$XDG_CONFIG_HOME/approbo`, default `~/.config/approbo`):
 //!
 //!   config.toml       interface choice, theme, file associations
 //!   grammars/         *.tmLanguage, *.tmLanguage.json
@@ -36,7 +36,7 @@ pub fn registry() -> &'static Registry {
 /// uses the grammars' standard scopes, so it works for every language they cover.
 /// Code embedded in a string (an interpolation) is code again.
 const PROBE_THEME: &str = r##"{
-  "name": "verdict-probe",
+  "name": "approbo-probe",
   "type": "dark",
   "colors": { "editor.foreground": "#010101", "editor.background": "#000000" },
   "tokenColors": [
@@ -49,7 +49,7 @@ const PROBE_THEME: &str = r##"{
       "settings": { "foreground": "#010101" } }
   ]
 }"##;
-const PROBE_NAME: &str = "verdict-probe";
+const PROBE_NAME: &str = "approbo-probe";
 
 /// What part of a line a piece of text is.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -71,7 +71,7 @@ pub struct Span {
 /// A highlighted line.
 pub type Line = Vec<Span>;
 
-/// `$XDG_CONFIG_HOME/verdict`, else `~/.config/verdict`, or `%APPDATA%\verdict` on
+/// `$XDG_CONFIG_HOME/approbo`, else `~/.config/approbo`, or `%APPDATA%\approbo` on
 /// Windows.
 pub fn config_dir() -> PathBuf {
     let var = |k: &str| {
@@ -88,14 +88,14 @@ pub fn config_dir() -> PathBuf {
                 .join(".config")
         }
     });
-    base.join("verdict")
+    base.join("approbo")
 }
 
 #[derive(Deserialize, Default)]
 struct Config {
     #[serde(default)]
     highlight: HighlightCfg,
-    /// glob -> language (a name or alias from `verdict langs`, or an extension)
+    /// glob -> language (a name or alias from `approbo langs`, or an extension)
     #[serde(default)]
     languages: BTreeMap<String, String>,
 }
@@ -105,13 +105,13 @@ struct HighlightCfg {
     theme: Option<String>,
 }
 
-/// The `config.toml` that `verdict init` writes.
-pub const EXAMPLE_CONFIG: &str = r#"# verdict configuration
+/// The `config.toml` that `approbo init` writes.
+pub const EXAMPLE_CONFIG: &str = r#"# approbo configuration
 version = 1
 
 [ui]
 # "gui" (native window), "tui" (terminal) or "auto": the window when a display is
-# available, else the terminal. `--gui` / `--tui` and $VERDICT_UI override this.
+# available, else the terminal. `--gui` / `--tui` and $APPROBO_UI override this.
 mode = "auto"
 # "unified" (one column, - and + lines interleaved), "split" (old | new side by
 # side), or "auto" (split when the window or terminal is wide enough). Toggle it
@@ -148,14 +148,14 @@ layout = "unified"
 # gate_max_bounces = 1
 
 [highlight]
-# Any builtin theme (`verdict themes` lists them) or the name of a theme you drop
+# Any builtin theme (`approbo themes` lists them) or the name of a theme you drop
 # into themes/ or ship in an extension under extensions/.
 theme = "dark-plus"
 
 # File associations, like VS Code's "files.associations".
 # Keys are globs: a pattern without "/" matches the file name, otherwise the
 # repo-relative path ("**" crosses directories). Values are a language name or
-# alias (`verdict langs`) or an extension such as "ts". When several globs
+# alias (`approbo langs`) or an extension such as "ts". When several globs
 # match, the longest one wins.
 [languages]
 # "*.mdx" = "markdown"
@@ -163,7 +163,7 @@ theme = "dark-plus"
 # "*.conf" = "ini"
 # "docker/**/*.env" = "shellscript"
 
-# Rebind shortcuts: an action name from `verdict keys`, and one key or a list.
+# Rebind shortcuts: an action name from `approbo keys`, and one key or a list.
 # A rebound action loses its default keys, and its new keys stop doing their
 # default action. Line mode's keys stay as they are.
 [keys]
@@ -382,7 +382,7 @@ struct ExtLanguage {
     aliases: Vec<String>,
 }
 
-/// The languages and themes verdict knows: giallo's built-in ones and the user's.
+/// The languages and themes approbo knows: giallo's built-in ones and the user's.
 pub struct Registry {
     hl: giallo::Registry,
     pub theme_name: String,
@@ -498,7 +498,7 @@ impl Registry {
         for (glob, target) in by_precedence(cfg.languages) {
             if r.resolve(&target).is_none() {
                 warnings.push(format!(
-                    "[languages] \"{glob}\": no language \"{target}\" (see `verdict langs`)"
+                    "[languages] \"{glob}\": no language \"{target}\" (see `approbo langs`)"
                 ));
             }
             match compile_glob(&glob) {
@@ -1402,13 +1402,13 @@ mod tests {
         let dir = crate::testutil::temp_dir("hl-theme-canon");
         std::fs::write(
             dir.join("config.toml"),
-            "[highlight]\ntheme = \"verdict-probe\"\n",
+            "[highlight]\ntheme = \"approbo-probe\"\n",
         )
         .unwrap();
         let r = Registry::load_from(&dir);
         assert_eq!(r.theme_name, DEFAULT_THEME);
         assert!(
-            r.warnings.iter().any(|w| w.contains("verdict-probe")),
+            r.warnings.iter().any(|w| w.contains("approbo-probe")),
             "{:?}",
             r.warnings
         );

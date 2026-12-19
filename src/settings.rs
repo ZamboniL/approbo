@@ -32,7 +32,7 @@ pub struct Settings {
     pub terminal: Vec<String>,
     /// `[ui] editor`: external editor command or template (empty = unset).
     pub editor: String,
-    /// `[ui] inbox`: open `verdict hook` reviews in a single shared `verdict inbox` (default: `true`).
+    /// `[ui] inbox`: open `approbo hook` reviews in a single shared `approbo inbox` (default: `true`).
     pub inbox: bool,
     /// `[highlight] theme`: syntax theme name (for dark mode & TUI).
     pub syntax_theme: String,

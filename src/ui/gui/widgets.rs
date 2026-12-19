@@ -325,11 +325,11 @@ pub(super) fn note_box_id(
 /// Temp flag set on `egui::Context` when any note box or reason chip mutates a
 /// review buffer in this frame, so `App` can bump `Review::rev` in one place.
 pub(super) fn mark_text_edited(ctx: &egui::Context) {
-    ctx.data_mut(|d| d.insert_temp(egui::Id::unique("verdict_text_edited"), true));
+    ctx.data_mut(|d| d.insert_temp(egui::Id::unique("approbo_text_edited"), true));
 }
 
 pub(super) fn take_text_edited(ctx: &egui::Context) -> bool {
-    ctx.data_mut(|d| d.remove_temp::<bool>(egui::Id::unique("verdict_text_edited")))
+    ctx.data_mut(|d| d.remove_temp::<bool>(egui::Id::unique("approbo_text_edited")))
         .unwrap_or(false)
 }
 

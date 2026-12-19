@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! `verdict update`: check GitHub Releases for a newer version and install it.
+//! `approbo update`: check GitHub Releases for a newer version and install it.
 
 use crate::update::{self, CURRENT_VERSION, CheckOutcome};
 use clap::Args;
@@ -18,14 +18,14 @@ pub fn run(args: UpdateArgs) -> ExitCode {
     let outcome = match update::check_latest() {
         Ok(o) => o,
         Err(e) => {
-            eprintln!("verdict update: {e}");
+            eprintln!("approbo update: {e}");
             return ExitCode::FAILURE;
         }
     };
 
     let info = match outcome {
         CheckOutcome::UpToDate => {
-            println!("verdict v{CURRENT_VERSION} is already up to date.");
+            println!("approbo v{CURRENT_VERSION} is already up to date.");
             return ExitCode::SUCCESS;
         }
         CheckOutcome::UpdateAvailable(info) => info,
@@ -36,21 +36,21 @@ pub fn run(args: UpdateArgs) -> ExitCode {
             "Update available: v{CURRENT_VERSION} -> v{} ({})",
             info.version, info.release_url
         );
-        println!("Run `verdict update` to install it.");
+        println!("Run `approbo update` to install it.");
         return ExitCode::SUCCESS;
     }
 
     eprintln!(
-        "Updating verdict: v{CURRENT_VERSION} -> v{}...",
+        "Updating approbo: v{CURRENT_VERSION} -> v{}...",
         info.version
     );
     match update::install_release(&info, |step| eprintln!("  {step}")) {
         Ok(path) => {
-            println!("Updated verdict to v{} ({}).", info.version, path.display());
+            println!("Updated approbo to v{} ({}).", info.version, path.display());
             ExitCode::SUCCESS
         }
         Err(e) => {
-            eprintln!("verdict update: {e}");
+            eprintln!("approbo update: {e}");
             eprintln!("Release page: {}", info.release_url);
             ExitCode::FAILURE
         }

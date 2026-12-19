@@ -272,7 +272,7 @@ impl App {
                         .unwrap_or(0);
                     self.state = State::Inbox(cur);
                 } else {
-                    self.info("run `verdict inbox` to switch across sessions");
+                    self.info("run `approbo inbox` to switch across sessions");
                 }
             }
             Command::FilterUndecided => {

@@ -549,7 +549,7 @@ impl Keymap {
         let mut warnings = Vec::new();
         for (name, specs) in entries {
             let Some(a) = action_named(name.trim()) else {
-                warnings.push(format!("[keys] `{name}` isn't an action verdict knows"));
+                warnings.push(format!("[keys] `{name}` isn't an action approbo knows"));
                 continue;
             };
             let mut keys = Vec::new();

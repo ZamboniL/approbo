@@ -355,7 +355,7 @@ pub fn pr(
     } else {
         format!("refs/pull/{}/head", r.number)
     };
-    eprintln!("verdict: fetching {refspec} from {remote}");
+    eprintln!("approbo: fetching {refspec} from {remote}");
     git::run(
         repo,
         &["fetch", "--quiet", "--no-tags", "--", &remote, &refspec],
@@ -463,7 +463,7 @@ fn repo_or_cwd(cwd: &Path) -> PathBuf {
     git::toplevel(cwd).unwrap_or_else(|| cwd.to_path_buf())
 }
 
-/// Turn `input` into a diff to review. `path` is where the user pointed verdict.
+/// Turn `input` into a diff to review. `path` is where the user pointed approbo.
 pub fn resolve(input: &Input, path: &Path, base: Option<&str>) -> Result<Option<Resolved>, String> {
     let need_repo = || {
         git::toplevel(path)
@@ -545,15 +545,15 @@ fn patch_text(path: &Path, text: &str, label: String) -> Result<Resolved, String
     })
 }
 
-/// How much of git's output `verdict pager` reads to tell a diff from other text.
+/// How much of git's output `approbo pager` reads to tell a diff from other text.
 /// Output with no diff header in its first part goes to the usual pager as it
 /// comes, so `git log` on a big repository doesn't wait for all of it.
 pub const PAGER_SNIFF: usize = 256 * 1024;
-/// The largest diff `verdict pager` reviews. Past this (an unlimited `git log -p`,
+/// The largest diff `approbo pager` reviews. Past this (an unlimited `git log -p`,
 /// say), it stops reading and hands everything to the usual pager instead.
 pub const PAGER_MAX: usize = 16 * 1024 * 1024;
 
-/// What `verdict pager` read from git.
+/// What `approbo pager` read from git.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Paged {
     /// A whole diff, to review.
@@ -615,12 +615,14 @@ pub fn read_pager(r: &mut dyn Read, sniff: usize, max: usize) -> Paged {
     }
 }
 
-/// The pager for text that isn't a diff, as git would pick it: `$VERDICT_TEXT_PAGER`,
-/// then `$PAGER` (unless it's verdict), then `less -R`.
+/// The pager for text that isn't a diff, as git would pick it: `$APPROBO_TEXT_PAGER`,
+/// then `$PAGER` (unless it's this program), then `less -R`.
 fn text_pager() -> String {
     let set = |k: &str| std::env::var(k).ok().filter(|p| !p.trim().is_empty());
-    set("VERDICT_TEXT_PAGER")
-        .or_else(|| set("PAGER").filter(|p| !p.contains("verdict")))
+    std::env::var("APPROBO_TEXT_PAGER")
+        .ok()
+        .filter(|p| !p.trim().is_empty())
+        .or_else(|| set("PAGER").filter(|p| !p.contains("approbo")))
         .unwrap_or_else(|| {
             if cfg!(windows) {
                 "more".into()

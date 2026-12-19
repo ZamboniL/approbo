@@ -760,7 +760,7 @@ fn draw_general(
     group_heading(
         ui,
         "Interface & Tools",
-        Some("Choose how verdict launches and which external tools it calls."),
+        Some("Choose how approbo launches and which external tools it calls."),
         pal,
     );
     setting_card(ui, pal, |ui| {
@@ -826,7 +826,7 @@ fn draw_general(
         setting_row(
             ui,
             "Route hooks to inbox",
-            "Open agent Stop hooks in a single shared `verdict inbox` window (turn off to open a separate window per turn).",
+            "Open agent Stop hooks in a single shared `approbo inbox` window (turn off to open a separate window per turn).",
             pal,
             true,
             |ui| {
@@ -866,7 +866,7 @@ fn draw_general(
             }
             UpdatePhase::Checking => "Checking GitHub Releases…".to_owned(),
             UpdatePhase::UpToDate => {
-                format!("verdict v{} is up to date.", crate::update::CURRENT_VERSION)
+                format!("approbo v{} is up to date.", crate::update::CURRENT_VERSION)
             }
             UpdatePhase::Available(info) => format!(
                 "Update available: v{} → v{}.",
@@ -877,7 +877,7 @@ fn draw_general(
                 format!("Updating to v{}: {step}", info.version)
             }
             UpdatePhase::Updated { version } => {
-                format!("Updated to v{version}. Restart verdict to use the new version.")
+                format!("Updated to v{version}. Restart approbo to use the new version.")
             }
             UpdatePhase::Failed { error, .. } => format!("Update failed: {error}"),
         };
@@ -973,7 +973,7 @@ fn draw_appearance(
     group_heading(
         ui,
         "Syntax Highlighting",
-        Some("Any built-in theme or custom VS Code theme in ~/.config/verdict/themes/."),
+        Some("Any built-in theme or custom VS Code theme in ~/.config/approbo/themes/."),
         pal,
     );
     setting_card(ui, pal, |ui| {
@@ -1315,7 +1315,7 @@ fn draw_languages(ui: &mut egui::Ui, modal: &mut SettingsModal, pal: &Palette) {
     group_heading(
         ui,
         "File Associations",
-        Some("Map file names or repo-relative globs to a grammar from `verdict langs`."),
+        Some("Map file names or repo-relative globs to a grammar from `approbo langs`."),
         pal,
     );
     setting_card(ui, pal, |ui| {

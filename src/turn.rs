@@ -650,13 +650,13 @@ fn split_shell_segments(s: &str, depth: u8, out: &mut Vec<Vec<String>>) {
     push_cmd(&mut cur_cmd, out);
 }
 
-/// Text verdict itself sent the agent, which isn't what the user asked for.
+/// Text approbo itself sent the agent, which isn't what the user asked for.
 pub fn is_review_text(s: &str) -> bool {
     let s = s.trim_start();
     s.starts_with("# Code review of")
         || s.starts_with("The code review of your changes")
         || s.starts_with("Stop hook feedback")
-        || s.starts_with("verdict:")
+        || s.starts_with("approbo:")
 }
 
 fn prompt_text(v: &serde_json::Value) -> String {
@@ -1702,7 +1702,7 @@ mod tests {
             "FAILED tests/test_a.py::test_x - assert 1 == 2\n==== 1 failed, 3 passed in 0.2s ====",
             "FAIL src/a.test.ts\n  ● a › works",
             "--- FAIL: TestA (0.00s)\nFAIL\texample.com/a\t0.01s",
-            "error: could not compile `verdict` (bin \"verdict\") due to 2 previous errors",
+            "error: could not compile `approbo` (bin \"approbo\") due to 2 previous errors",
             "src/a.ts(3,1): error TS2304: Cannot find name 'x'.\nFound 2 errors.",
             " Test Files  1 failed | 2 passed (3)",
             "thread 'main' panicked at src/main.rs:3:5:",
@@ -1716,7 +1716,7 @@ mod tests {
             "Found 0 errors. Watching for file changes.",
             "   Compiling error-chain v0.12.4\n    Finished dev profile",
             "test errors::reports_2_errors ... ok",
-            "warning: `verdict` (bin \"verdict\") generated 3 warnings",
+            "warning: `approbo` (bin \"approbo\") generated 3 warnings",
         ];
         let misses: Vec<String> = failing
             .iter()
@@ -1800,7 +1800,7 @@ mod tests {
             Verify::Nothing
         );
 
-        // A turn continued after verdict's feedback keeps the original prompt.
+        // A turn continued after approbo's feedback keeps the original prompt.
         let before = [user(r#""add retries""#), edit("1")];
         write(&before);
         let from = std::fs::metadata(&f).unwrap().len();

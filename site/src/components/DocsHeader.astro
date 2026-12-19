@@ -1,6 +1,6 @@
 ---
 // Starlight's header styled after the Ledger GUI's top bar: editorial serif
-// `Verdict / docs` on the left, search in the middle, and site links + GitHub +
+// `Approbo / docs` on the left, search in the middle, and site links + GitHub +
 // Graphite/Stone Light theme toggle on the right.
 import config from 'virtual:starlight/user-config';
 import Search from 'virtual:starlight/components/Search';
@@ -18,7 +18,7 @@ const isDocsSection = currentPath.startsWith(docsRoot);
 
 <div class="header">
 	<div class="title-wrapper sl-flex">
-		<a class="brand-wordmark" href={`${base}/`}>Verdict</a>
+		<a class="brand-wordmark" href={`${base}/`}>Approbo</a>
 		<span class="brand-sep" aria-hidden="true">/</span>
 		<a class="brand-section" href={`${base}/docs/`}>docs</a>
 	</div>
@@ -31,7 +31,7 @@ const isDocsSection = currentPath.startsWith(docsRoot);
 				class:list={[{ 'is-active': isDocsSection }]}
 				aria-current={isDocsIndex ? 'page' : undefined}
 			>Docs</a>
-			<a href="https://github.com/ZamboniL/verdict/releases">Releases</a>
+			<a href="https://github.com/ZamboniL/approbo/releases">Releases</a>
 		</nav>
 		<div class="sl-flex social-icons"><SocialIcons /></div>
 		<ThemeToggle />

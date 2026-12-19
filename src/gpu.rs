@@ -5,8 +5,8 @@
 //! it, `d3d12`, but Mesa often draws with `llvmpipe` on the CPU instead. That makes
 //! every frame of the window several times slower. Setting `GALLIUM_DRIVER=d3d12`
 //! fixes it where the GPU driver works, and where it doesn't it can stop the window
-//! opening at all. So verdict tries it first, out of sight: a copy of verdict
-//! starts with `VERDICT_GL_PROBE` set, makes an OpenGL context with no window
+//! opening at all. So approbo tries it first, out of sight: a copy of approbo
+//! starts with `APPROBO_GL_PROBE` set, makes an OpenGL context with no window
 //! through `d3d12`, and records in `gpu.json` whether it got the GPU. A crash or a
 //! hang only ends that copy. Later runs read the record first thing in `main`,
 //! before any thread exists, and set `GALLIUM_DRIVER` when the GPU worked.
@@ -19,8 +19,8 @@
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
-/// The environment variable that makes verdict run the probe and exit.
-const PROBE_VAR: &str = "VERDICT_GL_PROBE";
+/// The environment variable that makes approbo run the probe and exit.
+const PROBE_VAR: &str = "APPROBO_GL_PROBE";
 
 /// The Mesa driver for WSL's GPU passthrough.
 const DRIVER: &str = "d3d12";
@@ -28,7 +28,7 @@ const DRIVER: &str = "d3d12";
 /// How long the probe may take before it gives up.
 const PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
-/// Variables that choose Mesa's driver: when the user set one, verdict doesn't.
+/// Variables that choose Mesa's driver: when the user set one, approbo doesn't.
 const USER_CHOICE: &[&str] = &[
     "GALLIUM_DRIVER",
     "LIBGL_ALWAYS_SOFTWARE",
@@ -95,14 +95,14 @@ fn env_set(k: &str) -> bool {
     std::env::var_os(k).is_some_and(|v| !v.is_empty())
 }
 
-/// What the probe's answer depends on: this verdict, and the size and time of the
+/// What the probe's answer depends on: this approbo, and the size and time of the
 /// GPU and Mesa driver files. `None` without Mesa's `d3d12` driver.
 fn fingerprint() -> Option<String> {
     let driver = DRI_DIRS
         .iter()
         .map(|d| Path::new(d).join(format!("{DRIVER}_dri.so")))
         .find(|p| p.exists())?;
-    let mut key = format!("verdict {}", env!("CARGO_PKG_VERSION"));
+    let mut key = format!("approbo {}", env!("CARGO_PKG_VERSION"));
     for p in WSL_GPU_LIBS.iter().map(Path::new).chain([driver.as_path()]) {
         // `metadata` follows the symlink, to the library Mesa really loads.
         let Ok(m) = std::fs::metadata(p) else {
@@ -314,7 +314,7 @@ mod tests {
 
     #[test]
     fn records_round_trip() {
-        let dir = std::env::temp_dir().join(format!("verdict-gpu-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("approbo-gpu-{}", std::process::id()));
         let path = dir.join("gpu.json");
         let r = Record {
             key: "k".into(),

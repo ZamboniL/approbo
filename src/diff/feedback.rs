@@ -551,13 +551,13 @@ mod tests {
 
     /// The whole message, word for word, for a review of the working tree and for a
     /// read-only review. To update after an intended change, run this test with
-    /// VERDICT_WRITE_SNAPSHOTS=1, which writes the new output over the files in
+    /// APPROBO_WRITE_SNAPSHOTS=1, which writes the new output over the files in
     /// src/testdata/, and check the diff.
     #[test]
     fn feedback_snapshots() {
         let files = feedback_fixture();
         let w = feedback(&files, " be careful ", &git::Source::Worktree).unwrap();
-        if std::env::var_os("VERDICT_WRITE_SNAPSHOTS").is_some() {
+        if std::env::var_os("APPROBO_WRITE_SNAPSHOTS").is_some() {
             let r = feedback(&files, "", &git::Source::Staged).unwrap();
             std::fs::write("src/testdata/feedback_worktree.md", &w).unwrap();
             std::fs::write("src/testdata/feedback_read_only.md", r).unwrap();
@@ -612,7 +612,7 @@ mod tests {
     }
 
     #[test]
-    fn a_session_commits_through_verdict() {
+    fn a_session_commits_through_approbo() {
         let mut f = file(OLD, NEW);
         for h in &mut f.hunks {
             h.decision = Decision::Approve;

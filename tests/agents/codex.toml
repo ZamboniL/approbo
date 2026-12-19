@@ -92,47 +92,47 @@ want = ["codex", "resume", "019b-s1", "Fix it."]
 
 [[reply]]
 kind = "relay"
-message = "verdict: note on a.rs, line 3, saved"
-want = '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"verdict: note on a.rs, line 3, saved"}}'
+message = "approbo: note on a.rs, line 3, saved"
+want = '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"approbo: note on a.rs, line 3, saved"}}'
 
-# verdict runs these for Codex, outside its sandbox.
+# approbo runs these for Codex, outside its sandbox.
 [[relay]]
-run = '''verdict note src/a.rs:3-5 "Refill by elapsed time" --why 'A burst used to refill it all.' '''
+run = '''approbo note src/a.rs:3-5 "Refill by elapsed time" --why 'A burst used to refill it all.' '''
 want = ["note", "src/a.rs:3-5", "Refill by elapsed time", "--why", "A burst used to refill it all."]
 
 [[relay]]
-run = '/home/me/.cargo/bin/verdict note --summary "It\"s done"'
+run = '/home/me/.cargo/bin/approbo note --summary "It\"s done"'
 want = ["note", "--summary", 'It"s done']
 
 [[relay]]
-run = '/home/me/.cargo/bin/verdict hook --commit --session 019b-s1 -m "Print hello"'
+run = '/home/me/.cargo/bin/approbo hook --commit --session 019b-s1 -m "Print hello"'
 want = ["hook", "--commit", "--session", "019b-s1", "-m", "Print hello"]
 
 # Codex runs these itself.
 [[relay]]
-run = 'verdict note a.rs:1 x && rm -rf build'
+run = 'approbo note a.rs:1 x && rm -rf build'
 want = []
 
 [[relay]]
-run = 'verdict note a.rs:1 "costs $HOME"'
+run = 'approbo note a.rs:1 "costs $HOME"'
 want = []
 
 [[relay]]
-run = 'verdict note --stdin'
+run = 'approbo note --stdin'
 want = []
 
 [[relay]]
-run = 'verdict notes --clear'
+run = 'approbo notes --clear'
 want = []
 
 [[relay]]
-run = 'verdict hook --agent codex'
+run = 'approbo hook --agent codex'
 want = []
 
 [[relay]]
-run = 'myverdict note a.rs:1 x'
+run = 'myapprobo note a.rs:1 x'
 want = []
 
 [[relay]]
-run = 'VERDICT_X=1 verdict note a.rs:1 x'
+run = 'APPROBO_X=1 approbo note a.rs:1 x'
 want = []

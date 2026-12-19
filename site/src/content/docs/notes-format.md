@@ -3,10 +3,10 @@ title: "Notes file format"
 slug: docs/notes-format
 ---
 
-[Agent notes](agent-notes.md) are stored in `.git/verdict/notes.json`, and both
-`verdict note --stdin` and `--agent-context FILE` accept the same JSON format.
+[Agent notes](agent-notes.md) are stored in `.git/approbo/notes.json`, and both
+`approbo note --stdin` and `--agent-context FILE` accept the same JSON format.
 It matches the agent-context format used by the Hunk review tool, so files
-written for Hunk work in verdict without changes.
+written for Hunk work in approbo without changes.
 
 ## Standard notes format
 
@@ -44,16 +44,16 @@ written for Hunk work in verdict without changes.
 | `annotations[].summary` | yes | note headline |
 | `annotations[].newRange` | no | 1-based inclusive `[first, last]` lines in the new file |
 | `annotations[].oldRange` | no | same, for the old file |
-| `annotations[].hunk` | no | 1-based hunk number (verdict extension) |
+| `annotations[].hunk` | no | 1-based hunk number (approbo extension) |
 | `annotations[].rationale` | no | extra reasoning shown under the headline |
 | `annotations[].author` | no | author label (defaults to `Agent`) |
 | `annotations[].confidence` | no | `low`, `medium`, or `high` |
-| `annotations[].session` | no | the agent session that wrote it (verdict extension); only that session's review shows it |
+| `annotations[].session` | no | the agent session that wrote it (approbo extension); only that session's review shows it |
 | `tour[]` | no | guided tour steps: `title`, `path`, and optional `description`, `newRange`, `hunk` and `session` |
-| `sessionSummaries` | no | overall summary per session id (verdict extension), shown instead of `summary` in that session's review |
+| `sessionSummaries` | no | overall summary per session id (approbo extension), shown instead of `summary` in that session's review |
 
 Notes with a line range attach to the hunk containing those lines (or the
-nearest hunk); notes without a range or hunk attach to the file. `verdict note`
+nearest hunk); notes without a range or hunk attach to the file. `approbo note`
 fills in `session` (and files a `summary` under `sessionSummaries`) when it runs
 inside an agent session; notes without one show in every review. Extra fields
 (like Hunk's `id`, `tags`, or `createdAt`) are ignored, and a bare JSON array
@@ -64,7 +64,7 @@ rejected as a whole without saving any notes.
 
 ## Live-comment batch format
 
-`verdict note --stdin` and `--agent-context` also accept Hunk's flat batch
+`approbo note --stdin` and `--agent-context` also accept Hunk's flat batch
 format:
 
 ```json

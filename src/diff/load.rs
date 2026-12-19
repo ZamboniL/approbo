@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use std::path::Path;
 
 /// Load the files changed in `source`, restricted to `only` (repo-relative paths)
-/// when given. For the working tree, the old side is verdict's base (the approved
+/// when given. For the working tree, the old side is approbo's base (the approved
 /// version of a file, else the base commit's) and the new side is read from disk;
 /// otherwise both sides are read from git.
 pub fn load(

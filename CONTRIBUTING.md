@@ -1,8 +1,8 @@
-# Contributing to verdict
+# Contributing to approbo
 
 Bug reports, fixes, docs and new features are all welcome. This file is for
 contributors: how to report a problem, how the code is laid out, the rules that
-keep it that way, and what a pull request needs. How to use verdict is in the
+keep it that way, and what a pull request needs. How to use approbo is in the
 [docs](https://verdict-two-peach.vercel.app/docs/).
 
 ## Reporting a bug
@@ -10,15 +10,15 @@ keep it that way, and what a pull request needs. How to use verdict is in the
 Open a GitHub issue with:
 
 - what you ran, what happened, and what you expected instead;
-- the verdict version or commit, your OS (and whether it's WSL2), X11 or Wayland,
+- the approbo version or commit, your OS (and whether it's WSL2), X11 or Wayland,
   and which interface you used (`--gui` or `--tui`);
-- how verdict started: by hand (`verdict`, `--staged`, a range) or from the Claude
+- how approbo started: by hand (`approbo`, `--staged`, a range) or from the Claude
   Code hook. For hook problems, include the `hooks` section of your
   `settings.json`;
-- for highlighting problems, the file's language (`verdict lang FILE`), any
-  warnings `verdict langs` prints for it, and the extension the grammar came from;
+- for highlighting problems, the file's language (`approbo lang FILE`), any
+  warnings `approbo langs` prints for it, and the extension the grammar came from;
 - a small repository that shows the problem, if you can make one. A diff that
-  breaks verdict is often enough on its own.
+  breaks approbo is often enough on its own.
 
 ## Before you start on a change
 
@@ -34,16 +34,16 @@ the zstd library the highlighter uses. On Linux, the window's X11 path also need
 `libxkbcommon-x11-0` and `libxcb-xkb1`.
 
 ```sh
-git clone https://github.com/ZamboniL/verdict
-cd verdict
+git clone https://github.com/ZamboniL/approbo
+cd approbo
 cargo build
 cargo run -- .         # review this checkout's own unreviewed changes
 cargo run -- --tui .   # the same, in the terminal
 ```
 
 To try the Claude Code hooks with your build, run `cargo install --path .` and
-then `verdict setup --hooks`. `setup` writes the full path of the binary into the hooks
-when it isn't the `verdict` on your `PATH`.
+then `approbo setup --hooks`. `setup` writes the full path of the binary into the hooks
+when it isn't the `approbo` on your `PATH`.
 
 ## How the code is organized
 
@@ -51,9 +51,9 @@ when it isn't the `verdict` on your `PATH`.
 |---|---|
 | `src/main.rs` | argument parsing, the `--help` text, dispatch to a command |
 | `src/agents/` | the agent packs, one TOML file per agent (`claude.toml`, `antigravity.toml`, `codex.toml`): hook input pointers, event and tool mappings, reply templates, session resume, setup layout, and transcript reader. `mod.rs` reads them, and each must be listed in its `BUILTIN`. The format is in [agent-packs.md](site/src/content/docs/agent-packs.md). |
-| `src/commands/` | each way of running verdict: `manual.rs` (a review started by hand), `sources.rs` (where its diff comes from: `show`, `pr`, `patch`, `pager`, `difftool`, `jj`), `hook.rs` (the agent hook protocol), `notes.rs` (`note`, `notes`), `setup.rs` (`setup`, `skill`, and the skill's text), `wizard.rs` (the questions `setup` asks in a terminal), `pack.rs` (`pack`), `agent.rs` (`agent`), `info.rs` (`langs`, `themes`, `lang`, `plugins`, `init`) |
+| `src/commands/` | each way of running approbo: `manual.rs` (a review started by hand), `sources.rs` (where its diff comes from: `show`, `pr`, `patch`, `pager`, `difftool`, `jj`), `hook.rs` (the agent hook protocol), `notes.rs` (`note`, `notes`), `setup.rs` (`setup`, `skill`, and the skill's text), `wizard.rs` (the questions `setup` asks in a terminal), `pack.rs` (`pack`), `agent.rs` (`agent`), `info.rs` (`langs`, `themes`, `lang`, `plugins`, `init`) |
 | `src/git.rs` | a thin wrapper over the `git` CLI |
-| `src/base.rs` | what a plain `verdict` compares the working tree with: `HEAD` and the approved versions of files (`.git/verdict/approved.json`) |
+| `src/base.rs` | what a plain `approbo` compares the working tree with: `HEAD` and the approved versions of files (`.git/approbo/approved.json`) |
 | `src/diff/` | the diff under review: its types (`mod.rs`), reading it from git (`load.rs`) or a patch (`patch.rs`), cutting it into hunks (`hunks.rs`), recording approvals (`apply.rs`), the feedback message (`feedback.rs`) |
 | `src/review.rs` | review state shared by both interfaces: decisions, selection, folds, line mode, submitting |
 | `src/nav.rs` | code navigation shared by both interfaces: the identifiers in a line or hunk, Quick-Open's items, query and selection, the Peek popup's state and the search behind it, and how to launch the external editor |
@@ -63,13 +63,13 @@ when it isn't the `verdict` on your `PATH`.
 | `src/session.rs` | per-session turn snapshots, and what a session's transcript says it touched |
 | `src/turn.rs` | reading a Claude Code transcript: the prompt, the commands the agent ran and whether they passed, sub-agents |
 | `src/brief.rs` | the Turn overview / turn panel sections, shared by both interfaces: each line can carry a link to a file or hunk and a command's output |
-| `src/hook_session.rs` | global per-session hook state: `PreToolUse`/`PostToolUse` pre-edit snapshots, cross-repo diff loading, session approvals, listing, and late feedback delivery for `verdict session` |
+| `src/hook_session.rs` | global per-session hook state: `PreToolUse`/`PostToolUse` pre-edit snapshots, cross-repo diff loading, session approvals, listing, and late feedback delivery for `approbo session` |
 | `src/followup.rs` | carrying the last review's feedback to the next review of the same session |
 | `src/checks.rs` | running the reviewer's `checks` in the background |
 | `src/notes.rs` | the agent's notes: the file format, placing notes on hunks, picking up new ones live |
 | `src/watch.rs` | watch mode: noticing that the diff under review changed |
 | `src/github.rs` | turning a review into a GitHub pull request review |
-| `src/store.rs` | where verdict keeps its state (`.git/verdict`), written atomically |
+| `src/store.rs` | where approbo keeps its state (`.git/approbo`), written atomically |
 | `src/config.rs` | the `[review]` table of `config.toml` |
 | `src/risk.rs` | the risk flags, and the checks that hold for any file (secrets, TODO markers, paths, deletions, callers) |
 | `src/plugins.rs` | the user's plugins in the config dir's `plugins/`, and the packs they add |
@@ -81,7 +81,7 @@ when it isn't the `verdict` on your `PATH`.
 | `src/ui/gui/` | the egui window: `diff.rs` and `hunk.rs` draw the review, `code.rs` the code rows, `panels.rs` the top bar, Turn tab, file rail and footer drawers, `markdown.rs` the Markdown in the Turn tab, `theme.rs` the Graphite and Stone Light palettes and bundled Geist fonts, `widgets.rs` the Ledger controls, `capture.rs` the scripted screenshots, `glide.rs` the diff's smooth mouse-wheel scrolling |
 | `src/ui/tui/` | the ratatui terminal interface: `rows.rs` lays out the review, `render.rs` draws it, `draw.rs` the bars and panels, `input.rs` handles keys and the mouse, `tty.rs` owns the terminal |
 | `src/gpu.rs` | on WSL, finding out in a throwaway process whether Mesa's `d3d12` GPU driver works, and choosing it at startup when it does |
-| `src/perf.rs` | bench mode (`VERDICT_BENCH`): the key script both interfaces run, and the timings they write; the terminal's side is `ui/tui/bench.rs`, the window's `ui/gui/bench.rs` |
+| `src/perf.rs` | bench mode (`APPROBO_BENCH`): the key script both interfaces run, and the timings they write; the terminal's side is `ui/tui/bench.rs`, the window's `ui/gui/bench.rs` |
 | `benches/perf.rs` | the performance suite, which runs bench mode on large diffs and compares with a saved baseline |
 | `tests/` | `review/` runs whole review workflows against the built binary, one file per workflow (`plain.rs`, `hook.rs`, `watch.rs`, `nav.rs`) on a shared `harness.rs`, `packs.rs` runs the language pack cases in `tests/packs/`, `agents.rs` runs the agent pack cases in `tests/agents/`, and `workflows.rs` checks the actions lockfile |
 
@@ -100,7 +100,7 @@ when it isn't the `verdict` on your `PATH`.
 - Git goes through `git.rs`, which calls the `git` CLI. Don't add libgit2 or
   another git library.
 - A review never changes the user's files, git's index or HEAD. Submitting only
-  records approvals (`.git/verdict/approved.json`) and builds the feedback;
+  records approvals (`.git/approbo/approved.json`) and builds the feedback;
   the agent makes every change, project rules included. Keep it that way.
 - Both interfaces have to build alone. `gui` and `tui` are Cargo features, and
   people build without the window (`--no-default-features --features tui`). Put
@@ -119,13 +119,13 @@ feedback message, session tracking or grammar conversion. A bug fix should come
 with a test that fails without it.
 
 `tests/review/` checks what a review shows and what submitting it records, end
-to end. Each workflow has its own file: `plain.rs` for `verdict` run by hand,
+to end. Each workflow has its own file: `plain.rs` for `approbo` run by hand,
 `hook.rs` for the Claude Code hooks, `watch.rs` for `--watch` and reloading, and
 `nav.rs` for Peek, Quick-Open and Open in Editor. `cargo test --test review hook::`
 runs one of them. Each test builds a
 repository with its own home directory, plays the agent (it edits files, runs git
-and writes a transcript like Claude Code's), and runs the built `verdict` with
-`VERDICT_SCRIPT=DIR`. That variable swaps the window for a scripted review: verdict
+and writes a transcript like Claude Code's), and runs the built `approbo` with
+`APPROBO_SCRIPT=DIR`. That variable swaps the window for a scripted review: approbo
 writes every state the review shows to `DIR/shown.jsonl` and takes its decisions
 from `DIR/commands`. The commands are listed in `src/ui/script.rs`. When you change
 which files or lines a review shows, what an approval records, or what the
@@ -143,10 +143,10 @@ its own test and fails if a pack has no case file. When you add or change a
 pattern, add a case it should flag and a similar one it shouldn't.
 
 Each agent pack has a file of cases in `tests/agents/`, named after it. A case is
-a hook's JSON input and what verdict should read from it, a reply and exactly what
-verdict prints, or a resume command. The format is in
+a hook's JSON input and what approbo should read from it, a reply and exactly what
+approbo prints, or a resume command. The format is in
 [`tests/agents/README.md`](tests/agents/README.md). `cargo test` runs every case as
-its own test, through `verdict agent`, and fails if a pack has no case file or
+its own test, through `approbo agent`, and fails if a pack has no case file or
 leaves one of its events, tools or replies without a case.
 
 ### Tests on Windows
@@ -268,7 +268,7 @@ For maintainers: draft a GitHub release on `main` with a tag like `v0.6.0`,
 write the release notes, and publish it.
 
 [`.github/workflows/release.yml`](.github/workflows/release.yml) runs on release
-publish. It builds `verdict` for Linux (x86_64, aarch64), macOS (Apple silicon,
+publish. It builds `approbo` for Linux (x86_64, aarch64), macOS (Apple silicon,
 Intel) and Windows (x86_64), attaches a `.tar.gz` for each (a `.zip` on Windows)
 and its SHA-256 checksum to the release, and commits the new version in
 `Cargo.toml` and `Cargo.lock` to `main` (skipped for prereleases). The build
@@ -277,7 +277,7 @@ released binaries report the new version immediately.
 
 ## License
 
-verdict is licensed under the GNU GPL, version 3 or later. By submitting a
+approbo is licensed under the GNU GPL, version 3 or later. By submitting a
 contribution, you agree that it's licensed under the same terms.
 
 # Development tools
@@ -285,7 +285,7 @@ contribution, you agree that it's licensed under the same terms.
 ## Performance suite
 
 `cargo bench --bench perf` times both interfaces on large diffs, so you can tell
-whether a change made verdict faster or slower. It builds the release binary,
+whether a change made approbo faster or slower. It builds the release binary,
 runs each review a few times and prints the median of every measurement, with
 the fastest and slowest run next to it.
 
@@ -304,23 +304,23 @@ settle it.
 | Option | Does |
 |---|---|
 | `--ui tui\|gui\|all` | which interfaces to run (default `all`) |
-| `--fixture synthetic\|verdict\|all` | which diffs to review (default `all`) |
+| `--fixture synthetic\|approbo\|all` | which diffs to review (default `all`) |
 | `--runs N` | how many times to run each review (default 3) |
 | `--save NAME` | saves the results as baseline `NAME` |
 | `--baseline NAME` | compares with baseline `NAME`, or with a results file given by path |
 
 There are two diffs. `synthetic` is a generated repository: about 170 files in
 five languages, a 30,000-line file, a 300 KB minified line, and added, deleted and
-renamed files. `verdict` is this repository's own history, the 20 commits up to
+renamed files. `approbo` is this repository's own history, the 20 commits up to
 `5cebd87`. Its commit is fixed so the diff stays the same on every branch; in a
 shallow clone it's skipped. Both are built once under `target/perf/fixtures/`.
 The window is skipped when there's no display, and each interface is skipped
 when the binary was built without it.
 
-Before the window's runs, the suite runs verdict's GPU probe (`src/gpu.rs`) in
+Before the window's runs, the suite runs approbo's GPU probe (`src/gpu.rs`) in
 the runs' home directory, so on WSL every run draws the way your windows do, and
-prints the renderer it found. Each run starts `verdict --tui` or `verdict --gui` on the diff with
-`VERDICT_BENCH=FILE`, in a home directory of its own so your config and themes
+prints the renderer it found. Each run starts `approbo --tui` or `approbo --gui` on the diff with
+`APPROBO_BENCH=FILE`, in a home directory of its own so your config and themes
 don't change the numbers. Bench mode times the start of the review, waits until
 highlighting and the risk checks are done, then runs a fixed script
 (`SCENARIO` in `src/perf.rs`): 150 notches of the mouse wheel down over the diff
@@ -328,7 +328,7 @@ and 150 back up, then the keys 150 × `j`, 150 × PageDown, 80 × `]`, `G` and `
 10 times each, 6 × `s` and 100 × `a`. The window turns the wheel one notch every
 third frame, so its smoothed scroll is still moving in the two frames between;
 the terminal draws only after each notch. It writes what it measured to `FILE` and
-closes without submitting, so nothing in git or `.git/verdict` changes.
+closes without submitting, so nothing in git or `.git/approbo` changes.
 
 | Measurement | What it is |
 |---|---|
@@ -361,27 +361,27 @@ results from different scripts.
 
 The window can drive itself and save a screenshot. That gives you a picture of a
 UI change without clicking through it, and it gives a coding agent working on
-verdict a way to see the window it's changing.
+approbo a way to see the window it's changing.
 
 ```sh
-VERDICT_SCREENSHOT=/tmp/shot.png \
-VERDICT_KEYS='A r "Remove the debug println" Escape j' \
+APPROBO_SCREENSHOT=/tmp/shot.png \
+APPROBO_KEYS='A r "Remove the debug println" Escape j' \
   cargo run -- --gui path/to/repo
 ```
 
 What happens:
 
 1. The window opens on the repository's changes as usual.
-2. verdict waits until every file is highlighted, so the picture doesn't show
+2. approbo waits until every file is highlighted, so the picture doesn't show
    half-colored code. After 600 frames it goes on anyway.
-3. It presses the keys in `VERDICT_KEYS`, one per frame. They go through the same
+3. It presses the keys in `APPROBO_KEYS`, one per frame. They go through the same
    keyboard handling as real key presses.
 4. It waits a few frames for focus and scrolling to settle, saves the window as a
-   PNG, and prints `verdict: screenshot saved to ...` on stderr.
+   PNG, and prints `approbo: screenshot saved to ...` on stderr.
 5. It closes without submitting. Nothing is recorded or printed on stdout,
    so you can point it at a repository you care about.
 
-`VERDICT_KEYS` is a space-separated list of steps:
+`APPROBO_KEYS` is a space-separated list of steps:
 
 | Step | Does |
 |---|---|
@@ -393,8 +393,8 @@ What happens:
 Text goes wherever the focus is. Rejecting (`r`) or commenting (`c`) focuses the
 text box, so put the reason right after it, then `Escape` to leave the box before
 the next key. Ctrl isn't available, so a script can't submit. An unknown key name
-or an unclosed quote stops verdict before the window opens, with exit status 2.
-Leave `VERDICT_KEYS` unset to capture the review as it first opens.
+or an unclosed quote stops approbo before the window opens, with exit status 2.
+Leave `APPROBO_KEYS` unset to capture the review as it first opens.
 
 The screenshot mode only exists in the window. It needs a display (X11, Wayland or
 WSLg on Linux). The window opens at 1320×880 logical pixels, so with display
@@ -404,8 +404,8 @@ recorder, like the one behind `docs/tui-demo.svg`.
 ### Regenerating `docs/screenshot.png`
 
 The README screenshot is a small two-file change in a repository named
-`ratelimit`. Run these commands from the root of the verdict checkout, with the
-`verdict` you want to picture on your `PATH` (for example after
+`ratelimit`. Run these commands from the root of the approbo checkout, with the
+`approbo` you want to picture on your `PATH` (for example after
 `cargo install --path .`). They write to `$OLDPWD/docs`.
 
 ```sh
@@ -462,9 +462,9 @@ sed -i 's/^        self.refill();/        println!("acquire: {} tokens left", se
 sed -i 's|^        if elapsed >= self.refill_every {|        // Refill proportionally instead of all at once.\n        let earned = (elapsed.as_millis() / self.refill_every.as_millis().max(1)) as u32;\n        if earned > 0 {|' src/limiter.rs
 sed -i 's/^            self.tokens = self.capacity;/            self.tokens = (self.tokens + earned).min(self.capacity);/' src/limiter.rs
 
-VERDICT_SCREENSHOT="$OLDPWD/docs/screenshot.png" \
-VERDICT_KEYS='A r "Remove the debug println, use the tracing crate if you need logs here." Escape j' \
-  verdict --gui .
+APPROBO_SCREENSHOT="$OLDPWD/docs/screenshot.png" \
+APPROBO_KEYS='A r "Remove the debug println, use the tracing crate if you need logs here." Escape j' \
+  approbo --gui .
 ```
 
 The `ratelimit` repository is also the example used throughout the docs.

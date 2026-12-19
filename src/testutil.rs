@@ -68,7 +68,7 @@ impl Eq for TestDir {}
 pub fn temp_dir(name: &str) -> TestDir {
     TestDir(std::sync::Arc::new(
         tempfile::Builder::new()
-            .prefix(&format!("verdict-test-{name}-"))
+            .prefix(&format!("approbo-test-{name}-"))
             .tempdir()
             .unwrap(),
     ))
@@ -82,7 +82,7 @@ pub fn repo(name: &str) -> TestDir {
     static TEMPLATE: OnceLock<PathBuf> = OnceLock::new();
     let template = TEMPLATE.get_or_init(|| {
         let dir = tempfile::Builder::new()
-            .prefix("verdict-test-template-")
+            .prefix("approbo-test-template-")
             .tempdir()
             .unwrap()
             .keep();
@@ -92,7 +92,7 @@ pub fn repo(name: &str) -> TestDir {
         git(&dir, &["config", "core.autocrlf", "false"]);
         git(&dir, &["config", "gc.auto", "0"]);
         git(&dir, &["config", "maintenance.auto", "false"]);
-        // verdict's own git calls (the hook's commit) run without the test
+        // approbo's own git calls (the hook's commit) run without the test
         // identity flags, and CI runners have no global identity.
         git(&dir, &["config", "user.name", "t"]);
         git(&dir, &["config", "user.email", "t@t"]);

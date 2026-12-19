@@ -3,51 +3,51 @@ title: "Troubleshooting"
 slug: docs/troubleshooting
 ---
 
-## verdict doesn't open when the agent stops
+## approbo doesn't open when the agent stops
 
-Start with `verdict doctor` to check your hooks, config, plugins, and external
+Start with `approbo doctor` to check your hooks, config, plugins, and external
 tools at once. If hooks look fine, check these in order:
 
-1. Confirm hooks are installed. Run `verdict setup --hooks --dry-run` to see
+1. Confirm hooks are installed. Run `approbo setup --hooks --dry-run` to see
    what should be in your settings. Hooks installed with `--project` only apply
    to that repository.
-2. Confirm Claude Code can find `verdict`. If the hook runs `verdict hook`,
-   `verdict` must be on the `PATH` Claude Code sees (`which verdict`).
-3. Make sure `VERDICT_DISABLE` isn't set in Claude Code's environment (any
+2. Confirm Claude Code can find `approbo`. If the hook runs `approbo hook`,
+   `approbo` must be on the `PATH` Claude Code sees (`which approbo`).
+3. Make sure `APPROBO_DISABLE` isn't set in Claude Code's environment (any
    value, including `0`, disables the hooks).
 4. Make sure the turn actually modified files inside a git repository.
-5. If you installed the hooks mid-turn, verdict won't open for that turn; the
+5. If you installed the hooks mid-turn, approbo won't open for that turn; the
    next prompt starts a tracked turn.
 
 ## The review is empty, or a change is missing
 
-- Plain `verdict` hides hunks you've already approved and committed changes.
-  Run `verdict reset` to clear saved approvals, `verdict --staged` for staged
-  changes, or `verdict HEAD~3..` for recent commits.
+- Plain `approbo` hides hunks you've already approved and committed changes.
+  Run `approbo reset` to clear saved approvals, `approbo --staged` for staged
+  changes, or `approbo HEAD~3..` for recent commits.
 - To review a hook session's changes (including changes the agent already
-  committed), run `verdict session` instead of bare `verdict`.
+  committed), run `approbo session` instead of bare `approbo`.
 - Check whether you passed a `-- PATH...` filter.
 - Submodules are skipped.
 
 ## The window doesn't open
 
-- On Linux, verdict needs `DISPLAY` or `WAYLAND_DISPLAY` to open a window;
+- On Linux, approbo needs `DISPLAY` or `WAYLAND_DISPLAY` to open a window;
   otherwise it falls back to the terminal.
 - A binary built with `--no-default-features --features tui` only includes the
   terminal interface.
-- If verdict warns about missing X11 libraries on Debian/Ubuntu (important on
+- If approbo warns about missing X11 libraries on Debian/Ubuntu (important on
   WSL2 to avoid Wayland resize crashes), install `libxkbcommon-x11-0` and
   `libxcb-xkb1`.
-- Set `VERDICT_GUI_BACKEND=x11` or `wayland` to force a backend, or
-  `VERDICT_TITLE_BAR=system` if the custom title bar misbehaves under your
+- Set `APPROBO_GUI_BACKEND=x11` or `wayland` to force a backend, or
+  `APPROBO_TITLE_BAR=system` if the custom title bar misbehaves under your
   window manager.
 
 ## The window is slow on WSL2
 
-The window may be drawing on the CPU. verdict switches to the GPU by itself
+The window may be drawing on the CPU. approbo switches to the GPU by itself
 from the second window on, when Mesa's `d3d12` driver works (see
 [Platforms](install.md#platforms)). What it found is in
-`~/.config/verdict/gpu.json`: `"gpu": true` and the GPU's name as the renderer
+`~/.config/approbo/gpu.json`: `"gpu": true` and the GPU's name as the renderer
 when it switched, or the reason it didn't. Delete the file to check again.
 
 If the window misbehaves on the GPU, set `GALLIUM_DRIVER=llvmpipe` to draw on
@@ -64,12 +64,12 @@ The desktop window looks for an installed system CJK font at startup:
 | macOS | PingFang, Hiragino Sans, Apple SD Gothic Neo |
 | Windows | Microsoft YaHei, Yu Gothic, Malgun Gothic |
 
-Install one of these fonts and reopen verdict. The terminal interface uses
+Install one of these fonts and reopen approbo. The terminal interface uses
 your terminal's own font.
 
 ## The terminal interface doesn't open from the hook
 
-Claude Code occupies its own terminal while the hook runs, so verdict needs
+Claude Code occupies its own terminal while the hook runs, so approbo needs
 somewhere else to open. Either run Claude Code inside tmux (3.2+ for popups) or
 set `terminal` under [`[ui]`](configuration.md#terminal) in `config.toml`. See
 [Use the terminal interface from the
@@ -77,14 +77,14 @@ hook](claude-code.md#use-the-terminal-interface-from-the-hook).
 
 ## Feedback didn't reach the agent
 
-- If you approved everything with no notes or commit request, verdict sends no
+- If you approved everything with no notes or commit request, approbo sends no
   feedback and lets the agent finish.
-- If you reviewed with `verdict session` while the session is still open,
+- If you reviewed with `approbo session` while the session is still open,
   feedback is queued and attached to your next prompt in that session.
-- If the session ended and `claude` isn't on your `PATH`, set `VERDICT_CLAUDE`
+- If the session ended and `claude` isn't on your `PATH`, set `APPROBO_CLAUDE`
   to the right command.
 - Feedback-only reviews (`--staged`, ranges, commits, PRs, patches) print the
-  feedback and save it to `.git/verdict-feedback.md` for you to paste manually.
+  feedback and save it to `.git/approbo-feedback.md` for you to paste manually.
 
 ## I closed the review by accident
 
@@ -94,29 +94,29 @@ contents haven't changed. See
 
 ## Wrong or missing syntax highlighting
 
-- Run `verdict lang FILE` to see which language verdict picked.
-- Run `verdict langs` to check for grammar or `[languages]` warnings at the
+- Run `approbo lang FILE` to see which language approbo picked.
+- Run `approbo langs` to check for grammar or `[languages]` warnings at the
   bottom.
 - Add a custom mapping under [`[languages]`](configuration.md#languages).
-- Run `verdict themes` to verify your theme name (unknown themes fall back to
+- Run `approbo themes` to verify your theme name (unknown themes fall back to
   `dark-plus`).
 
-## `verdict pr` fails
+## `approbo pr` fails
 
 - `could not fetch pull request`: private repositories need working git
   credentials for the remote.
 - `base branch ... not found` or `merge-base` error: pass the base branch
   explicitly with `--base BRANCH`.
 - `--post` fails: make sure the GitHub CLI (`gh`) is installed and signed in.
-  verdict saves the failed review to `.git/verdict-review-N.json` and prints a
+  approbo saves the failed review to `.git/approbo-review-N.json` and prints a
   retry command.
 
-## verdict as git's pager shows plain text
+## approbo as git's pager shows plain text
 
 git only invokes a pager when writing to a terminal. Non-diff output and diffs
 larger than 16 MB are passed through to your regular pager.
 
 ## Reporting a bug
 
-See [CONTRIBUTING.md](https://github.com/ZamboniL/verdict/blob/main/CONTRIBUTING.md#reporting-a-bug)
+See [CONTRIBUTING.md](https://github.com/ZamboniL/approbo/blob/main/CONTRIBUTING.md#reporting-a-bug)
 for what to include in an issue.

@@ -4,9 +4,9 @@ slug: docs/agent-notes
 ---
 
 An agent can explain its changes while it works by leaving notes with
-`verdict note`. Each note appears above the hunk it describes, alongside any
-risk flags and earlier feedback. The [verdict skill](claude-code.md#the-skill),
-installed by `verdict setup` for whichever agents you connect, teaches the agent
+`approbo note`. Each note appears above the hunk it describes, alongside any
+risk flags and earlier feedback. The [approbo skill](claude-code.md#the-skill),
+installed by `approbo setup` for whichever agents you connect, teaches the agent
 to do this automatically.
 
 ![Agent notes over their hunks](images/agent-notes.png)
@@ -16,12 +16,12 @@ to do this automatically.
 The agent passes a target and a one-line summary:
 
 ```sh
-verdict note src/limiter.rs:30-33 "Refill by elapsed time instead of all at once" \
+approbo note src/limiter.rs:30-33 "Refill by elapsed time instead of all at once" \
   --why "A burst right after a long idle period used to get the whole bucket back."
 ```
 
 ```text
-verdict: note on src/limiter.rs, lines 30-33, saved
+approbo: note on src/limiter.rs, lines 30-33, saved
 ```
 
 | Target | Where the note appears |
@@ -35,9 +35,9 @@ verdict: note on src/limiter.rs, lines 30-33, saved
 
 You can also add `--why TEXT` for reasoning, `--confidence low|medium|high` to
 signal uncertainty, and `--author NAME` to set the label (defaults to
-`$VERDICT_AUTHOR`, then the connected agent's name, otherwise `Agent`). See
-[`verdict note`](cli.md#verdict-note) for every option, or
-`verdict note --stdin` to add many notes at once in the
+`$APPROBO_AUTHOR`, then the connected agent's name, otherwise `Agent`). See
+[`approbo note`](cli.md#approbo-note) for every option, or
+`approbo note --stdin` to add many notes at once in the
 [notes file format](notes-format.md).
 
 A line-targeted note attaches to the hunk showing those lines (or the nearest
@@ -49,7 +49,7 @@ For multi-file changes, the agent can define an ordered walkthrough with
 `--tour`, either one step at a time or all at once on stdin:
 
 ```sh
-verdict note --tour --stdin <<'EOF'
+approbo note --tour --stdin <<'EOF'
 src/limiter.rs:30-33 | Proportional refill math | Start here to see the new refill calculation.
 src/handler.rs | Update the caller | Passes the elapsed duration to the limiter.
 EOF
@@ -72,7 +72,7 @@ Press `}` and `{` to jump between hunks that have notes.
 ## Answers to your questions
 
 When you ask a question (`w`), the feedback tells the agent to record its
-answer on those lines with `verdict note`. On the next review, your question
+answer on those lines with `approbo note`. On the next review, your question
 (`↺ You asked: ...`) and the agent's answer (`↳ Claude: ...`) appear together
 as a thread above the hunk. Notes left on rejected or commented hunks appear as
 replies the same way.
@@ -83,7 +83,7 @@ Every session working in a repository writes to the same notes file, so each
 note, tour step and `--summary` is filed under the session that wrote it. Inside
 Claude Code that's the session in `CLAUDE_CODE_SESSION_ID`, inside Codex the one
 in `CODEX_THREAD_ID`, and anywhere else the one in
-[`VERDICT_SESSION`](environment.md#verdict_session) if it's set. The review of a
+[`APPROBO_SESSION`](environment.md#approbo_session) if it's set. The review of a
 session shows only its own notes and tour, plus notes written outside any
 session; working-tree reviews show everyone's.
 
@@ -100,10 +100,10 @@ and those listed as being on files not in the review. A session's review leaves
 other sessions' notes alone. You can also inspect or clear notes by hand:
 
 ```sh
-verdict notes                 # list pending notes
-verdict notes --json          # same, as JSON
-verdict notes clear           # remove all notes
-verdict notes clear PATH...   # remove notes for specific files
+approbo notes                 # list pending notes
+approbo notes --json          # same, as JSON
+approbo notes clear           # remove all notes
+approbo notes clear PATH...   # remove notes for specific files
 ```
 
 ## Reading the reviewer's decisions
@@ -111,7 +111,7 @@ verdict notes clear PATH...   # remove notes for specific files
 An agent can check what you've decided so far in an open or unsubmitted review:
 
 ```sh
-verdict notes --reviewer
+approbo notes --reviewer
 ```
 
 ```text

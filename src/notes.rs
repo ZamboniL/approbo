@@ -2,10 +2,10 @@
 //! Notes the agent writes about its own changes: why it made a change, what to
 //! look at, an answer to a question you asked in your last review.
 //!
-//! The agent writes them with `verdict note` while it works, into
-//! `.git/verdict/notes.json`. An open review picks them up within a second, and
-//! shows each one over the hunk it's about, next to verdict's own risk flags, so
-//! you see the agent's claim and verdict's check side by side. Notes about files
+//! The agent writes them with `approbo note` while it works, into
+//! `.git/approbo/notes.json`. An open review picks them up within a second, and
+//! shows each one over the hunk it's about, next to approbo's own risk flags, so
+//! you see the agent's claim and approbo's check side by side. Notes about files
 //! that aren't in the review are listed in the Turn panel. Submitting a review
 //! clears the notes it showed: they were about that version of the change.
 //!
@@ -16,7 +16,7 @@
 //! The file format is Hunk's agent-context sidecar (`version`, `summary`, `files[]`
 //! with `path`, `summary` and `annotations[]` of `newRange`/`oldRange`, `summary`,
 //! `rationale`, `author`), so a file written for Hunk loads as it is, with
-//! `--agent-context FILE` or `verdict note --stdin`. verdict adds `hunk` (a
+//! `--agent-context FILE` or `approbo note --stdin`. approbo adds `hunk` (a
 //! 1-based hunk number) as a third way to anchor a note. Hunk's batch format for
 //! live comments (`{"comments": [{"filePath", "newLine", "summary", ...}]}`) is
 //! read too.
@@ -521,7 +521,7 @@ impl NoteFile {
     }
 }
 
-/// `.git/verdict/notes.json`.
+/// `.git/approbo/notes.json`.
 pub fn path(repo: &Path) -> Option<PathBuf> {
     Some(store::dir(repo)?.join("notes.json"))
 }
@@ -554,7 +554,7 @@ fn load_strict(p: &Path) -> Result<NoteFile, String> {
         Ok(t) if t.trim().is_empty() => Ok(NoteFile::default()),
         Ok(t) => parse(&t).map_err(|e| {
             format!(
-                "{} can't be read ({e}); fix or delete it, verdict won't overwrite it",
+                "{} can't be read ({e}); fix or delete it, approbo won't overwrite it",
                 p.display()
             )
         }),
@@ -564,7 +564,7 @@ fn load_strict(p: &Path) -> Result<NoteFile, String> {
 }
 
 /// Change the repo's notes in place. Holds an OS lock on `notes.lock` from
-/// reading to writing: an agent often runs several `verdict note` commands at
+/// reading to writing: an agent often runs several `approbo note` commands at
 /// once, and without it each would write back what it read, dropping the
 /// others' notes.
 pub fn update(repo: &Path, f: impl FnOnce(&mut NoteFile)) -> Result<(), String> {
@@ -850,14 +850,14 @@ impl Live {
     }
 }
 
-/// How the agent should call verdict: `verdict` when that's on `PATH` and is this
+/// How the agent should call approbo: `approbo` when that's on `PATH` and is this
 /// program, else this program's full path.
 pub fn command() -> String {
     let exe = std::env::current_exe().ok();
     let name = if cfg!(windows) {
-        "verdict.exe"
+        "approbo.exe"
     } else {
-        "verdict"
+        "approbo"
     };
     let on_path = std::env::var_os("PATH").is_some_and(|p| {
         std::env::split_paths(&p).any(|d| {
@@ -871,7 +871,7 @@ pub fn command() -> String {
     });
     match exe {
         Some(e) if !on_path && !cfg!(test) => e.display().to_string(),
-        _ => "verdict".into(),
+        _ => "approbo".into(),
     }
 }
 

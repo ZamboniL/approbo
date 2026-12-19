@@ -2,7 +2,7 @@
 //! A review with no interface, driven by a script: what the integration tests in
 //! `tests/review/` run instead of the window or the terminal.
 //!
-//! `VERDICT_SCRIPT=DIR` makes every review verdict would show (by hand, from the
+//! `APPROBO_SCRIPT=DIR` makes every review approbo would show (by hand, from the
 //! hook, with `--watch`) run here instead. It writes what the review shows to
 //! `DIR/shown.jsonl`, one JSON object per line: when it opens, after each reload,
 //! and when it's submitted or closed. It takes its decisions from `DIR/commands`,
@@ -48,9 +48,9 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-/// The script's directory, when `VERDICT_SCRIPT` is set.
+/// The script's directory, when `APPROBO_SCRIPT` is set.
 pub fn dir() -> Option<PathBuf> {
-    std::env::var_os("VERDICT_SCRIPT")
+    std::env::var_os("APPROBO_SCRIPT")
         .filter(|d| !d.is_empty())
         .map(PathBuf::from)
 }
@@ -572,7 +572,7 @@ fn inbox_json(inbox: &crate::inbox::Inbox) -> Value {
     })
 }
 
-/// Scripted runner for `verdict inbox`, used by integration tests.
+/// Scripted runner for `approbo inbox`, used by integration tests.
 pub fn run_inbox(
     mut inbox: crate::inbox::Inbox,
     cfg: &crate::ui::UiConfig,

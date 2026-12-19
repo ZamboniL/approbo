@@ -50,11 +50,11 @@ use std::path::{Component, Path, PathBuf};
 use std::process::ExitCode;
 
 const AFTER_HELP: &str = "\
-Without --gui, --tui, or --ui: $VERDICT_UI (gui, tui or auto), then `mode` in the
+Without --gui, --tui, or --ui: $APPROBO_UI (gui, tui or auto), then `mode` in the
 [ui] section of config.toml, then auto: the window when a display is available,
 else the terminal.
 
-Config lives in ~/.config/verdict (or $XDG_CONFIG_HOME/verdict; %APPDATA%\\verdict
+Config lives in ~/.config/approbo (or $XDG_CONFIG_HOME/approbo; %APPDATA%\\approbo
 on Windows). Add TextMate grammars to grammars/, VS Code themes to themes/,
 unpacked VS Code extensions to extensions/, and plugins to plugins/.
 
@@ -62,7 +62,7 @@ Documentation: https://verdict-two-peach.vercel.app/docs/";
 
 #[derive(Parser, Debug)]
 #[command(
-    name = "verdict",
+    name = "approbo",
     version,
     about = "Review AI-written changes hunk by hunk, and send the review to the agent",
     after_long_help = AFTER_HELP
@@ -180,7 +180,7 @@ impl SubReviewArgs {
     }
 }
 
-/// A positional argument of `verdict [RANGE] [PATH]`.
+/// A positional argument of `approbo [RANGE] [PATH]`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Target {
     Range(String),
@@ -264,7 +264,7 @@ enum Command {
         #[command(flatten)]
         review: SubReviewArgs,
     },
-    /// Review diffs as git's pager (`git config --global core.pager "verdict pager"`)
+    /// Review diffs as git's pager (`git config --global core.pager "approbo pager"`)
     Pager {
         #[command(flatten)]
         review: SubReviewArgs,
@@ -318,7 +318,7 @@ enum Command {
     /// Claude Code hook entry point (UserPromptSubmit, PreToolUse, PostToolUse, Stop,
     /// SessionEnd), or commit what a hook review asked to have committed
     Hook(commands::hook::HookArgs),
-    /// Print the skill that teaches an agent to work with verdict, or its install path
+    /// Print the skill that teaches an agent to work with approbo, or its install path
     Skill(commands::setup::SkillArgs),
     /// Explain a change to the reviewer, next to the hunk it's about
     Note(commands::notes::NoteArgs),
@@ -352,7 +352,7 @@ enum Command {
     Agent(commands::agent::AgentArgs),
     /// Check hooks, config, packs, plugins, and external tools
     Doctor(commands::doctor::DoctorArgs),
-    /// Allow or revoke checks from a repository's .verdict.toml
+    /// Allow or revoke checks from a repository's .approbo.toml
     Trust {
         /// Repository path (default: .)
         #[arg(value_name = "PATH", value_hint = ValueHint::DirPath)]
@@ -456,7 +456,7 @@ impl Cli {
         }
     }
 
-    /// The range and the repository path given as `verdict [RANGE] [PATH]`, in
+    /// The range and the repository path given as `approbo [RANGE] [PATH]`, in
     /// either order: at most one of each, and no range with `--staged`.
     fn range_and_path(&self) -> Result<(Option<String>, Option<PathBuf>), clap::Error> {
         let conflict =
@@ -602,7 +602,7 @@ fn dispatch(cli: Cli) -> ExitCode {
             match commands::session::run(id, list, opts) {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(e) => {
-                    eprintln!("verdict: {e}");
+                    eprintln!("approbo: {e}");
                     ExitCode::FAILURE
                 }
             }
@@ -610,7 +610,7 @@ fn dispatch(cli: Cli) -> ExitCode {
         Some(Command::Inbox { list }) => match commands::session::run_inbox(list, flag) {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
-                eprintln!("verdict: {e}");
+                eprintln!("approbo: {e}");
                 ExitCode::FAILURE
             }
         },
@@ -636,7 +636,7 @@ fn dispatch(cli: Cli) -> ExitCode {
         Some(Command::Update(args)) => commands::update::run(args),
         Some(Command::Completions { shell }) => {
             let mut cmd = Cli::command();
-            clap_complete::generate(shell, &mut cmd, "verdict", &mut std::io::stdout());
+            clap_complete::generate(shell, &mut cmd, "approbo", &mut std::io::stdout());
             ExitCode::SUCCESS
         }
         Some(Command::Show { rev, path, review }) => {
@@ -695,19 +695,19 @@ fn run_manual(opts: manual::Opts) -> ExitCode {
     match manual::run(opts) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("verdict: {e}");
+            eprintln!("approbo: {e}");
             ExitCode::FAILURE
         }
     }
 }
 
-/// `verdict pager`: git's output on stdin. A diff is reviewed; anything else (a log
+/// `approbo pager`: git's output on stdin. A diff is reviewed; anything else (a log
 /// without patches, `git branch`, ...) goes to the usual pager as it comes.
 fn pager_input() -> Option<Input> {
     use commands::sources::{PAGER_MAX, PAGER_SNIFF, Paged, page_text, read_pager};
     if std::io::stdin().is_terminal() {
         eprintln!(
-            "verdict pager reads a diff on stdin. Set it as git's pager:\n  git config --global core.pager \"verdict pager\""
+            "approbo pager reads a diff on stdin. Set it as git's pager:\n  git config --global core.pager \"approbo pager\""
         );
         return None;
     }
@@ -724,7 +724,7 @@ fn pager_input() -> Option<Input> {
         } => {
             if too_big {
                 eprintln!(
-                    "verdict: git's output is over {} MB, more than a review can hold; showing it in your usual pager",
+                    "approbo: git's output is over {} MB, more than a review can hold; showing it in your usual pager",
                     PAGER_MAX / (1024 * 1024)
                 );
             }
@@ -778,22 +778,22 @@ mod cli_tests {
 
     #[test]
     fn parses_review_modes_and_pathspec() {
-        let c = Cli::try_parse_from(["verdict", "--watch", "--", "src", "tests"]).unwrap();
+        let c = Cli::try_parse_from(["approbo", "--watch", "--", "src", "tests"]).unwrap();
         assert!(c.watch);
         assert!(c.target.is_empty());
         assert_eq!(c.pathspec, ["src", "tests"]);
 
-        let c = Cli::try_parse_from(["verdict", "--cached", "repo"]).unwrap();
+        let c = Cli::try_parse_from(["approbo", "--cached", "repo"]).unwrap();
         assert!(c.staged);
         assert_eq!(c.range_and_path().unwrap(), (None, Some("repo".into())));
 
-        let c = Cli::try_parse_from(["verdict", "HEAD~2..", "."]).unwrap();
+        let c = Cli::try_parse_from(["approbo", "HEAD~2..", "."]).unwrap();
         assert_eq!(
             c.range_and_path().unwrap(),
             (Some("HEAD~2..".into()), Some(".".into()))
         );
 
-        let c = Cli::try_parse_from(["verdict", "show", "HEAD~1", "--", "src"]).unwrap();
+        let c = Cli::try_parse_from(["approbo", "show", "HEAD~1", "--", "src"]).unwrap();
         assert!(matches!(
             c.command,
             Some(Command::Show {
@@ -803,19 +803,19 @@ mod cli_tests {
             }) if rev == "HEAD~1" && review.pathspec == ["src"]
         ));
 
-        let c = Cli::try_parse_from(["verdict", "show"]).unwrap();
+        let c = Cli::try_parse_from(["approbo", "show"]).unwrap();
         assert!(matches!(
             c.command,
             Some(Command::Show { ref rev, .. }) if rev == "HEAD"
         ));
 
-        let c = Cli::try_parse_from(["verdict", "stash", "2"]).unwrap();
+        let c = Cli::try_parse_from(["approbo", "stash", "2"]).unwrap();
         assert!(matches!(
             c.command,
             Some(Command::Stash { ref entry, .. }) if entry == "stash@{2}"
         ));
 
-        let c = Cli::try_parse_from(["verdict", "pr", "42", "--base=main", "--post"]).unwrap();
+        let c = Cli::try_parse_from(["approbo", "pr", "42", "--base=main", "--post"]).unwrap();
         assert!(matches!(
             c.command,
             Some(Command::Pr {
@@ -826,13 +826,13 @@ mod cli_tests {
             }) if pr == "42" && b == "main"
         ));
 
-        assert!(Cli::try_parse_from(["verdict", "--base", "main"]).is_err());
+        assert!(Cli::try_parse_from(["approbo", "--base", "main"]).is_err());
     }
 
     #[test]
     fn sorts_ranges_from_paths_in_either_order() {
         let parse = |args: &[&str]| {
-            Cli::try_parse_from(std::iter::once("verdict").chain(args.iter().copied()))
+            Cli::try_parse_from(std::iter::once("approbo").chain(args.iter().copied()))
                 .unwrap()
                 .range_and_path()
         };
@@ -848,7 +848,7 @@ mod cli_tests {
         let err = |args: &[&str]| parse(args).unwrap_err().to_string();
         assert!(err(&["a..b", "c..d"]).contains("one RANGE"));
         assert!(err(&["src", "tests"]).contains("put them after --"));
-        let staged = Cli::try_parse_from(["verdict", "--staged", "HEAD~1.."]).unwrap();
+        let staged = Cli::try_parse_from(["approbo", "--staged", "HEAD~1.."]).unwrap();
         assert!(
             staged
                 .validate()
@@ -862,48 +862,48 @@ mod cli_tests {
     fn rejects_invalid_flag_combinations() {
         // Global UI conflicts hold across top-level and subcommand positions.
         assert!(
-            Cli::try_parse_from(["verdict", "--gui", "show", "--tui"])
+            Cli::try_parse_from(["approbo", "--gui", "show", "--tui"])
                 .unwrap()
                 .validate()
                 .is_err()
         );
-        assert!(Cli::try_parse_from(["verdict", "--gui", "--ui=tui"]).is_err());
-        let c = Cli::try_parse_from(["verdict", "show", "--ui", "auto"]).unwrap();
+        assert!(Cli::try_parse_from(["approbo", "--gui", "--ui=tui"]).is_err());
+        let c = Cli::try_parse_from(["approbo", "show", "--ui", "auto"]).unwrap();
         assert_eq!(c.ui.choice(), Some(ui::Choice::Auto));
 
         // Worktree-only flags don't combine with subcommands or --staged.
         assert!(
-            Cli::try_parse_from(["verdict", "--staged", "show"])
+            Cli::try_parse_from(["approbo", "--staged", "show"])
                 .unwrap()
                 .validate()
                 .is_err()
         );
         assert!(
-            Cli::try_parse_from(["verdict", "--watch", "show"])
+            Cli::try_parse_from(["approbo", "--watch", "show"])
                 .unwrap()
                 .validate()
                 .is_err()
         );
-        assert!(Cli::try_parse_from(["verdict", "show", "--watch"]).is_err());
-        assert!(Cli::try_parse_from(["verdict", "session", "--list", "abc"]).is_err());
-        assert!(Cli::try_parse_from(["verdict", "session", "abc"]).is_ok());
-        assert!(Cli::try_parse_from(["verdict", "session", "--list"]).is_ok());
-        assert!(Cli::try_parse_from(["verdict", "a", "b", "c"]).is_err());
+        assert!(Cli::try_parse_from(["approbo", "show", "--watch"]).is_err());
+        assert!(Cli::try_parse_from(["approbo", "session", "--list", "abc"]).is_err());
+        assert!(Cli::try_parse_from(["approbo", "session", "abc"]).is_ok());
+        assert!(Cli::try_parse_from(["approbo", "session", "--list"]).is_ok());
+        assert!(Cli::try_parse_from(["approbo", "a", "b", "c"]).is_err());
 
         // Note / notes / setup conflicts.
-        assert!(Cli::try_parse_from(["verdict", "note", "--stdin", "a.rs", "hi"]).is_err());
-        assert!(Cli::try_parse_from(["verdict", "note", "--summary", "--file", "hi"]).is_err());
+        assert!(Cli::try_parse_from(["approbo", "note", "--stdin", "a.rs", "hi"]).is_err());
+        assert!(Cli::try_parse_from(["approbo", "note", "--summary", "--file", "hi"]).is_err());
         assert!(
-            Cli::try_parse_from(["verdict", "note", "--hunk", "1", "--old", "a.rs", "hi"]).is_err()
+            Cli::try_parse_from(["approbo", "note", "--hunk", "1", "--old", "a.rs", "hi"]).is_err()
         );
-        assert!(Cli::try_parse_from(["verdict", "notes", "--reviewer", "clear"]).is_err());
-        assert!(Cli::try_parse_from(["verdict", "setup", "--remove", "--no-skill"]).is_err());
+        assert!(Cli::try_parse_from(["approbo", "notes", "--reviewer", "clear"]).is_err());
+        assert!(Cli::try_parse_from(["approbo", "setup", "--remove", "--no-skill"]).is_err());
     }
 
     #[test]
     fn parses_agent_and_pack_subcommands() {
         let c =
-            Cli::try_parse_from(["verdict", "pack", "command", "pytest", "-q", "--watch"]).unwrap();
+            Cli::try_parse_from(["approbo", "pack", "command", "pytest", "-q", "--watch"]).unwrap();
         assert!(matches!(
             c.command,
             Some(Command::Pack(commands::pack::PackArgs {
@@ -911,21 +911,21 @@ mod cli_tests {
             })) if command == &["pytest", "-q", "--watch"]
         ));
         // Batches, for the pack tests: no words reads commands from stdin.
-        let c = Cli::try_parse_from(["verdict", "pack", "command"]).unwrap();
+        let c = Cli::try_parse_from(["approbo", "pack", "command"]).unwrap();
         assert!(matches!(
             c.command,
             Some(Command::Pack(commands::pack::PackArgs {
                 cmd: commands::pack::PackCommand::Command { ref command }
             })) if command.is_empty()
         ));
-        let c = Cli::try_parse_from(["verdict", "pack", "flags", "a", "b"]).unwrap();
+        let c = Cli::try_parse_from(["approbo", "pack", "flags", "a", "b"]).unwrap();
         assert!(matches!(
             c.command,
             Some(Command::Pack(commands::pack::PackArgs {
                 cmd: commands::pack::PackCommand::Flags { ref paths }
             })) if paths.len() == 2
         ));
-        let c = Cli::try_parse_from(["verdict", "pack", "output", "-z"]).unwrap();
+        let c = Cli::try_parse_from(["approbo", "pack", "output", "-z"]).unwrap();
         assert!(matches!(
             c.command,
             Some(Command::Pack(commands::pack::PackArgs {
@@ -934,7 +934,7 @@ mod cli_tests {
         ));
 
         let c = Cli::try_parse_from([
-            "verdict",
+            "approbo",
             "note",
             "src/a.rs:10",
             "why",
@@ -945,15 +945,15 @@ mod cli_tests {
         .unwrap();
         assert!(matches!(c.command, Some(Command::Note(_))));
 
-        let c = Cli::try_parse_from(["verdict", "--gui", "hook"]).unwrap();
+        let c = Cli::try_parse_from(["approbo", "--gui", "hook"]).unwrap();
         assert!(c.ui.gui);
         assert!(matches!(c.command, Some(Command::Hook(_))));
 
-        let c = Cli::try_parse_from(["verdict", "hook", "--tui"]).unwrap();
+        let c = Cli::try_parse_from(["approbo", "hook", "--tui"]).unwrap();
         assert!(c.ui.tui);
         assert!(matches!(c.command, Some(Command::Hook(_))));
 
-        let c = Cli::try_parse_from(["verdict", "completions", "bash"]).unwrap();
+        let c = Cli::try_parse_from(["approbo", "completions", "bash"]).unwrap();
         assert!(matches!(
             c.command,
             Some(Command::Completions {
@@ -961,10 +961,10 @@ mod cli_tests {
             })
         ));
 
-        let c = Cli::try_parse_from(["verdict", "__tui", "/repo", "/dir"]).unwrap();
+        let c = Cli::try_parse_from(["approbo", "__tui", "/repo", "/dir"]).unwrap();
         assert!(matches!(c.command, Some(Command::TuiChild { .. })));
 
-        let c = Cli::try_parse_from(["verdict", "update"]).unwrap();
+        let c = Cli::try_parse_from(["approbo", "update"]).unwrap();
         assert!(matches!(
             c.command,
             Some(Command::Update(commands::update::UpdateArgs {
@@ -972,7 +972,7 @@ mod cli_tests {
             }))
         ));
 
-        let c = Cli::try_parse_from(["verdict", "update", "--check"]).unwrap();
+        let c = Cli::try_parse_from(["approbo", "update", "--check"]).unwrap();
         assert!(matches!(
             c.command,
             Some(Command::Update(commands::update::UpdateArgs {
@@ -984,9 +984,9 @@ mod cli_tests {
     #[test]
     fn rejects_agent_context_stdin_with_stdin_diff_subcommands() {
         for args in [
-            &["verdict", "pager", "--agent-context", "-"][..],
-            &["verdict", "patch", "--agent-context", "-"][..],
-            &["verdict", "patch", "-", "--agent-context", "-"][..],
+            &["approbo", "pager", "--agent-context", "-"][..],
+            &["approbo", "patch", "--agent-context", "-"][..],
+            &["approbo", "patch", "-", "--agent-context", "-"][..],
         ] {
             let err = Cli::try_parse_from(args)
                 .unwrap()
@@ -998,10 +998,10 @@ mod cli_tests {
         // Reading agent context from a file with pager, or from stdin with a
         // patch file, does not contend over stdin.
         for args in [
-            &["verdict", "pager", "--agent-context", "notes.json"][..],
-            &["verdict", "patch", "fix.patch", "--agent-context", "-"][..],
+            &["approbo", "pager", "--agent-context", "notes.json"][..],
+            &["approbo", "patch", "fix.patch", "--agent-context", "-"][..],
             &[
-                "verdict",
+                "approbo",
                 "patch",
                 "fix.patch",
                 "--agent-context",
@@ -1024,39 +1024,39 @@ mod cli_tests {
         };
 
         // Listing commands should not prompt on stdin.
-        assert!(!offers(&["verdict", "inbox", "--list"], true));
-        assert!(!offers(&["verdict", "inbox", "--list"], false));
-        assert!(offers(&["verdict", "inbox"], true));
-        assert!(!offers(&["verdict", "session", "--list"], true));
-        assert!(!offers(&["verdict", "session", "--list"], false));
-        assert!(offers(&["verdict", "session"], true));
-        assert!(!offers(&["verdict", "session"], false));
-        assert!(offers(&["verdict", "session", "abc"], false));
+        assert!(!offers(&["approbo", "inbox", "--list"], true));
+        assert!(!offers(&["approbo", "inbox", "--list"], false));
+        assert!(offers(&["approbo", "inbox"], true));
+        assert!(!offers(&["approbo", "session", "--list"], true));
+        assert!(!offers(&["approbo", "session", "--list"], false));
+        assert!(offers(&["approbo", "session"], true));
+        assert!(!offers(&["approbo", "session"], false));
+        assert!(offers(&["approbo", "session", "abc"], false));
 
         // Stdin-reading patch/context commands should not prompt on stdin.
-        assert!(!offers(&["verdict", "patch"], true));
-        assert!(!offers(&["verdict", "patch", "-"], true));
-        assert!(offers(&["verdict", "patch", "fix.patch"], true));
+        assert!(!offers(&["approbo", "patch"], true));
+        assert!(!offers(&["approbo", "patch", "-"], true));
+        assert!(offers(&["approbo", "patch", "fix.patch"], true));
         assert!(!offers(
-            &["verdict", "patch", "fix.patch", "--agent-context", "-"],
+            &["approbo", "patch", "fix.patch", "--agent-context", "-"],
             true
         ));
-        assert!(!offers(&["verdict", "--agent-context", "-"], true));
-        assert!(!offers(&["verdict", "show", "--agent-context", "-"], true));
-        assert!(!offers(&["verdict", "pager"], true));
+        assert!(!offers(&["approbo", "--agent-context", "-"], true));
+        assert!(!offers(&["approbo", "show", "--agent-context", "-"], true));
+        assert!(!offers(&["approbo", "pager"], true));
 
         // Normal interactive reviews still offer setup updates.
-        assert!(offers(&["verdict"], true));
-        assert!(offers(&["verdict", "show"], true));
+        assert!(offers(&["approbo"], true));
+        assert!(offers(&["approbo", "show"], true));
     }
 
     #[test]
     fn parse_target_treats_parent_dir_paths_as_paths() {
         for raw in [
             "..",
-            "../nonexistent-verdict-path",
+            "../nonexistent-approbo-path",
             "../../other-repo-nonexistent",
-            "foo/../nonexistent-verdict-path",
+            "foo/../nonexistent-approbo-path",
         ] {
             assert_eq!(
                 parse_target(raw).unwrap(),
@@ -1067,21 +1067,21 @@ mod cli_tests {
 
         // Nonexistent ../ path with --staged is a repository path, not a range conflict.
         let staged =
-            Cli::try_parse_from(["verdict", "--staged", "../nonexistent-verdict-path"]).unwrap();
+            Cli::try_parse_from(["approbo", "--staged", "../nonexistent-approbo-path"]).unwrap();
         assert!(staged.validate().is_ok());
         assert_eq!(
             staged.range_and_path().unwrap(),
-            (None, Some(PathBuf::from("../nonexistent-verdict-path")))
+            (None, Some(PathBuf::from("../nonexistent-approbo-path")))
         );
 
         // Combining a real range with a nonexistent ../ path works cleanly.
         let both =
-            Cli::try_parse_from(["verdict", "main..HEAD", "../nonexistent-verdict-path"]).unwrap();
+            Cli::try_parse_from(["approbo", "main..HEAD", "../nonexistent-approbo-path"]).unwrap();
         assert_eq!(
             both.range_and_path().unwrap(),
             (
                 Some("main..HEAD".into()),
-                Some(PathBuf::from("../nonexistent-verdict-path"))
+                Some(PathBuf::from("../nonexistent-approbo-path"))
             )
         );
 

@@ -3,7 +3,7 @@ title: "Language packs"
 slug: docs/language-packs
 ---
 
-A language pack teaches verdict the conventions of one programming language:
+A language pack teaches approbo the conventions of one programming language:
 how it writes tests, assertions, comments, and function definitions; what
 counts as debug output or an escape hatch; which files are lockfiles or tool
 configs; and which commands run its tests, linters, and builds. Packs power
@@ -25,28 +25,28 @@ and symbol navigation (`Ctrl+P` with `@` and `d` to peek definitions).
 | `php` | `.php`, `.phtml` (excluding `.blade.php`) |
 | `general` | language-agnostic commands, noise, and config files (`make`, `vendor/`, `.gitlab-ci.yml`) |
 
-To add a pack or override a built-in one without rebuilding verdict, put it in
-a [plugin](plugins.md). To contribute a built-in pack to verdict itself, follow
+To add a pack or override a built-in one without rebuilding approbo, put it in
+a [plugin](plugins.md). To contribute a built-in pack to approbo itself, follow
 [Add a language pack](#add-a-language-pack).
 
 ## See what the packs make of something
 
-`verdict pack` lets you test how the packs classify a diff, a shell command, or
+`approbo pack` lets you test how the packs classify a diff, a shell command, or
 command output without opening a review:
 
 ```sh
-verdict pack flags [PATH...]       # list risk flags on unreviewed changes
-verdict pack command cargo test    # prints test, lint, build, or other
-cargo test 2>&1 | verdict pack output   # prints failed or passed
+approbo pack flags [PATH...]       # list risk flags on unreviewed changes
+approbo pack command cargo test    # prints test, lint, build, or other
+cargo test 2>&1 | approbo pack output   # prints failed or passed
 ```
 
-To check many at once, `verdict pack command` with no command reads one per
-line from stdin, and `verdict pack output -z` reads outputs that each end with a
+To check many at once, `approbo pack command` with no command reads one per
+line from stdin, and `approbo pack output -z` reads outputs that each end with a
 NUL byte. Both print one result per line.
 
 ## Add a language pack
 
-This adds a built-in pack to verdict. For a personal pack, create a
+This adds a built-in pack to approbo. For a personal pack, create a
 [plugin](plugins.md) instead.
 
 1. Create `src/packs/<name>.toml`, starting from the closest existing pack
@@ -59,7 +59,7 @@ This adds a built-in pack to verdict. For a personal pack, create a
 
 3. Add test cases in `tests/packs/<name>.toml` (a positive and negative case
    for each pattern, plus `[[command]]` and `[[output]]` cases if applicable).
-   See [`tests/packs/README.md`](https://github.com/ZamboniL/verdict/blob/main/tests/packs/README.md).
+   See [`tests/packs/README.md`](https://github.com/ZamboniL/approbo/blob/main/tests/packs/README.md).
 4. Run the tests:
 
    ```sh
@@ -104,7 +104,7 @@ pattern = '!important\b'
 | `version` | integer | format version; must be `1` |
 | `name` | string | pack name (matches the file name) |
 | `extensions` | strings | file extensions covered, without the dot |
-| `grammars` | strings | grammar names covered (useful for shebang scripts; check with `verdict lang FILE`) |
+| `grammars` | strings | grammar names covered (useful for shebang scripts; check with `approbo lang FILE`) |
 | `exclude` | globs | paths to exclude even if their extension matches (`**/*.blade.php`) |
 | `line_comments` | strings | line-comment prefixes |
 | `doc_comments` | strings | doc-comment prefixes (treated as prose even when they contain code) |
@@ -120,7 +120,7 @@ pattern = '!important\b'
 
 ### `[roles]`
 
-Lists of regular expressions used by verdict's built-in checks:
+Lists of regular expressions used by approbo's built-in checks:
 
 | Key | Matches |
 |---|---|

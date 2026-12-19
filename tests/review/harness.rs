@@ -42,14 +42,14 @@ impl World {
     pub fn new(name: &str) -> World {
         static N: AtomicUsize = AtomicUsize::new(0);
         let root = std::env::temp_dir().join(format!(
-            "verdict-it-{name}-{}-{}",
+            "approbo-it-{name}-{}-{}",
             std::process::id(),
             N.fetch_add(1, Ordering::Relaxed)
         ));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(root.join("repo")).unwrap();
         std::fs::create_dir_all(root.join("home/.config")).unwrap();
-        // Canonical, so paths in transcripts match what verdict resolves.
+        // Canonical, so paths in transcripts match what approbo resolves.
         let root = std::fs::canonicalize(&root).unwrap();
         let w = World {
             repo: root.join("repo"),
@@ -60,7 +60,7 @@ impl World {
         w
     }
 
-    /// Environment shared by git and verdict.
+    /// Environment shared by git and approbo.
     pub fn env(&self, c: &mut Command) {
         c.env("HOME", &self.home)
             .env("XDG_CONFIG_HOME", self.home.join(".config"))
@@ -70,14 +70,14 @@ impl World {
             .env("GIT_AUTHOR_EMAIL", "t@t")
             .env("GIT_COMMITTER_NAME", "t")
             .env("GIT_COMMITTER_EMAIL", "t@t")
-            .env("VERDICT_WATCH_MS", "50")
-            .env_remove("VERDICT_DISABLE")
-            .env_remove("VERDICT_INBOX")
-            .env_remove("VERDICT_UI")
+            .env("APPROBO_WATCH_MS", "50")
+            .env_remove("APPROBO_DISABLE")
+            .env_remove("APPROBO_INBOX")
+            .env_remove("APPROBO_UI")
             .env_remove("CLAUDECODE")
             .env_remove("CLAUDE_CODE_SESSION_ID")
             .env_remove("CODEX_THREAD_ID")
-            .env_remove("VERDICT_SESSION")
+            .env_remove("APPROBO_SESSION")
             .env_remove("TMUX");
         for var in GIT_OVERRIDE_ENV_VARS {
             c.env_remove(var);
@@ -130,14 +130,14 @@ impl World {
     fn empty(name: &str) -> World {
         static N: AtomicUsize = AtomicUsize::new(0);
         let root = std::env::temp_dir().join(format!(
-            "verdict-it-{name}-{}-{}",
+            "approbo-it-{name}-{}-{}",
             std::process::id(),
             N.fetch_add(1, Ordering::Relaxed)
         ));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(root.join("repo")).unwrap();
         std::fs::create_dir_all(root.join("home/.config")).unwrap();
-        // Canonical, so paths in transcripts match what verdict resolves.
+        // Canonical, so paths in transcripts match what approbo resolves.
         let root = std::fs::canonicalize(&root).unwrap();
         World {
             repo: root.join("repo"),
@@ -146,22 +146,22 @@ impl World {
         }
     }
 
-    pub fn verdict(&self, args: &[&str]) -> Command {
-        let mut c = Command::new(env!("CARGO_BIN_EXE_verdict"));
+    pub fn approbo(&self, args: &[&str]) -> Command {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_approbo"));
         c.args(args).current_dir(&self.repo);
         self.env(&mut c);
         c
     }
 
-    /// Start a scripted review of `verdict ARGS`.
+    /// Start a scripted review of `approbo ARGS`.
     pub fn review(&self, args: &[&str]) -> Review {
-        Review::start(self, self.verdict(args), None)
+        Review::start(self, self.approbo(args), None)
     }
 
-    /// Run `verdict ARGS` expecting no review to open.
-    pub fn verdict_quiet(&self, args: &[&str]) -> Output {
+    /// Run `approbo ARGS` expecting no review to open.
+    pub fn approbo_quiet(&self, args: &[&str]) -> Output {
         let mut r = self.review(args);
-        assert!(r.open().is_none(), "a review opened for verdict {args:?}");
+        assert!(r.open().is_none(), "a review opened for approbo {args:?}");
         r.finish()
     }
 }
@@ -180,7 +180,7 @@ impl Drop for World {
 fn template() -> &'static World {
     static TEMPLATE: OnceLock<World> = OnceLock::new();
     TEMPLATE.get_or_init(|| {
-        let root = std::env::temp_dir().join(format!("verdict-it-template-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("approbo-it-template-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let w = World {
             repo: root.join("repo"),
@@ -218,7 +218,7 @@ fn committed_template(files: &[(&str, &str)]) -> PathBuf {
     }
     static N: AtomicUsize = AtomicUsize::new(0);
     let root = std::env::temp_dir().join(format!(
-        "verdict-it-tpl-{}-{}",
+        "approbo-it-tpl-{}-{}",
         std::process::id(),
         N.fetch_add(1, Ordering::Relaxed)
     ));
@@ -300,7 +300,7 @@ impl Review {
             .join(format!("script-{}", N.fetch_add(1, Ordering::Relaxed)));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("commands"), "").unwrap();
-        c.env("VERDICT_SCRIPT", &dir)
+        c.env("APPROBO_SCRIPT", &dir)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -331,7 +331,7 @@ impl Review {
         )
     }
 
-    /// The next state the review shows, or `None` if verdict exits first.
+    /// The next state the review shows, or `None` if approbo exits first.
     pub fn next(&mut self) -> Option<Value> {
         let v = self.next_any()?;
         if v["event"] == "error" {
@@ -349,12 +349,12 @@ impl Review {
     fn exit_summary(&self) -> String {
         match &self.out {
             Some(out) => format!(
-                "verdict exited ({}): stdout={} stderr={}",
+                "approbo exited ({}): stdout={} stderr={}",
                 out.status,
                 String::from_utf8_lossy(&out.stdout),
                 String::from_utf8_lossy(&out.stderr),
             ),
-            None => "verdict exited".to_string(),
+            None => "approbo exited".to_string(),
         }
     }
 
@@ -392,7 +392,7 @@ impl Review {
         }
     }
 
-    /// The review as it opens, or `None` when verdict decides there's nothing to
+    /// The review as it opens, or `None` when approbo decides there's nothing to
     /// review.
     pub fn open(&mut self) -> Option<Shown> {
         let v = self.next()?;
@@ -454,7 +454,7 @@ impl Review {
         self.expect("closed");
     }
 
-    /// Wait for verdict to exit, and return its output.
+    /// Wait for approbo to exit, and return its output.
     pub fn finish(&mut self) -> Output {
         if let Some(child) = self.child.take() {
             self.out = Some(child.wait_with_output().unwrap());
@@ -462,7 +462,7 @@ impl Review {
         let out = self.out.take().expect("finished once");
         assert!(
             out.status.success(),
-            "verdict failed: {}",
+            "approbo failed: {}",
             String::from_utf8_lossy(&out.stderr)
         );
         out
@@ -563,7 +563,7 @@ pub struct Agent<'a> {
     pub w: &'a World,
     pub id: String,
     pub transcript: PathBuf,
-    /// The agent pack its hooks run with: `verdict hook --agent PACK`.
+    /// The agent pack its hooks run with: `approbo hook --agent PACK`.
     pub pack: Option<&'static str>,
 }
 
@@ -579,7 +579,7 @@ impl<'a> Agent<'a> {
         }
     }
 
-    /// An agent whose hooks run `verdict hook --agent PACK`, for a pack that reads
+    /// An agent whose hooks run `approbo hook --agent PACK`, for a pack that reads
     /// the same hook input as Claude Code's.
     pub fn with_pack(w: &'a World, id: &str, pack: &'static str) -> Agent<'a> {
         Agent {
@@ -588,11 +588,11 @@ impl<'a> Agent<'a> {
         }
     }
 
-    /// `verdict hook`, with this agent's pack.
+    /// `approbo hook`, with this agent's pack.
     fn hook_command(&self) -> Command {
         match self.pack {
-            Some(p) => self.w.verdict(&["hook", "--agent", p]),
-            None => self.w.verdict(&["hook"]),
+            Some(p) => self.w.approbo(&["hook", "--agent", p]),
+            None => self.w.approbo(&["hook"]),
         }
     }
 
@@ -688,7 +688,7 @@ impl<'a> Agent<'a> {
         Review::start(self.w, self.hook_command(), Some(input))
     }
 
-    /// The Stop hook's verdict on the turn: `Some(reason)` sends the agent back to
+    /// The Stop hook's approbo on the turn: `Some(reason)` sends the agent back to
     /// work, `None` lets it stop.
     pub fn blocked(out: &Output) -> Option<String> {
         let text = String::from_utf8_lossy(&out.stdout);
@@ -772,14 +772,14 @@ mod tests {
     }
 
     #[test]
-    fn world_env_strips_verdict_inbox_and_git_overrides() {
+    fn world_env_strips_approbo_inbox_and_git_overrides() {
         let w = World::new("world-env-strip");
         let mut cmd = Command::new("git");
         w.env(&mut cmd);
         assert!(
             cmd.get_envs()
-                .any(|(k, v)| k == "VERDICT_INBOX" && v.is_none()),
-            "VERDICT_INBOX should be stripped by World::env"
+                .any(|(k, v)| k == "APPROBO_INBOX" && v.is_none()),
+            "APPROBO_INBOX should be stripped by World::env"
         );
         for &var in GIT_OVERRIDE_ENV_VARS {
             assert!(
@@ -814,7 +814,7 @@ mod tests {
         let big_payload = "x".repeat(256 * 1024);
         let err = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             run_hook_cmd(
-                w.verdict(&["hook", "--bogus-flag-for-test"]),
+                w.approbo(&["hook", "--bogus-flag-for-test"]),
                 &big_payload,
                 "Stop",
             );

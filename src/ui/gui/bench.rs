@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Bench mode for the window (`VERDICT_BENCH`, see `crate::perf`).
+//! Bench mode for the window (`APPROBO_BENCH`, see `crate::perf`).
 //!
 //! The window repaints continuously with vsync off, so the time between two frames
 //! is what the frame cost: the app's update, tessellation and painting. One step of
@@ -87,7 +87,7 @@ impl Bench {
             .map(|(phase, name)| step(name).map(|s| (phase, s)))
             .collect::<Result<_, _>>()
             .unwrap_or_else(|e| {
-                eprintln!("verdict: {e}");
+                eprintln!("approbo: {e}");
                 std::process::exit(2);
             });
         Some(Bench {

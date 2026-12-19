@@ -124,7 +124,7 @@ approve = "y"
 reject = ["n", "N"]
 ```
 
-Run `verdict keys` to list every action's name and its keys now. Rebound ones
+Run `approbo keys` to list every action's name and its keys now. Rebound ones
 are marked `*`:
 
 ```

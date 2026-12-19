@@ -64,7 +64,7 @@ saved reasons, or `Ctrl+O` to write the note in your external editor. Press
 You can customize the saved reasons with `reasons` in
 [`[review]`](configuration.md#review).
 
-verdict never edits files on disk for you. When you want a change, reject the hunk, comment on what needs work, or press `E` to suggest an edit so verdict sends a clean unified diff block back to the agent.
+approbo never edits files on disk for you. When you want a change, reject the hunk, comment on what needs work, or press `E` to suggest an edit so approbo sends a clean unified diff block back to the agent.
 
 ## Working on lines and suggesting edits
 
@@ -74,9 +74,9 @@ verdict never edits files on disk for you. When you want a change, reject the hu
 3. Press `a` to approve those lines, `r` to reject them (and explain why), `x` to clear their decision, `c` or `Enter` to comment, or `E` to draft a suggested edit scoped to those lines.
 4. Press `Esc` to leave line mode.
 
-When only some lines in a hunk are approved, only those approved lines fold into verdict's baseline on submit, while rejected or undecided lines stay in the next review. In split view, deciding a paired row updates both the old and new side of that edit together.
+When only some lines in a hunk are approved, only those approved lines fold into approbo's baseline on submit, while rejected or undecided lines stay in the next review. In split view, deciding a paired row updates both the old and new side of that edit together.
 
-When you press `E` (in either hunk view or line mode), verdict opens an inline editor prefilled with the new-side code without touching the working tree or git. Saving attaches a `Suggested edit` diff card under the hunk and emits a `**Suggested edit:**` diff block in the feedback. In the terminal, press `Ctrl+D` or `F2` to save, `Ctrl+O` to edit in `$EDITOR`, `Ctrl+R` to reset, or `Esc` to cancel.
+When you press `E` (in either hunk view or line mode), approbo opens an inline editor prefilled with the new-side code without touching the working tree or git. Saving attaches a `Suggested edit` diff card under the hunk and emits a `**Suggested edit:**` diff block in the feedback. In the terminal, press `Ctrl+D` or `F2` to save, `Ctrl+O` to edit in `$EDITOR`, `Ctrl+R` to reset, or `Esc` to cancel.
 
 Commenting on a line marks an undecided hunk as commented, while keeping an approved hunk approved.
 
@@ -114,7 +114,7 @@ general message that isn't tied to a single hunk. It appears at the top of the
 feedback.
 
 Press `!` to promote the selected hunk's note into a project rule (or click
-**+ Add rule** in the feedback drawer). When you submit, verdict asks the agent
+**+ Add rule** in the feedback drawer). When you submit, approbo asks the agent
 to add the rule to `CLAUDE.md` under `## Review rules` and follow it from then
 on. Set `rules_file` in [`[review]`](configuration.md#review) to use a
 different file, such as `AGENTS.md`.
@@ -124,10 +124,10 @@ different file, such as `AGENTS.md`.
 Press `o` (or check **Commit after** in the window) to ask the agent to commit
 the work when you submit. Press `o` again to cancel the request.
 
-In a Claude Code session review (from the hook or `verdict session`), the agent
-commits through `verdict hook --commit`:
+In a Claude Code session review (from the hook or `approbo session`), the agent
+commits through `approbo hook --commit`:
 
-- If there's no other feedback, the agent runs `verdict hook --commit`, which
+- If there's no other feedback, the agent runs `approbo hook --commit`, which
   commits every file that session changed since its last commit (including
   files approved in earlier reviews) while leaving your own edits and other
   sessions untouched.
@@ -135,7 +135,7 @@ commits through `verdict hook --commit`:
   next review starts with the commit request still checked, so approving the
   fixes is all it takes (press `o` if you change your mind).
 
-In a manual `verdict` review, the feedback asks the agent to address any notes
+In a manual `approbo` review, the feedback asks the agent to address any notes
 first and then commit with git.
 
 Set [`commit_when_approved`](configuration.md#commit_when_approved) to `true`

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! `verdict` run by hand: what it shows, and what submitting records.
+//! `approbo` run by hand: what it shows, and what submitting records.
 
 use crate::harness::*;
 
@@ -32,7 +32,7 @@ fn plain_shows_edits_new_and_deleted_files_with_their_content() {
 #[test]
 fn plain_with_nothing_changed_opens_nothing() {
     let w = World::with("plain-empty", &[("a.txt", "one\n")]);
-    let out = w.verdict_quiet(&[]);
+    let out = w.approbo_quiet(&[]);
     assert!(String::from_utf8_lossy(&out.stderr).contains("no unreviewed changes"));
 }
 
@@ -50,7 +50,7 @@ fn ignored_files_and_unchanged_touches_are_left_out() {
         .unwrap();
     f.set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(5))
         .unwrap();
-    w.verdict_quiet(&[]);
+    w.approbo_quiet(&[]);
 }
 
 #[test]
@@ -86,7 +86,7 @@ fn a_later_edit_to_an_approved_file_shows_only_the_new_change() {
     r.approve_all();
     r.submit();
     r.finish();
-    w.verdict_quiet(&[]);
+    w.approbo_quiet(&[]);
 
     w.write("a.txt", "one\ntwo\nthree\n");
     w.write("new.txt", &ten_with(&[(5, "five")]));
@@ -136,7 +136,7 @@ fn staged_changes_stay_until_reviewed_and_commits_leave() {
     r.approve_all();
     r.submit();
     r.finish();
-    w.verdict_quiet(&[]);
+    w.approbo_quiet(&[]);
 }
 
 #[test]
@@ -176,7 +176,7 @@ fn renames_show_as_one_file_and_approving_takes_the_move() {
     r.approve_all();
     r.submit();
     r.finish();
-    w.verdict_quiet(&[]);
+    w.approbo_quiet(&[]);
 }
 
 #[test]
@@ -190,7 +190,7 @@ fn binary_files_show_as_one_hunk() {
     r.approve_all();
     r.submit();
     r.finish();
-    w.verdict_quiet(&[]);
+    w.approbo_quiet(&[]);
 }
 
 #[test]
@@ -241,7 +241,7 @@ fn switching_branches_shows_only_the_carried_edits() {
     w.write("c.txt", "c\n");
     w.commit_all("on side");
     w.git(&["checkout", "-q", "main"]);
-    w.verdict_quiet(&[]);
+    w.approbo_quiet(&[]);
     w.write("b.txt", "b edited\n");
     // side has main in its history: only the branch name tells a switch apart.
     w.git(&["checkout", "-q", "side"]);
@@ -268,12 +268,12 @@ fn a_hard_reset_to_another_commit_leaves_nothing_behind() {
     // Back to before the commit: the base follows, and the approval goes too.
     w.git(&["reset", "-q", "--hard", "HEAD~1"]);
     w.remove("b.txt");
-    w.verdict_quiet(&[]);
+    w.approbo_quiet(&[]);
 }
 
 #[test]
 fn a_hard_reset_in_place_shows_the_approved_change_undone() {
-    // HEAD doesn't move, so verdict can't tell this from the agent undoing
+    // HEAD doesn't move, so approbo can't tell this from the agent undoing
     // approved work, which is worth seeing.
     let w = World::with("plain-reset-here", &[("a.txt", "one\n")]);
     w.write("a.txt", "one\ntwo\n");
@@ -303,7 +303,7 @@ fn feedback_is_saved_and_printed() {
     let msg = r.submit().unwrap();
     let out = r.finish();
     assert_eq!(String::from_utf8_lossy(&out.stdout), msg);
-    let saved = std::fs::read_to_string(w.repo.join(".git/verdict-feedback.md")).unwrap();
+    let saved = std::fs::read_to_string(w.repo.join(".git/approbo-feedback.md")).unwrap();
     assert_eq!(saved, msg);
     assert!(msg.contains("why two?"));
 }
@@ -326,7 +326,7 @@ fn empty_files_created_or_deleted_are_reviewed() {
     r.approve_all();
     r.submit();
     r.finish();
-    w.verdict_quiet(&[]);
+    w.approbo_quiet(&[]);
 }
 
 #[test]
@@ -341,7 +341,7 @@ fn emptying_a_file_shows_every_line_removed() {
     r.approve_all();
     r.submit();
     r.finish();
-    w.verdict_quiet(&[]);
+    w.approbo_quiet(&[]);
 }
 
 #[test]
@@ -358,7 +358,7 @@ fn a_missing_final_newline_is_a_change_and_approves_cleanly() {
     r.approve_all();
     r.submit();
     r.finish();
-    w.verdict_quiet(&[]);
+    w.approbo_quiet(&[]);
 }
 
 #[test]
@@ -382,7 +382,7 @@ fn partial_approval_keeps_a_file_without_a_final_newline_intact() {
     r.approve_all();
     r.submit();
     r.finish();
-    w.verdict_quiet(&[]);
+    w.approbo_quiet(&[]);
 }
 
 #[test]
@@ -395,7 +395,7 @@ fn crlf_files_show_only_the_edited_line() {
     r.approve_all();
     r.submit();
     r.finish();
-    w.verdict_quiet(&[]);
+    w.approbo_quiet(&[]);
     // Switching the line endings alone is a change to review.
     w.write("a.txt", "one\nTWO\nthree\n");
     let mut r = w.review(&[]);
@@ -431,7 +431,7 @@ fn paths_with_spaces_unicode_and_quotes_are_reviewed() {
     r.approve_all();
     r.submit();
     r.finish();
-    w.verdict_quiet(&[]);
+    w.approbo_quiet(&[]);
 }
 
 #[test]
@@ -452,7 +452,7 @@ fn works_before_the_first_commit() {
     r.finish();
     // The first commit holds both files, so nothing is left to review.
     w.commit_all("first");
-    w.verdict_quiet(&[]);
+    w.approbo_quiet(&[]);
 }
 
 #[cfg(unix)]
@@ -468,7 +468,7 @@ fn making_a_file_executable_is_a_change() {
     r.approve_all();
     r.submit();
     r.finish();
-    w.verdict_quiet(&[]);
+    w.approbo_quiet(&[]);
 }
 
 #[cfg(unix)]
@@ -484,7 +484,7 @@ fn a_new_executable_file_approves_cleanly() {
     r.approve_all();
     r.submit();
     r.finish();
-    w.verdict_quiet(&[]);
+    w.approbo_quiet(&[]);
 }
 
 #[cfg(unix)]
@@ -508,7 +508,7 @@ fn replacing_a_file_with_a_symlink_is_not_hidden() {
     r.approve_all();
     r.submit();
     r.finish();
-    w.verdict_quiet(&[]);
+    w.approbo_quiet(&[]);
     // Pointing the link somewhere else is a change.
     w.remove("conf.txt");
     std::os::unix::fs::symlink("other.txt", w.repo.join("conf.txt")).unwrap();
@@ -546,7 +546,7 @@ fn a_rejected_mode_change_stays_and_the_content_can_still_be_approved() {
     r.finish();
     // Undoing the mode change leaves nothing.
     std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o644)).unwrap();
-    w.verdict_quiet(&[]);
+    w.approbo_quiet(&[]);
 }
 
 #[cfg(unix)]
@@ -577,7 +577,7 @@ fn a_file_replaced_by_a_directory_shows_both() {
     r.approve_all();
     r.submit();
     r.finish();
-    w.verdict_quiet(&[]);
+    w.approbo_quiet(&[]);
 }
 
 #[test]
@@ -619,7 +619,7 @@ fn an_approved_new_file_deleted_later_shows_the_deletion() {
     r.approve_all();
     r.submit();
     r.finish();
-    w.verdict_quiet(&[]);
+    w.approbo_quiet(&[]);
 }
 
 #[test]
@@ -702,8 +702,8 @@ fn rejecting_everything_records_nothing_and_shows_it_all_again() {
     assert!(msg.contains("a.txt"), "{msg}");
     r.finish();
     assert!(
-        !w.repo.join(".git/verdict/approved.json").exists()
-            || w.read(".git/verdict/approved.json").trim() == "{}"
+        !w.repo.join(".git/approbo/approved.json").exists()
+            || w.read(".git/approbo/approved.json").trim() == "{}"
     );
     let mut r = w.review(&[]);
     let s = r.open().unwrap();
@@ -746,7 +746,7 @@ fn a_general_note_alone_is_sent() {
     let msg = r.submit().expect("the general note is feedback");
     assert!(msg.contains("also update the changelog"), "{msg}");
     r.finish();
-    w.verdict_quiet(&[]);
+    w.approbo_quiet(&[]);
 }
 
 #[test]
@@ -801,14 +801,14 @@ fn a_pathspec_is_relative_to_the_current_directory() {
     w.write("src/a.rs", "a2\n");
     w.write("docs/b.md", "b2\n");
     w.write("top.txt", "t2\n");
-    let mut c = w.verdict(&["--", "."]);
+    let mut c = w.approbo(&["--", "."]);
     c.current_dir(w.repo.join("src"));
     let mut r = Review::start(&w, c, None);
     assert_eq!(r.open().unwrap().files(), ["src/a.rs"]);
     r.quit();
     r.finish();
     // Without a pathspec, a subdirectory still reviews the whole repository.
-    let mut c = w.verdict(&[]);
+    let mut c = w.approbo(&[]);
     c.current_dir(w.repo.join("docs"));
     let mut r = Review::start(&w, c, None);
     assert_eq!(
@@ -879,8 +879,8 @@ fn corrupt_state_files_never_hide_changes() {
     r.approve("a.txt", 0);
     r.submit();
     r.finish();
-    w.write(".git/verdict/approved.json", "{ not json");
-    w.write(".git/verdict/base.json", "\0\0garbage");
+    w.write(".git/approbo/approved.json", "{ not json");
+    w.write(".git/approbo/base.json", "\0\0garbage");
     let mut r = w.review(&[]);
     let s = r
         .open()
@@ -890,7 +890,7 @@ fn corrupt_state_files_never_hide_changes() {
     r.approve_all();
     r.submit();
     r.finish();
-    w.verdict_quiet(&[]);
+    w.approbo_quiet(&[]);
 }
 
 #[test]
@@ -903,7 +903,7 @@ fn a_linked_worktree_has_a_review_of_its_own() {
     w.git(&["worktree", "add", "-q", "-b", "wt", arg]);
     std::fs::write(wt.join("a.txt"), "a in wt\n").unwrap();
     w.write("a.txt", "a in main\n");
-    let mut c = w.verdict(&[]);
+    let mut c = w.approbo(&[]);
     c.current_dir(&wt);
     let mut r = Review::start(&w, c, None);
     let s = r.open().unwrap();
@@ -930,7 +930,7 @@ fn an_edited_binary_file_shows_again_after_approval() {
     r.approve_all();
     r.submit();
     r.finish();
-    w.verdict_quiet(&[]);
+    w.approbo_quiet(&[]);
     std::fs::write(w.repo.join("img.bin"), [0u8, 1, 2, 5]).unwrap();
     let mut r = w.review(&[]);
     assert_eq!(r.open().unwrap().files(), ["img.bin"]);
@@ -958,7 +958,7 @@ fn base_outside_pr_is_an_error() {
     w.write("a.txt", "b\n");
     let mut r = w.review(&["--base", "main"]);
     assert!(r.open().is_none(), "--base was ignored: a review opened");
-    let out = r.out.take().expect("verdict exited");
+    let out = r.out.take().expect("approbo exited");
     assert!(!out.status.success(), "--base was ignored");
     assert!(String::from_utf8_lossy(&out.stderr).contains("--base"));
 }
@@ -966,7 +966,7 @@ fn base_outside_pr_is_an_error() {
 #[test]
 fn a_bare_review_shows_git_diff_head_and_reset_forgets_approvals() {
     let w = World::with("plain-reset", &[("a.txt", "one\n"), ("b.txt", "b\n")]);
-    w.verdict_quiet(&[]);
+    w.approbo_quiet(&[]);
     w.write("a.txt", "committed\n");
     w.commit_all("c2");
     w.write("b.txt", "uncommitted\n");
@@ -977,9 +977,9 @@ fn a_bare_review_shows_git_diff_head_and_reset_forgets_approvals() {
     r.approve_all();
     r.submit();
     r.finish();
-    w.verdict_quiet(&[]);
-    // `verdict reset` forgets the approval, so b.txt shows again.
-    let out = w.verdict(&["reset"]).output().unwrap();
+    w.approbo_quiet(&[]);
+    // `approbo reset` forgets the approval, so b.txt shows again.
+    let out = w.approbo(&["reset"]).output().unwrap();
     assert!(out.status.success(), "{out:?}");
     assert!(String::from_utf8_lossy(&out.stdout).contains("1 file"));
     let mut r = w.review(&[]);
@@ -1008,7 +1008,7 @@ fn hook_turn_does_not_mutate_manual_base() {
     r.approve_all();
     r.submit();
     r.finish();
-    // Manual `verdict` is completely separate from hook approvals, so `b.txt` is
+    // Manual `approbo` is completely separate from hook approvals, so `b.txt` is
     // still an uncommitted file in the working tree.
     let mut r = w.review(&[]);
     let s = r.open().unwrap();

@@ -40,10 +40,10 @@ fn x11() -> bool {
 ///
 /// This matters on WSLg, which offers both and sets no session type: there it picks
 /// X11, which avoids a WSLg compositor crash when a Wayland window is resized.
-/// `VERDICT_GUI_BACKEND=wayland|x11` overrides.
+/// `APPROBO_GUI_BACKEND=wayland|x11` overrides.
 #[cfg(target_os = "linux")]
 fn prefer_x11() -> bool {
-    match std::env::var("VERDICT_GUI_BACKEND").as_deref() {
+    match std::env::var("APPROBO_GUI_BACKEND").as_deref() {
         Ok("x11") => return true,
         Ok("wayland") => return false,
         _ => {}
@@ -63,7 +63,7 @@ fn prefer_x11() -> bool {
         return true;
     }
     eprintln!(
-        "verdict: using Wayland because libxkbcommon-x11 isn't installed. On WSLg, \
+        "approbo: using Wayland because libxkbcommon-x11 isn't installed. On WSLg, \
          resizing a Wayland window can crash the compositor: install libxkbcommon-x11-0."
     );
     false

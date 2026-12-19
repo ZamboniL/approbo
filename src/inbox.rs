@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Multi-session inbox: discover pending agent turns across all repositories,
-//! route `verdict hook` Stop events into a running inbox window via atomic files
+//! route `approbo hook` Stop events into a running inbox window via atomic files
 //! under `<config_dir>/inbox/`, and switch or auto-advance between sessions.
 
 use crate::config;
@@ -46,7 +46,7 @@ fn launch_lock_path() -> PathBuf {
     inbox_dir().join("launch.lock")
 }
 
-/// Result of attempting to route a `verdict hook` Stop event into the inbox.
+/// Result of attempting to route a `approbo hook` Stop event into the inbox.
 #[derive(Debug)]
 pub enum RouteResult {
     /// The reviewer submitted a decision in the inbox.
@@ -130,7 +130,7 @@ fn wait_for_running(timeout: Duration) -> bool {
     is_running()
 }
 
-/// Ensure a single-instance `verdict inbox` is running (spawning a detached GUI
+/// Ensure a single-instance `approbo inbox` is running (spawning a detached GUI
 /// window on demand when `can_spawn_gui` is true) and route `req` into it.
 pub fn ensure_running_and_route(req: &InboxRequest, can_spawn_gui: bool) -> RouteResult {
     if !is_running() {
@@ -238,7 +238,7 @@ struct ActiveLease {
     updated: u64,
 }
 
-/// RAII lease advertising a running `verdict inbox` process to hooks.
+/// RAII lease advertising a running `approbo inbox` process to hooks.
 pub struct InboxLease {
     path: PathBuf,
     pid: u32,
@@ -308,7 +308,7 @@ impl Drop for InboxLease {
     }
 }
 
-/// True when a `verdict inbox` instance is currently alive and heartbeating.
+/// True when a `approbo inbox` instance is currently alive and heartbeating.
 pub fn is_running() -> bool {
     is_running_at(&active_path())
 }
@@ -323,7 +323,7 @@ fn is_running_at(path: &Path) -> bool {
     now_secs().saturating_sub(cur.updated) <= LEASE_STALE_SECS && process_alive(cur.pid)
 }
 
-/// Payload written by a `verdict hook` Stop process when routing into the inbox.
+/// Payload written by a `approbo hook` Stop process when routing into the inbox.
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct InboxRequest {
     pub id: String,
@@ -335,7 +335,7 @@ pub struct InboxRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn_to: Option<u64>,
     pub created: u64,
-    /// PID of the waiting `verdict hook` Stop process, used to detect orphaned
+    /// PID of the waiting `approbo hook` Stop process, used to detect orphaned
     /// request files when a hook is terminated externally.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pid: Option<u32>,
@@ -344,7 +344,7 @@ pub struct InboxRequest {
     pub heartbeat: Option<u64>,
 }
 
-/// Reply written by `verdict inbox` when the reviewer submits a waiting hook session.
+/// Reply written by `approbo inbox` when the reviewer submits a waiting hook session.
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct InboxResponse {
     pub submitted: bool,
@@ -369,7 +369,7 @@ fn request_is_live(req: &InboxRequest) -> bool {
     now_secs().saturating_sub(last) <= LEASE_STALE_SECS
 }
 
-/// Hand a Stop-hook review to a running `verdict inbox` and wait for its decision.
+/// Hand a Stop-hook review to a running `approbo inbox` and wait for its decision.
 /// Returns `RouteResult::Unavailable` if no inbox is running or writing the request
 /// fails before handoff, and `RouteResult::ClosedBeforeSubmit` if the inbox closes
 /// after accepting the request.
@@ -466,7 +466,7 @@ pub struct InboxItem {
     pub files: usize,
     pub pending_hunks: usize,
     pub high_flags: usize,
-    /// True when a live `verdict hook` Stop process is waiting on this review.
+    /// True when a live `approbo hook` Stop process is waiting on this review.
     pub waiting_hook: bool,
     pub updated_at: u64,
 }
@@ -862,7 +862,7 @@ impl Inbox {
     }
 
     /// Dismiss and remove session `id` from the inbox without touching any repo files.
-    /// If a live `verdict hook` Stop process is waiting on it, unblock the hook cleanly.
+    /// If a live `approbo hook` Stop process is waiting on it, unblock the hook cleanly.
     /// Returns `(status_notice, switch_target)` where `switch_target` is `Some(next)`
     /// only when the removed session was the currently active one.
     #[cfg_attr(not(feature = "gui"), allow(dead_code))]
@@ -895,7 +895,7 @@ impl Inbox {
         (notice, switch)
     }
 
-    /// Format pending inbox items as a plain-text table for `verdict inbox --list`.
+    /// Format pending inbox items as a plain-text table for `approbo inbox --list`.
     pub fn format_table(items: &[InboxItem]) -> String {
         if items.is_empty() {
             return "No pending sessions.\n".into();
@@ -1039,9 +1039,9 @@ mod tests {
         let items = vec![InboxItem {
             id: "sess-12345678".into(),
             short_id: "sess-123".into(),
-            repo_name: "verdict".into(),
-            repo_root: PathBuf::from("/tmp/verdict"),
-            repos: vec![PathBuf::from("/tmp/verdict")],
+            repo_name: "approbo".into(),
+            repo_root: PathBuf::from("/tmp/approbo"),
+            repos: vec![PathBuf::from("/tmp/approbo")],
             agent: "claude".into(),
             summary: "Fix token bucket".into(),
             files: 2,
@@ -1051,7 +1051,7 @@ mod tests {
             updated_at: now_secs(),
         }];
         let t = Inbox::format_table(&items);
-        assert!(t.contains("verdict"), "{t}");
+        assert!(t.contains("approbo"), "{t}");
         assert!(t.contains("claude"), "{t}");
         assert!(t.contains("Fix token bucket"), "{t}");
         assert!(t.contains('●'), "{t}");
@@ -1065,9 +1065,9 @@ mod tests {
             items: vec![InboxItem {
                 id: "sess-a".into(),
                 short_id: "sess-a".into(),
-                repo_name: "verdict".into(),
-                repo_root: PathBuf::from("/tmp/verdict"),
-                repos: vec![PathBuf::from("/tmp/verdict")],
+                repo_name: "approbo".into(),
+                repo_root: PathBuf::from("/tmp/approbo"),
+                repos: vec![PathBuf::from("/tmp/approbo")],
                 agent: "claude".into(),
                 summary: "Work".into(),
                 files: 1,
@@ -1092,8 +1092,8 @@ mod tests {
     fn format_repo_names_handles_single_and_multi_repo() {
         let fb = Path::new("/tmp/fallback");
         assert_eq!(
-            format_repo_names(&[PathBuf::from("/work/verdict")], fb),
-            "verdict"
+            format_repo_names(&[PathBuf::from("/work/approbo")], fb),
+            "approbo"
         );
         assert_eq!(
             format_repo_names(
