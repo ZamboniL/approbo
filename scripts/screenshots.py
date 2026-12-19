@@ -11,6 +11,7 @@ use throughout:
     loop        docs/loop.gif                               the whole loop: the agent
                                                             stops, you reject a hunk,
                                                             it fixes it, you review again
+    hero        site/src/assets/hero-workbench.png            the landing page's picture on phones
     agent-notes site/src/content/docs/images/agent-notes.png  an agent's turn, with its notes
     split       site/src/content/docs/images/split.png        the same turn in split view
     turn        site/src/content/docs/images/turn.png         the same turn's Turn tab
@@ -33,12 +34,14 @@ import uuid
 
 CHECKOUT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 IMAGES = os.path.join(CHECKOUT, "site", "src", "content", "docs", "images")
+ASSETS = os.path.join(CHECKOUT, "site", "src", "assets")
 BIN = os.environ.get("APPROBO_BIN", "approbo")
 
 REASON = "Remove the debug println, use the tracing crate if you need logs here."
 REJECT = f'A r "{REASON}" Escape'
 # name -> (where it goes, the keys it presses in the agent's turn)
 SHOTS = {
+    "hero": (os.path.join(ASSETS, "hero-workbench.png"), REJECT),
     "agent-notes": (os.path.join(IMAGES, "agent-notes.png"), REJECT),
     "split": (os.path.join(IMAGES, "split.png"), "s j"),
     "turn": (os.path.join(IMAGES, "turn.png"), REJECT + " t"),
@@ -254,8 +257,9 @@ def session_scene(root):
 LOOP_GIF = os.path.join(CHECKOUT, "docs", "loop.gif")
 LOOP_FIX_NOTE = "Logs through tracing now, at debug level, so it stays quiet by default"
 LOOP_WIDTH = 960
-# Graphite, the window's dark theme, so the cards and the window look like one piece.
-INK = {"bg": "0x16171b", "text": "0xd7d9de", "dim": "0x80848e", "accent": "0x8ab4f8",
+# The window's colors under the default dark-plus theme (its editor background,
+# text and muted text), so the cards and the window look like one piece.
+INK = {"bg": "0x1e1e1e", "text": "0xd4d4d4", "dim": "0x8f8f8f", "accent": "0x8ab4f8",
        "bad": "0xe8806f"}
 
 

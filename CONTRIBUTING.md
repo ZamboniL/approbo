@@ -467,8 +467,9 @@ recorder, like the one behind `docs/tui-demo.svg`.
 
 ### Regenerating the README and docs screenshots
 
-`scripts/screenshots.py` retakes the README's `docs/loop.gif` and the pictures
-in `site/src/content/docs/images/` (all but `tui-demo.svg`). Run it from
+`scripts/screenshots.py` retakes the README's `docs/loop.gif`, the landing
+page's `site/src/assets/hero-workbench.png` and the pictures in
+`site/src/content/docs/images/` (all but `tui-demo.svg`). Run it from
 anywhere, with the `approbo` you want to picture on your `PATH` (for example
 after `cargo install --path .`), or point `APPROBO_BIN` at another build. The
 GIF also needs `ffmpeg`:
@@ -478,7 +479,7 @@ python3 scripts/screenshots.py              # all of them
 python3 scripts/screenshots.py turn split   # just these
 ```
 
-The names are `loop` (the README's GIF), `agent-notes`, `split` and `turn`.
+The names are `loop` (the README's GIF), `hero`, `agent-notes`, `split` and `turn`.
 
 Each picture reviews the same small change to a repository named `ratelimit`,
 the example used throughout the docs: a `tracing` dependency, a debug `println`
