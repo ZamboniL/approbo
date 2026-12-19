@@ -60,7 +60,8 @@ pub struct Settings {
     pub reasons: Vec<String>,
     /// `[languages]`: file glob -> language name associations.
     pub languages: Vec<(String, String)>,
-    /// `[update] check`: check GitHub Releases for updates and show notifications.
+    /// `[update] check`: check for updates (GitHub Releases, or crates.io for a
+    /// `cargo install`) and show notifications.
     pub update_check: bool,
     /// `[keys]`: action name -> the keys that replace its defaults, by name.
     pub keys: Vec<(String, Vec<String>)>,

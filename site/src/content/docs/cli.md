@@ -434,7 +434,10 @@ approbo update [--check]
 ```
 
 Checks GitHub Releases for a newer version, verifies its SHA-256 checksum, and
-replaces the binary in place. Pass `--check` to only check without installing.
+replaces the binary in place. If you installed approbo with `cargo install
+approbo`, it checks crates.io instead and runs `cargo install` for the new
+version with the features you built it with. Pass `--check` to only check
+without installing.
 
 ### `approbo completions`
 

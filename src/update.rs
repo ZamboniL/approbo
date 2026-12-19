@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Self-update system: checks GitHub Releases for newer versions of `approbo`,
 //! caches results in `<config_dir>/update.json`, verifies SHA-256 checksums,
-//! and atomically replaces the running binary.
+//! and atomically replaces the running binary. A copy installed with
+//! `cargo install approbo` checks crates.io instead and updates with cargo
+//! (see [`cargo`]).
 //!
 //! Configuration in `config.toml`:
 //! ```toml
@@ -15,6 +17,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
 use std::time::{SystemTime, UNIX_EPOCH};
+
+mod cargo;
+pub use cargo::CargoInstall;
 
 /// Current build version from Cargo.toml.
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -358,17 +363,50 @@ fn record_fetched_release_at(path: &Path, info: &ReleaseInfo) {
     });
 }
 
+/// Where this copy gets its updates: crates.io for a `cargo install`, GitHub
+/// Releases otherwise.
+pub fn source_name() -> &'static str {
+    if std::env::var_os("APPROBO_UPDATE_URL").is_none() && CargoInstall::current().is_some() {
+        "crates.io"
+    } else {
+        "GitHub Releases"
+    }
+}
+
 fn fetch_latest() -> Result<ReleaseInfo, String> {
     let env_url = std::env::var("APPROBO_UPDATE_URL").ok();
-    let (url, require_https) = resolve_update_check_url(env_url.as_deref());
-    let body = http_get_text(&url, require_https)?;
-    let info = parse_release_json(&body, current_target())?;
+    let info = if env_url.is_none() && CargoInstall::current().is_some() {
+        fetch_crate()?
+    } else {
+        fetch_release(env_url.as_deref())?
+    };
     record_fetched_release_at(&cache_path(), &info);
     Ok(info)
 }
 
-/// Query GitHub Releases for the latest version, update the local cache, and
-/// compare against [`CURRENT_VERSION`].
+/// The latest GitHub release, with this platform's archive.
+fn fetch_release(env_url: Option<&str>) -> Result<ReleaseInfo, String> {
+    let (url, require_https) = resolve_update_check_url(env_url);
+    let body = http_get_text(&url, require_https)?;
+    parse_release_json(&body, current_target())
+}
+
+/// The latest version on crates.io. Its release notes are still on GitHub.
+fn fetch_crate() -> Result<ReleaseInfo, String> {
+    let body = http_get_text(cargo::INDEX_URL, true)?;
+    let version = cargo::latest_in_index(&body)?;
+    let tag = format!("v{version}");
+    Ok(ReleaseInfo {
+        release_url: format!("https://github.com/{REPO}/releases/tag/{tag}"),
+        version,
+        tag,
+        asset_url: None,
+        sha256_url: None,
+    })
+}
+
+/// Query GitHub Releases (crates.io for a `cargo install`) for the latest
+/// version, update the local cache, and compare against [`CURRENT_VERSION`].
 pub fn check_latest() -> Result<CheckOutcome, String> {
     let info = fetch_latest()?;
     if is_newer(CURRENT_VERSION, &info.version) {
@@ -378,9 +416,46 @@ pub fn check_latest() -> Result<CheckOutcome, String> {
     }
 }
 
-/// Download, verify, extract, and atomically install `info` over the current
-/// executable. Returns the path of the updated executable.
+/// Install `info` over the current executable: with `cargo install` for a copy
+/// cargo installed, otherwise by downloading, verifying and extracting the
+/// prebuilt binary. Returns the path of the updated executable.
 pub fn install_release(info: &ReleaseInfo, on_progress: impl Fn(&str)) -> Result<PathBuf, String> {
+    if std::env::var_os("APPROBO_UPDATE_URL").is_none()
+        && let Some(install) = CargoInstall::current()
+    {
+        on_progress(&format!("Building v{} with cargo…", info.version));
+        if install.install(&info.version, &on_progress)? {
+            record_installed(info);
+            return Ok(install.exe());
+        }
+        on_progress("cargo isn't installed; downloading the prebuilt binary instead…");
+        let release = fetch_release(None)?;
+        if release.version != info.version {
+            return Err(format!(
+                "GitHub's latest release is v{}, not v{}; run `cargo install approbo` once cargo is installed",
+                release.version, info.version
+            ));
+        }
+        return install_prebuilt(&release, &on_progress);
+    }
+    install_prebuilt(info, &on_progress)
+}
+
+fn record_installed(info: &ReleaseInfo) {
+    // Clear dismissed_until and refresh cache timestamp.
+    write_cache(&UpdateCache {
+        checked_at: now_secs(),
+        latest: info.version.clone(),
+        tag: info.tag.clone(),
+        release_url: info.release_url.clone(),
+        asset_url: info.asset_url.clone(),
+        sha256_url: info.sha256_url.clone(),
+        dismissed_until: 0,
+    });
+}
+
+/// Download, verify, extract, and atomically install the prebuilt binary.
+fn install_prebuilt(info: &ReleaseInfo, on_progress: &dyn Fn(&str)) -> Result<PathBuf, String> {
     let target = current_target().ok_or_else(|| {
         format!(
             "no prebuilt binary for {}-{}; update from source with `cargo install approbo`",
@@ -436,18 +511,7 @@ pub fn install_release(info: &ReleaseInfo, on_progress: impl Fn(&str)) -> Result
         std::env::current_exe().map_err(|e| format!("could not locate current executable: {e}"))?;
     let target_exe = std::fs::canonicalize(&exe_path).unwrap_or(exe_path);
     replace_executable(&extracted_bin, &target_exe)?;
-
-    // Clear dismissed_until and refresh cache timestamp.
-    write_cache(&UpdateCache {
-        checked_at: now_secs(),
-        latest: info.version.clone(),
-        tag: info.tag.clone(),
-        release_url: info.release_url.clone(),
-        asset_url: info.asset_url.clone(),
-        sha256_url: info.sha256_url.clone(),
-        dismissed_until: 0,
-    });
-
+    record_installed(&info);
     Ok(target_exe)
 }
 

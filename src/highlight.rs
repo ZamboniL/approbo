@@ -172,7 +172,8 @@ theme = "dark-plus"
 # submit = "Ctrl+Enter"
 
 [update]
-# Check GitHub Releases for newer versions and show update notifications.
+# Check for newer versions (on GitHub Releases, or crates.io if you installed
+# with cargo) and show update notifications.
 # Set to false to silence all update notifications in the CLI and UI.
 # check = true
 "#;

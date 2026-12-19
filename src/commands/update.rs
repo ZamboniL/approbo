@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! `approbo update`: check GitHub Releases for a newer version and install it.
+//! `approbo update`: check for a newer version and install it, from GitHub
+//! Releases, or with cargo from crates.io for a copy `cargo install` put in place.
 
 use crate::update::{self, CURRENT_VERSION, CheckOutcome};
 use clap::Args;
@@ -14,7 +15,10 @@ pub struct UpdateArgs {
 
 pub fn run(args: UpdateArgs) -> ExitCode {
     update::cleanup_old_exe();
-    eprintln!("Checking for updates (current: v{CURRENT_VERSION})...");
+    eprintln!(
+        "Checking {} for updates (current: v{CURRENT_VERSION})...",
+        update::source_name()
+    );
     let outcome = match update::check_latest() {
         Ok(o) => o,
         Err(e) => {

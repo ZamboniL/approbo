@@ -365,6 +365,10 @@ enum Command {
         list: bool,
     },
     /// Check for a newer release and install it
+    ///
+    /// Downloads the prebuilt binary from GitHub Releases and verifies its
+    /// checksum. A copy installed with `cargo install approbo` checks crates.io
+    /// instead and builds the new version with cargo, with the same features.
     Update(commands::update::UpdateArgs),
     /// Print shell completion script
     Completions {

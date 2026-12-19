@@ -842,8 +842,9 @@ fn draw_general(
         ui,
         "Updates",
         Some(&format!(
-            "Current version: v{}. Checks GitHub Releases for newer builds.",
-            crate::update::CURRENT_VERSION
+            "Current version: v{}. Checks {} for newer builds.",
+            crate::update::CURRENT_VERSION,
+            crate::update::source_name()
         )),
         pal,
     );
@@ -864,7 +865,7 @@ fn draw_general(
             UpdatePhase::Idle => {
                 format!("Installed version: v{}.", crate::update::CURRENT_VERSION)
             }
-            UpdatePhase::Checking => "Checking GitHub Releases…".to_owned(),
+            UpdatePhase::Checking => format!("Checking {}…", crate::update::source_name()),
             UpdatePhase::UpToDate => {
                 format!("approbo v{} is up to date.", crate::update::CURRENT_VERSION)
             }

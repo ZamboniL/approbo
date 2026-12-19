@@ -302,8 +302,9 @@ problems. You can also rebind keys in the window's Settings, under
 
 ### `check`
 
-Whether to check GitHub Releases in the background once a day and show update
-notices. Default `true`. Set `check = false` (or click **Stop seeing this** in
+Whether to check for a new version in the background once a day and show update
+notices. approbo checks GitHub Releases, or crates.io if you installed it with
+`cargo install approbo`. Default `true`. Set `check = false` (or click **Stop seeing this** in
 the app) to turn off automatic checks; `approbo update` still works on demand.
 
 ## Per-repository `.approbo.toml`

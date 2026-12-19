@@ -61,8 +61,10 @@ remote server), run:
 cargo install approbo --no-default-features --features tui
 ```
 
-To install a new release later, run `cargo install approbo` again, or
-`approbo update` to replace it with the prebuilt binary.
+A copy installed this way checks crates.io for new versions. `approbo update`
+(or **Update Now** in the app) runs `cargo install` for the new version with
+the same features you built it with, so it compiles again. If `cargo` isn't on
+your `PATH` anymore, it installs the prebuilt binary instead.
 
 To build the latest unreleased code instead, clone the
 [repository](https://github.com/ZamboniL/approbo) and run `cargo install --path .`
