@@ -271,10 +271,18 @@ write the release notes, and publish it.
 [`.github/workflows/release.yml`](.github/workflows/release.yml) runs on release
 publish. It builds `approbo` for Linux (x86_64, aarch64), macOS (Apple silicon,
 Intel) and Windows (x86_64), attaches a `.tar.gz` for each (a `.zip` on Windows)
-and its SHA-256 checksum to the release, and commits the new version in
-`Cargo.toml` and `Cargo.lock` to `main` (skipped for prereleases). The build
-also writes the tag's version into `Cargo.toml` and `Cargo.lock`, so the
-released binaries report the new version immediately.
+and its SHA-256 checksum to the release, publishes the crate to crates.io, and
+commits the new version in `Cargo.toml` and `Cargo.lock` to `main`. Prereleases
+skip the last two. The build also writes the tag's version into `Cargo.toml`
+and `Cargo.lock`, so the released binaries report the new version immediately.
+
+The crates.io step uses
+[Trusted Publishing](https://crates.io/docs/trusted-publishing), so no token is
+stored in the repository. crates.io must trust the workflow: in the crate's
+Settings on crates.io, under Trusted Publishing, add the repository owner
+`ZamboniL`, the repository `approbo` and the workflow file `release.yml`. If a
+release fails there after the GitHub assets are up, rerun the failed job; a
+version that already reached crates.io is skipped.
 
 ## License
 
