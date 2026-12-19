@@ -376,8 +376,9 @@ What happens:
    half-colored code. After 600 frames it goes on anyway.
 3. It presses the keys in `APPROBO_KEYS`, one per frame. They go through the same
    keyboard handling as real key presses.
-4. It waits a few frames for focus and scrolling to settle, saves the window as a
-   PNG, and prints `approbo: screenshot saved to ...` on stderr.
+4. It waits until the diff has stopped scrolling (a key that moves the selection
+   scrolls it with an animation), for 300 frames at most, then saves the window
+   as a PNG and prints `approbo: screenshot saved to ...` on stderr.
 5. It closes without submitting. Nothing is recorded or printed on stdout,
    so you can point it at a repository you care about.
 

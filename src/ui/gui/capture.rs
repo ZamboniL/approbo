@@ -20,9 +20,19 @@ pub(super) struct Capture {
     frames: usize,
     /// Frames drawn after the last step, to let focus and scrolling settle.
     settled: usize,
+    /// The diff's scroll offset and content height on the last frame that drew it.
+    scroll: Option<(f32, f32)>,
+    /// Whether that changed this frame: a scroll animation is still running, or
+    /// the rows above the view are still being measured.
+    scrolled: bool,
+    /// Frames in a row, after the last step, in which the diff didn't scroll.
+    settled_still: usize,
     requested: bool,
     error: Arc<Mutex<Option<String>>>,
 }
+
+/// Frames to wait for the diff to stop scrolling before taking the picture anyway.
+const SETTLE_LIMIT: usize = 300;
 
 #[derive(Debug, PartialEq)]
 enum Step {
@@ -46,6 +56,9 @@ impl Capture {
             steps: steps.into(),
             frames: 0,
             settled: 0,
+            scroll: None,
+            scrolled: false,
+            settled_still: 0,
             requested: false,
             error: Arc::new(Mutex::new(None)),
         })
@@ -88,12 +101,23 @@ impl Capture {
         }
     }
 
+    /// The diff's scroll position this frame, so the picture waits for it to stop.
+    pub(super) fn saw_scroll(&mut self, offset: f32, content_height: f32) {
+        let now = Some((offset, content_height));
+        self.scrolled |= self.scroll != now;
+        self.scroll = now;
+    }
+
     pub(super) fn after_frame(&mut self, ctx: &egui::Context, highlighted: bool) {
+        let scrolled = std::mem::take(&mut self.scrolled);
         if self.requested || !self.ready(highlighted) || !self.steps.is_empty() {
             return;
         }
         self.settled += 1;
-        if self.settled < 3 {
+        // Three still frames in a row, or give up waiting after a few seconds.
+        let still = if scrolled { 0 } else { self.settled_still + 1 };
+        self.settled_still = still;
+        if still < 3 && self.settled < SETTLE_LIMIT {
             return;
         }
         self.requested = true;
@@ -189,6 +213,58 @@ mod tests {
         );
         assert!(parse_steps("Ctrl+Enter").is_err());
         assert!(parse_steps(r#""open"#).is_err());
+    }
+
+    #[test]
+    fn waits_for_the_diff_to_stop_scrolling() {
+        let mut c = Capture {
+            path: std::env::temp_dir().join("approbo-capture-settle.png"),
+            steps: Default::default(),
+            frames: 0,
+            settled: 0,
+            scroll: None,
+            scrolled: false,
+            settled_still: 0,
+            requested: false,
+            error: Arc::new(Mutex::new(None)),
+        };
+        let ctx = egui::Context::default();
+        // A scroll animation: the offset moves every frame.
+        for y in 0..10 {
+            c.saw_scroll(y as f32 * 40.0, 2000.0);
+            c.after_frame(&ctx, true);
+            assert!(!c.requested, "taken mid-scroll, frame {y}");
+        }
+        // It stops: three still frames, then the picture.
+        for _ in 0..2 {
+            c.saw_scroll(360.0, 2000.0);
+            c.after_frame(&ctx, true);
+            assert!(!c.requested);
+        }
+        c.saw_scroll(360.0, 2000.0);
+        c.after_frame(&ctx, true);
+        assert!(c.requested);
+    }
+
+    #[test]
+    fn stops_waiting_for_a_diff_that_never_settles() {
+        let mut c = Capture {
+            path: std::env::temp_dir().join("approbo-capture-limit.png"),
+            steps: Default::default(),
+            frames: 0,
+            settled: 0,
+            scroll: None,
+            scrolled: false,
+            settled_still: 0,
+            requested: false,
+            error: Arc::new(Mutex::new(None)),
+        };
+        let ctx = egui::Context::default();
+        for y in 0..SETTLE_LIMIT {
+            c.saw_scroll(y as f32, 2000.0);
+            c.after_frame(&ctx, true);
+        }
+        assert!(c.requested);
     }
 
     #[test]

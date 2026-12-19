@@ -611,6 +611,9 @@ impl App {
 
         let (content_top, ruler_marks, file_tops) = scroll_out.inner;
         let offset = scroll_out.state.clamped_offset().y;
+        if let Some(c) = &mut self.capture {
+            c.saw_scroll(offset, scroll_out.content_size.y);
+        }
         self.glide.shown(
             scroll_ui.layer_id(),
             scroll_out.inner_rect,
