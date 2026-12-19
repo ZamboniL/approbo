@@ -1,11 +1,11 @@
 @import './tokens.css';
 
-/* Map Starlight onto the Ledger palettes: Graphite (dark) and Stone Light (light). */
+/* Map Starlight onto the site's dark and light Ledger palettes. */
 :root {
 	--sl-font: var(--font-sans);
 	--sl-font-mono: var(--font-mono);
 
-	/* Graphite (dark) */
+	/* Dark */
 	--sl-color-accent-low: #152236;
 	--sl-color-accent: #6cb4f5;
 	--sl-color-accent-high: #93c9fa;
@@ -31,7 +31,7 @@
 }
 
 :root[data-theme='light'] {
-	/* Stone Light (light) */
+	/* Light */
 	--sl-color-accent-low: #eaeff8;
 	--sl-color-accent: #2b5299;
 	--sl-color-accent-high: #1e3a6e;

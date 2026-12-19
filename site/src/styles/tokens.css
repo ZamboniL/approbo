@@ -1,5 +1,5 @@
-/* Shared Ledger design tokens mirrored from src/ui/gui/theme.rs:
-   Graphite (dark, default) and Stone Light (light). `data-theme` is stored
+/* Shared Ledger design tokens: the site's dark (default) and light colors,
+   taken from the palettes in src/ui/gui/theme.rs. `data-theme` is stored
    under Starlight's `starlight-theme` key so the landing page and docs always
    stay in step. */
 :root {
@@ -7,7 +7,7 @@
 	--font-mono: 'Geist Mono Variable', ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
 	--font-serif: Georgia, 'Liberation Serif', 'DejaVu Serif', 'Times New Roman', serif;
 
-	/* Graphite (dark) */
+	/* Dark */
 	--canvas: #0f1116;
 	--sidebar: #111319;
 	--surface: #14171e;
@@ -65,7 +65,7 @@
 }
 
 :root[data-theme='light'] {
-	/* Stone Light (light) */
+	/* Light */
 	--canvas: #f7f6f2;
 	--sidebar: #f2f0ea;
 	--surface: #ffffff;

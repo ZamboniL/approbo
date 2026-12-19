@@ -9,7 +9,7 @@ html {
 	scroll-behavior: smooth;
 }
 
-/* Syntax highlight tokens matching Approbo's Dark+ (Graphite) & Light+ (Stone Light) */
+/* Syntax highlight tokens: Dark+ for the dark site, Light+ for the light one */
 :root {
 	--syn-kw: #569cd6;
 	--syn-fn: #dcdcaa;
@@ -767,19 +767,6 @@ h3 {
 	background: var(--subtle);
 	border-color: var(--faint);
 	color: var(--fg);
-}
-
-.wb-theme-btn .i-sun {
-	display: block;
-}
-.wb-theme-btn .i-moon {
-	display: none;
-}
-:root[data-theme='light'] .wb-theme-btn .i-sun {
-	display: none;
-}
-:root[data-theme='light'] .wb-theme-btn .i-moon {
-	display: block;
 }
 
 .wb-send-btn {

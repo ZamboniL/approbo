@@ -1,13 +1,13 @@
 ---
-// Flips between Graphite (dark) and Stone Light (light), storing the choice
+// Flips the site between dark and light, storing the choice
 // under Starlight's key so the landing page and docs share one theme.
 ---
 
 <button
 	class="theme-toggle icon-btn"
 	type="button"
-	aria-label="Switch between Graphite and Stone Light theme"
-	title="Switch between Graphite and Stone Light theme"
+	aria-label="Switch between dark and light"
+	title="Switch between dark and light"
 >
 	<svg
 		class="sun"
@@ -73,8 +73,7 @@
 		border-color: var(--faint);
 		color: var(--fg);
 	}
-	/* Match the GUI: Graphite (dark) shows Sun to switch to Stone Light;
-	   Stone Light (light) shows Moon to switch to Graphite. */
+	/* Dark shows Sun to switch to light; light shows Moon to switch to dark. */
 	.sun {
 		display: block;
 	}

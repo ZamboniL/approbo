@@ -24,7 +24,7 @@ clears saved approvals, drafts, and pending agent notes for that repository.
 
 | Path | What it holds |
 |---|---|
-| [config directory](configuration.md) | `config.toml`, `trusted.json` (trusted repo checks), `window.json` (remembered window theme), custom grammars, themes, extensions, and [plugins](plugins.md) |
+| [config directory](configuration.md) | `config.toml`, `trusted.json` (trusted repo checks), `window.json` (remembered window layout), custom grammars, themes, extensions, and [plugins](plugins.md) |
 | `<config_dir>/sessions/<id>/` | per-session hook state (`state.json`, pre-edit snapshots in `blobs/`, queued `pending.md`, and long `feedback.md`); pruned after 14 days |
 | `~/.claude/settings.json` | hooks and commit permission added by `approbo setup` (backup saved at `settings.json.bak-approbo`) |
 | `~/.claude/skills/approbo/SKILL.md` | agent skill installed by `approbo setup` |
