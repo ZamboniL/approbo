@@ -60,8 +60,7 @@ When you submit a `approbo session` review, approbo saves a copy in
   `terminal` command from [`[ui]`](configuration.md#ui) (or queues the feedback
   if neither is available).
 
-Set `APPROBO_CLAUDE` if you want approbo to run a different command instead of
-`claude`. Very long feedback is saved to a file and the agent is asked to read
+Very long feedback is saved to a file and the agent is asked to read
 it from there.
 
 ## Multi-session inbox

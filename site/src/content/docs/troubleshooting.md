@@ -81,8 +81,8 @@ hook](claude-code.md#use-the-terminal-interface-from-the-hook).
   feedback and lets the agent finish.
 - If you reviewed with `approbo session` while the session is still open,
   feedback is queued and attached to your next prompt in that session.
-- If the session ended and `claude` isn't on your `PATH`, set `APPROBO_CLAUDE`
-  to the right command.
+- If the session ended, approbo resumes it with `claude`, so `claude` must be on
+  your `PATH`.
 - Feedback-only reviews (`--staged`, ranges, commits, PRs, patches) print the
   feedback and save it to `.git/approbo-feedback.md` for you to paste manually.
 

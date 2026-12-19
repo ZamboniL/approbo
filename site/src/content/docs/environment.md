@@ -38,12 +38,6 @@ review shows them. Without it, approbo uses the agent's own variable
 (`CLAUDE_CODE_SESSION_ID` in Claude Code, `CODEX_THREAD_ID` in Codex). See
 [notes from parallel sessions](agent-notes.md#notes-from-parallel-sessions).
 
-## `APPROBO_CLAUDE`
-
-Command to run instead of `claude` when
-[resuming an ended session](sessions.md#where-late-feedback-goes)
-(`$APPROBO_CLAUDE --resume <session id> <feedback>`).
-
 ## `APPROBO_TEXT_PAGER`
 
 Pager used by [`approbo pager`](pager.md#gits-pager) for output that isn't a
