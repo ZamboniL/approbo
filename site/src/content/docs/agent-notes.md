@@ -5,7 +5,7 @@ slug: docs/agent-notes
 
 An agent can explain its changes while it works by leaving notes with
 `approbo note`. Each note appears above the hunk it describes, alongside any
-risk flags and earlier feedback. The [approbo skill](claude-code.md#the-skill),
+risk flags and earlier feedback. The [approbo skill](agents.md#the-skill),
 installed by `approbo setup` for whichever agents you connect, teaches the agent
 to do this automatically.
 

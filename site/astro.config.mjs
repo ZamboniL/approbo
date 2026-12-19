@@ -13,6 +13,8 @@ export default defineConfig({
 	site: 'https://approbo.app',
 	base,
 	trailingSlash: 'always',
+	// The setup page used to be about Claude Code only
+	redirects: { '/docs/claude-code/': '/docs/agents/' },
 	markdown: {
 		processor: unified({
 			remarkPlugins: [remarkDefinitionList, [remarkMdLinks, { base }]],
@@ -48,7 +50,7 @@ export default defineConfig({
 				{ label: 'Introduction', link: '/docs/' },
 				{
 					label: 'Getting started',
-					items: ['docs/install', 'docs/quick-start', 'docs/claude-code'],
+					items: ['docs/install', 'docs/quick-start', 'docs/agents'],
 				},
 				{
 					label: 'How approbo works',

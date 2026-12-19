@@ -260,7 +260,7 @@ connects approbo to one or more coding agents (`claude`, `antigravity`,
 `codex`, plus any plugin agent packs). By default it preselects every installed
 agent it finds, adds each agent's hooks and approbo skill, preserves existing
 config comments, and backs up modified settings files with `.bak-approbo`. See
-[Set up Claude Code](claude-code.md) and
+[Connect your agent](agents.md) and
 [The built-in packs](agent-packs.md#the-built-in-packs).
 
 `--agent AGENT`

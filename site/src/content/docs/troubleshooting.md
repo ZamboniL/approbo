@@ -11,9 +11,9 @@ tools at once. If hooks look fine, check these in order:
 1. Confirm hooks are installed. Run `approbo setup --hooks --dry-run` to see
    what should be in your settings. Hooks installed with `--project` only apply
    to that repository.
-2. Confirm Claude Code can find `approbo`. If the hook runs `approbo hook`,
-   `approbo` must be on the `PATH` Claude Code sees (`which approbo`).
-3. Make sure `APPROBO_DISABLE` isn't set in Claude Code's environment (any
+2. Confirm your agent can find `approbo`. If the hook runs `approbo hook`,
+   `approbo` must be on the `PATH` the agent sees (`which approbo`).
+3. Make sure `APPROBO_DISABLE` isn't set in the agent's environment (any
    value, including `0`, disables the hooks).
 4. Make sure the turn actually modified files inside a git repository.
 5. If you installed the hooks mid-turn, approbo won't open for that turn; the
@@ -69,11 +69,11 @@ your terminal's own font.
 
 ## The terminal interface doesn't open from the hook
 
-Claude Code occupies its own terminal while the hook runs, so approbo needs
-somewhere else to open. Either run Claude Code inside tmux (3.2+ for popups) or
+The agent occupies its own terminal while the hook runs, so approbo needs
+somewhere else to open. Either run the agent inside tmux (3.2+ for popups) or
 set `terminal` under [`[ui]`](configuration.md#terminal) in `config.toml`. See
 [Use the terminal interface from the
-hook](claude-code.md#use-the-terminal-interface-from-the-hook).
+hook](agents.md#use-the-terminal-interface-from-the-hook).
 
 ## Feedback didn't reach the agent
 
@@ -81,8 +81,8 @@ hook](claude-code.md#use-the-terminal-interface-from-the-hook).
   feedback and lets the agent finish.
 - If you reviewed with `approbo session` while the session is still open,
   feedback is queued and attached to your next prompt in that session.
-- If the session ended, approbo resumes it with `claude`, so `claude` must be on
-  your `PATH`.
+- If the session ended, approbo resumes it with the agent's own command
+  (`claude --resume`, `codex resume`), so that command must be on your `PATH`.
 - Feedback-only reviews (`--staged`, ranges, commits, PRs, patches) print the
   feedback and save it to `.git/approbo-feedback.md` for you to paste manually.
 

@@ -16,10 +16,11 @@ APPROBO_UI=tui approbo
 ## `APPROBO_DISABLE`
 
 Disables the agent hooks when set to any value (including `0` or an empty
-string), so Claude Code runs as if approbo weren't installed:
+string), so the agent runs as if approbo weren't installed:
 
 ```sh
 APPROBO_DISABLE=1 claude
+APPROBO_DISABLE=1 codex
 ```
 
 approbo automatically sets this when running your configured
@@ -70,7 +71,7 @@ to any non-empty value (same as [`[update] check = false`](configuration.md#upda
 
 ## `APPROBO_NO_SETUP_CHECK`
 
-Skips the prompt to update an older Claude Code hook setup before a review when
+Skips the prompt to update an older agent hook setup before a review when
 set to any non-empty value. Also skipped automatically when `CI` is set.
 
 ## `APPROBO_SCREENSHOT` and `APPROBO_KEYS`
@@ -94,7 +95,7 @@ for what it measures.
 
 | Variable | Used for |
 |---|---|
-| `XDG_CONFIG_HOME`, `APPDATA`, `HOME`, `USERPROFILE` | locating the [config directory](configuration.md) and agent config folders (`~/.claude`, etc.) |
+| `XDG_CONFIG_HOME`, `APPDATA`, `HOME`, `USERPROFILE` | locating the [config directory](configuration.md) and agent config folders (`~/.claude`, `~/.codex`, `~/.gemini`) |
 | `VISUAL`, `EDITOR` | fallback external editor for `e` and `Ctrl+O` (defaults to `vi`, or `notepad` on Windows) |
 | `PAGER` | fallback pager for non-diff output in `approbo pager` |
 | `TMUX`, `TMUX_PANE` | detecting tmux for hook reviews and session resumes |

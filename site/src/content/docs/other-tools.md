@@ -5,8 +5,8 @@ slug: docs/other-tools
 
 ## Other coding agents
 
-`approbo setup` connects [Claude Code](claude-code.md), Google Antigravity, and
-OpenAI Codex through their hooks, and you can connect other hook-capable agents
+`approbo setup` [connects](agents.md) Claude Code, OpenAI Codex and Google
+Antigravity through their hooks, and you can connect other hook-capable agents
 with an [agent pack](agent-packs.md) in a [plugin](plugins.md).
 
 With any other agent (such as Cursor or Aider), run `approbo` in your

@@ -94,7 +94,7 @@ tmux. Default `"popup"`.
 | `"window"` | a new tmux window |
 
 See [Use the terminal interface from the
-hook](claude-code.md#use-the-terminal-interface-from-the-hook).
+hook](agents.md#use-the-terminal-interface-from-the-hook).
 
 ### `terminal`
 

@@ -66,7 +66,7 @@ else:
 - [Install](https://approbo.app/docs/install/), including
   platform notes for Linux, WSL2, macOS and Windows
 - [Your first review](https://approbo.app/docs/quick-start/)
-- [Set up Claude Code](https://approbo.app/docs/claude-code/)
+- [Connect your agent](https://approbo.app/docs/agents/)
 - [Reviewing a change](https://approbo.app/docs/reviewing/)
   and the [keys](https://approbo.app/docs/keys/), which you
   can rebind

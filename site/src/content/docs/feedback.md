@@ -12,7 +12,7 @@ Where the message goes depends on how you started the review:
 
 | Review | Where the message goes |
 |---|---|
-| Opened by the Claude Code hook | sent straight back as the agent's next instruction |
+| Opened by an agent's hook | sent straight back as the agent's next instruction |
 | Opened with `approbo session` | sent or queued for that session ([how](sessions.md#where-late-feedback-goes)) and saved to `.git/approbo-feedback.md` |
 | Any other review | printed to stdout and saved to `.git/approbo-feedback.md` |
 
@@ -96,8 +96,8 @@ The message includes these sections in order, skipping any that are empty:
   window).
 
 `## New project rules`
-: Rules promoted with `!`. The agent is asked to add them to `CLAUDE.md` (or
-  your configured `rules_file`) under `## Review rules` and follow them going
+: Rules promoted with `!`. The agent is asked to add them to your
+  configured `rules_file` (`CLAUDE.md` by default) under `## Review rules` and follow them going
   forward.
 
 `## Rejected (...)`

@@ -3,8 +3,8 @@ title: "Sessions and turns"
 slug: docs/sessions
 ---
 
-With the [Claude Code hooks](claude-code.md) installed, approbo tracks each
-conversation separately. A session is one Claude Code conversation, and a turn
+With your [agent's hooks](agents.md) installed, approbo tracks each
+conversation separately. A session is one conversation with the agent, and a turn
 is everything the agent does between your prompt and its final reply. approbo
 reviews one turn at a time and routes your feedback back to the session that
 wrote the code, even if you review hours later.
@@ -35,7 +35,7 @@ unapproved, with your earlier notes pinned above the hunks that answer them
 ## Reviewing after the turn is over
 
 You don't have to review immediately while the hook is waiting. You can close
-the window, let the hook time out, or quit Claude Code and come back later.
+the window, let the hook time out, or quit the agent and come back later.
 
 A bare `approbo` command always runs a manual git diff and never attaches to a
 hook session. To review a recorded session later, use `approbo session`:
@@ -54,8 +54,10 @@ When you submit a `approbo session` review, approbo saves a copy in
 
 - If the session may still be open, approbo queues the feedback and attaches it
   to the next prompt you send in that session.
-- If the session has already ended, approbo resumes it with
-  `claude --resume <id> <feedback>`. From a terminal, the resumed session takes
+- If the session has already ended, approbo resumes it with the agent's resume
+  command (`claude --resume <id> <feedback>`, `codex resume <id> <feedback>`).
+  Antigravity can't be resumed from outside, so its feedback waits for your next
+  prompt there. From a terminal, the resumed session takes
   over that terminal; without one, approbo opens a tmux window or runs the
   `terminal` command from [`[ui]`](configuration.md#ui) (or queues the feedback
   if neither is available).

@@ -115,7 +115,7 @@ feedback.
 
 Press `!` to promote the selected hunk's note into a project rule (or click
 **+ Add rule** in the feedback drawer). When you submit, approbo asks the agent
-to add the rule to `CLAUDE.md` under `## Review rules` and follow it from then
+to add the rule to `CLAUDE.md` (the default rules file) under `## Review rules` and follow it from then
 on. Set `rules_file` in [`[review]`](configuration.md#review) to use a
 different file, such as `AGENTS.md`.
 
@@ -124,7 +124,7 @@ different file, such as `AGENTS.md`.
 Press `o` (or check **Commit after** in the window) to ask the agent to commit
 the work when you submit. Press `o` again to cancel the request.
 
-In a Claude Code session review (from the hook or `approbo session`), the agent
+In an agent's session review (from the hook or `approbo session`), the agent
 commits through `approbo hook --commit`:
 
 - If there's no other feedback, the agent runs `approbo hook --commit`, which

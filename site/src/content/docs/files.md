@@ -26,10 +26,11 @@ clears saved approvals, drafts, and pending agent notes for that repository.
 |---|---|
 | [config directory](configuration.md) | `config.toml`, `trusted.json` (trusted repo checks), `window.json` (remembered window layout), custom grammars, themes, extensions, and [plugins](plugins.md) |
 | `<config_dir>/sessions/<id>/` | per-session hook state (`state.json`, pre-edit snapshots in `blobs/`, queued `pending.md`, and long `feedback.md`); pruned after 14 days |
-| `~/.claude/settings.json` | hooks and commit permission added by `approbo setup` (backup saved at `settings.json.bak-approbo`) |
-| `~/.claude/skills/approbo/SKILL.md` | agent skill installed by `approbo setup` |
+| `~/.claude/settings.json`, `~/.codex/hooks.json`, `~/.gemini/config/hooks.json` | hooks added by `approbo setup` for Claude Code, Codex and Antigravity, plus Claude Code's commit permission (backup saved next to each, such as `settings.json.bak-approbo`) |
+| `~/.claude/skills/approbo/SKILL.md`, `~/.agents/skills/approbo/SKILL.md`, `~/.gemini/config/skills/approbo/SKILL.md` | the agent skill installed by `approbo setup` |
 | system temp directory | short-lived files for external editor hand-off and tmux/terminal hook reviews |
 
-With `approbo setup --project`, the hooks and skill go into the repository's
-`.claude/` folder instead. Other agents (like Antigravity) use their own
-folders as defined in their [agent pack](agent-packs.md).
+With `approbo setup --project`, the hooks and skill go into the repository instead
+(`.claude/`, `.codex/` or `.agents/`), as listed in
+[Where setup writes](agents.md#where-setup-writes). Plugin agents use the folders
+their [agent pack](agent-packs.md) names.

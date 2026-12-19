@@ -17,7 +17,8 @@ hunk sends your reason to the agent so it can undo or redo the change, and the
 next review shows what it did. A review never edits your files or touches git.
 [Reviews and approvals](how-it-works.md) explains how this works in detail.
 
-With [Claude Code](claude-code.md) connected, approbo opens automatically when
+With your [coding agent connected](agents.md) (Claude Code, Codex or
+Antigravity), approbo opens automatically when
 the agent finishes a turn. It shows only the files that session changed, along
 with your prompt and the checks the agent ran in the [Turn overview](turn.md).
 When you submit, your review goes straight back as the agent's next instruction.
@@ -34,6 +35,6 @@ same keys.
 ## Where to go next
 
 - [Install](install.md) approbo, then try [your first review](quick-start.md).
-- [Set up Claude Code](claude-code.md) so approbo opens when the agent stops.
+- [Connect your agent](agents.md) so approbo opens when it stops.
 - [Reviewing a change](reviewing.md) covers everything you can do during a review.
 - If something goes wrong, check [Troubleshooting](troubleshooting.md).
