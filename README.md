@@ -20,8 +20,14 @@ It runs as a desktop window or in your terminal.
 
 Download the archive for your platform from the
 [releases page](https://github.com/ZamboniL/approbo/releases), unpack it, and
-put `approbo` on your `PATH`. To build from source instead, see
-[Install](https://approbo.app/docs/install/#build-from-source).
+put `approbo` on your `PATH`. Or, with Rust 1.95 or newer, build it from
+[crates.io](https://crates.io/crates/approbo) (see
+[Install](https://approbo.app/docs/install/#install-with-cargo)):
+
+```sh
+cargo install approbo
+```
+
 Later, run `approbo update` to install new releases.
 
 Then run the setup wizard:

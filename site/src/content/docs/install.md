@@ -3,8 +3,8 @@ title: "Install"
 slug: docs/install
 ---
 
-You can download a prebuilt binary or build approbo from source. Both give you a
-single `approbo` executable with both the desktop window and the terminal
+You can download a prebuilt binary or build approbo from source with Cargo. Both
+give you a single `approbo` executable with both the desktop window and the terminal
 interface built in.
 
 ## Install a prebuilt binary
@@ -40,32 +40,33 @@ interface built in.
 Later, run `approbo update` (or click **Update Now** in the app) to install new
 releases.
 
-## Build from source
+## Install with Cargo
 
-You need `git`, Rust 1.95 or newer, and a C compiler (used to build the syntax
+You need Rust 1.95 or newer and a C compiler (used to build the syntax
 highlighter's compression library).
 
-1. Clone the repository:
+1. Build [approbo from crates.io](https://crates.io/crates/approbo) and install
+   it into `~/.cargo/bin`:
 
    ```sh
-   git clone https://github.com/ZamboniL/approbo
-   cd approbo
+   cargo install approbo
    ```
 
-2. Build and install into `~/.cargo/bin`:
-
-   ```sh
-   cargo install --path .
-   ```
-
-3. Run `approbo --help` to confirm it's on your `PATH`.
+2. Run `approbo --help` to confirm it's on your `PATH`.
 
 To build a terminal-only binary without window dependencies (for example, on a
 remote server), run:
 
 ```sh
-cargo install --path . --no-default-features --features tui
+cargo install approbo --no-default-features --features tui
 ```
+
+To install a new release later, run `cargo install approbo` again, or
+`approbo update` to replace it with the prebuilt binary.
+
+To build the latest unreleased code instead, clone the
+[repository](https://github.com/ZamboniL/approbo) and run `cargo install --path .`
+inside it.
 
 ## Platforms
 

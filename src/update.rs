@@ -383,7 +383,7 @@ pub fn check_latest() -> Result<CheckOutcome, String> {
 pub fn install_release(info: &ReleaseInfo, on_progress: impl Fn(&str)) -> Result<PathBuf, String> {
     let target = current_target().ok_or_else(|| {
         format!(
-            "no prebuilt binary for {}-{}; update from source with `cargo install --git https://github.com/{REPO}`",
+            "no prebuilt binary for {}-{}; update from source with `cargo install approbo`",
             std::env::consts::ARCH,
             std::env::consts::OS
         )
