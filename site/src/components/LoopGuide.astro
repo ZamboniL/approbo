@@ -58,9 +58,23 @@ const reason = 'Use the tracing crate instead of println.';
 						<span class="wb-slash">/</span>
 						<span class="wb-repo">ratelimit</span>
 					</div>
+					<div class="wb-view-tabs v-tabs" aria-hidden="true">
+						<span class="wb-tab is-active"><span>Review</span><span class="wb-tab-count" data-loop-tab-count>0/1</span></span>
+						<span class="wb-tab"><span>Turn</span><span class="wb-dot v-dot-green"></span></span>
+					</div>
 					<div class="wb-topbar-right">
-						<span class="v-round" data-loop-round></span>
-						<button type="button" class="wb-send-btn" data-loop-send disabled>Send review</button>
+						<button type="button" class="wb-send-btn" data-loop-send disabled>Submit</button>
+						<span class="wb-win-btns" aria-hidden="true">
+								<span class="wb-win-btn">
+									<svg viewBox="0 0 12 12" width="10" height="10" stroke="currentColor" stroke-width="1.2"><line x1="1.5" y1="6" x2="10.5" y2="6"></line></svg>
+								</span>
+								<span class="wb-win-btn">
+									<svg viewBox="0 0 12 12" width="10" height="10" fill="none" stroke="currentColor" stroke-width="1.2"><rect x="1.5" y="1.5" width="9" height="9" rx="1"></rect></svg>
+								</span>
+								<span class="wb-win-btn wb-win-close">
+									<svg viewBox="0 0 12 12" width="10" height="10" stroke="currentColor" stroke-width="1.2"><line x1="1.5" y1="1.5" x2="10.5" y2="10.5"></line><line x1="1.5" y1="10.5" x2="10.5" y2="1.5"></line></svg>
+								</span>
+							</span>
 					</div>
 				</div>
 				<div class="wb-hairline" aria-hidden="true">
@@ -70,69 +84,140 @@ const reason = 'Use the tracing crate instead of println.';
 			</div>
 
 			<div class="wb-body v-body" data-loop-vbody hidden>
+				<nav class="wb-activity" aria-label="Sidebar panes">
+						<span class="wb-act-icon is-active" title="Files">
+							<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" aria-hidden="true">
+								<rect x="5" y="2.5" width="8.5" height="10" rx="1.5"></rect>
+								<path d="M3 5v8a1.5 1.5 0 0 0 1.5 1.5H10"></path>
+							</svg>
+						</span>
+						<span class="wb-act-icon" title="Git">
+							<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" aria-hidden="true">
+								<circle cx="4.5" cy="3.5" r="1.6"></circle>
+								<circle cx="4.5" cy="12.5" r="1.6"></circle>
+								<circle cx="11.5" cy="5.5" r="1.6"></circle>
+								<path d="M4.5 5.1v5.8M11.5 7.1c0 2.6-4.5 2.4-6.6 4"></path>
+							</svg>
+						</span>
+						<span class="wb-act-icon wb-act-settings" title="Settings">
+							<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" aria-hidden="true">
+								<circle cx="8" cy="8" r="2"></circle>
+								<path d="M8 1.8l1.2 1.6 2-.4.6 1.9 1.9.6-.4 2L14.2 8l-1.6 1.2.4 2-1.9.6-.6 1.9-2-.4L8 14.2l-1.2-1.6-2 .4-.6-1.9-1.9-.6.4-2L1.8 8l1.6-1.2-.4-2 1.9-.6.6-1.9 2 .4z"></path>
+							</svg>
+						</span>
+					</nav>
+
 				<div class="wb-rail">
 					<div class="wb-rail-head">
 						<span>Files (1)</span>
-						<span data-loop-count>0/1</span>
+						<span class="wb-rail-head-right">
+							<span data-loop-count>0/1</span>
+							<span class="wb-rail-btn">Tree</span>
+						</span>
 					</div>
+					<div class="wb-rail-chips">
+						<span class="wb-rail-btn">Undecided</span>
+						<span class="wb-rail-btn">Flagged</span>
+					</div>
+					<input class="wb-rail-filter" type="text" placeholder="Filter path or glob (e.g. *.rs)…" aria-hidden="true" tabindex="-1" readonly />
 					<div class="wb-rail-list">
 						<button type="button" class="wb-file" data-loop-file>
 							<span class="wb-file-top">
 								<span class="wb-file-name">limiter.rs</span>
 								<span class="wb-pips">
-									<span class="wb-warn" aria-label="risk flag">⚠</span>
 									<span class="wb-pip" data-loop-pip></span>
 								</span>
 							</span>
 							<span class="wb-file-sub">
 								<span>src</span>
-								<span data-loop-file-meta>+1</span>
+								<span>+1</span>
 							</span>
 						</button>
+					</div>
+					<div class="wb-rail-foot">
+						<span class="wb-approve-pending">
+							<span>Approve pending</span>
+							<span class="wb-pending-num" data-loop-pending>1</span>
+						</span>
 					</div>
 				</div>
 
 				<div class="wb-main v-main">
 					<div class="v-file" data-loop-hunk hidden>
-						<div class="v-file-head">
-							<span class="v-path"><span class="v-dir">src/</span>limiter.rs</span>
-							<span class="v-add">+1</span>
-							<span class="v-del" data-loop-del></span>
-							<span class="v-flag" data-loop-flag>debug output</span>
+						<div class="wb-file-header">
+							<div class="wb-file-row">
+								<span class="wb-file-path">
+									<span class="wb-fold">▾</span>
+									<span class="v-dir">src/</span><strong>limiter.rs</strong>
+								</span>
+								<span class="wb-stat-add">+1</span>
+								<span class="wb-lang">rust</span>
+								<div class="wb-file-actions">
+									<span class="wb-link-act">Full file</span>
+									<span class="wb-act-sep">·</span>
+									<span class="wb-link-act" data-loop-file-approve>Approve file</span>
+									<span class="wb-link-act" data-loop-file-reject>Reject</span>
+									<span class="wb-link-act">Comment</span>
+								</div>
+							</div>
 						</div>
 
-						<div class="wb-note-box is-reject v-pin" data-loop-pin hidden>
-							<div class="wb-note-head">
-								<span class="wb-note-title">You rejected this in review 1</span>
-							</div>
-							<p class="v-pin-text" data-loop-pin-text></p>
-						</div>
+						<div class="wb-gap-bar"><span class="wb-gap-count">14 unchanged lines</span><span class="wb-gap-expand">Expand 14</span></div>
 
 						<div class="wb-hunk-head">
-							<span class="wb-hunk-idx">1/1</span>
+							<span class="wb-hunk-label"><span class="wb-suggest">Suggest</span></span>
 							<div class="wb-segbar" role="group" aria-label="Decision for this hunk">
-								<button type="button" class="wb-seg" data-loop-choice="approve" aria-pressed="false">
-									Approve
-								</button>
-								<button type="button" class="wb-seg" data-loop-choice="reject" aria-pressed="false">
-									Reject
-								</button>
+								<button type="button" class="wb-seg" data-loop-choice="approve" aria-pressed="false">Approve</button>
+								<button type="button" class="wb-seg" data-loop-choice="reject" aria-pressed="false">Reject</button>
+								<span class="wb-seg" aria-hidden="true">Comment</span>
+								<span class="wb-seg" aria-hidden="true">Ask</span>
 							</div>
 						</div>
 
 						<label class="wb-note-box is-reject v-reason" data-loop-reason hidden>
 							<span class="wb-note-head">
 								<span class="wb-note-title">Why this hunk is rejected</span>
+								<span class="wb-note-links" aria-hidden="true">
+									<span class="wb-note-link">Hide</span>
+									<span class="wb-note-link">Clear</span>
+								</span>
 							</span>
 							<input type="text" class="wb-note-input" value={reason} data-loop-reason-input />
 						</label>
 
+						<div class="wb-context-strip v-prior" data-loop-pin hidden>
+							<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+								<path d="M13 8a5 5 0 1 1-1.6-3.7"></path>
+								<path d="M11.8 1.8v2.8H9"></path>
+							</svg>
+							<span class="wb-strip-text">You rejected: <span data-loop-pin-text></span></span>
+							<span class="wb-strip-more">more</span>
+						</div>
+
 						<div class="wb-code" data-loop-code></div>
+
+						<div class="wb-gap-bar"><span class="wb-gap-count">14 unchanged lines</span><span class="wb-gap-expand">Expand 14</span></div>
 					</div>
 					<div class="v-done" data-loop-done hidden>
 						<span class="v-done-mark" aria-hidden="true">✓</span>
 						<span data-loop-done-text></span>
 					</div>
+				</div>
+			</div>
+
+			<div class="wb-statusbar v-status" data-loop-status hidden>
+				<div class="wb-status-left">
+					<span data-loop-decided>0/1 decided</span>
+					<span class="wb-mini-bar" aria-hidden="true">
+						<span class="wb-hl-green" data-loop-mini="approve" style="width: 0%"></span>
+						<span class="wb-hl-red" data-loop-mini="reject" style="width: 0%"></span>
+					</span>
+					<span class="wb-stat-add">+1</span>
+					<span class="wb-session-id">session a7c4e91b</span>
+				</div>
+				<div class="wb-status-right" aria-hidden="true">
+					<span class="wb-foot-link">General note &amp; rules</span>
+					<span class="wb-commit-toggle"><span>Commit after</span><input type="checkbox" tabindex="-1" /></span>
 				</div>
 			</div>
 		</div>
@@ -496,12 +581,11 @@ const reason = 'Use the tracing crate instead of println.';
 
 	.v-topbar {
 		height: 42px;
-		padding: 0 10px 0 14px;
+		padding: 0 8px 0 14px;
 	}
 
-	.v-round {
-		color: var(--faint);
-		font: 400 11px var(--font-mono);
+	.v-dot-green {
+		background: var(--green);
 	}
 
 	.pane-approbo .wb-send-btn:disabled {
@@ -510,9 +594,10 @@ const reason = 'Use the tracing crate instead of println.';
 	}
 
 	.v-body[hidden],
+	.v-status[hidden],
 	.v-file[hidden],
 	.v-done[hidden],
-	.v-pin[hidden],
+	.v-prior[hidden],
 	.v-reason[hidden],
 	.wb-seg[hidden] {
 		display: none;
@@ -521,12 +606,11 @@ const reason = 'Use the tracing crate instead of println.';
 	/* The workbench stacks its rail at narrow widths (a container query in
 	   site.css); this pane keeps the rail beside the diff until phone width. */
 	.v-body {
-		grid-template-columns: 136px minmax(0, 1fr);
+		grid-template-columns: 36px 172px minmax(0, 1fr);
 		grid-template-rows: minmax(0, 1fr);
 	}
 
 	.v-body .wb-rail {
-		padding: 12px 8px 10px;
 		border-right: 1px solid var(--border);
 		border-bottom: 0;
 	}
@@ -537,7 +621,13 @@ const reason = 'Use the tracing crate instead of println.';
 	}
 
 	.v-main {
-		padding: 0 14px 16px;
+		padding: 0 16px 16px 18px;
+	}
+
+	.v-status {
+		height: 30px;
+		padding: 0 12px;
+		font-size: 10.5px;
 	}
 
 
@@ -549,50 +639,22 @@ const reason = 'Use the tracing crate instead of println.';
 		animation: loop-line 280ms ease-out both;
 	}
 
-	.v-file-head {
-		display: flex;
-		flex-wrap: wrap;
-		align-items: baseline;
-		gap: 0.3rem 0.5rem;
-		padding: 9px 0 8px;
-		border-bottom: 1px solid var(--border);
-		font: 500 12.5px var(--font-mono);
-	}
-
 	.v-dir {
-		color: var(--faint);
+		color: var(--muted);
 		font-weight: 400;
 	}
 
-	.v-add {
-		color: var(--green);
-		font-size: 11px;
+	/* Comment and Ask aren't part of this story, so they're labels, not buttons */
+	.wb-segbar span.wb-seg {
+		display: inline-flex;
+		align-items: center;
+		cursor: default;
 	}
 
-	.v-del {
-		color: var(--red);
-		font-size: 11px;
-	}
-
-	.v-flag {
-		margin-left: auto;
-		padding: 0 0.45rem;
-		border: 1px solid var(--amber-bd);
-		border-radius: 999px;
-		background: var(--amber-bg);
-		color: var(--amber);
-		font: 400 10.5px/1.6 var(--font-mono);
-	}
-
-	.v-flag[hidden] {
-		display: none;
-	}
-
-	.v-pin-text {
-		margin: 0;
-		color: var(--fg);
-		font-size: 12.5px;
-		line-height: 1.45;
+	.v-prior,
+	.v-prior svg {
+		color: var(--violet);
+		cursor: default;
 	}
 
 	.v-reason {
@@ -808,7 +870,14 @@ const reason = 'Use the tracing crate instead of println.';
 			grid-template-columns: minmax(0, 1fr);
 		}
 
-		.v-body .wb-rail {
+		.v-body .wb-rail,
+		.v-body .wb-activity,
+		.v-tabs,
+		.v-topbar .wb-win-btns,
+		.v-status .wb-status-right,
+		.v-status .wb-session-id,
+		.pane-approbo .wb-file-actions,
+		.pane-approbo .wb-seg[aria-hidden] {
 			display: none;
 		}
 
@@ -848,14 +917,21 @@ const reason = 'Use the tracing crate instead of println.';
 	const ty = (s: string) => `<span class="syn-type">${s}</span>`;
 	const nm = (s: string) => `<span class="syn-num">${s}</span>`;
 
+	const ctl = (s: string) => `<span class="syn-ctl">${s}</span>`;
+	const cm = (s: string) => `<span class="syn-cm">${s}</span>`;
+
+	// The lines around the change, numbered as in the real review of this file
 	const around = (added: string): Line[] => [
-		{ o: 17, n: 17, html: `${kw('pub fn')} ${fn('try_acquire')}(&amp;${kw('mut')} ${vr('self')}) -&gt; ${ty('bool')} {` },
-		{ o: 18, n: 18, html: `    ${vr('self')}.${fn('refill')}();` },
-		{ n: 19, add: true, html: `    ${added}` },
-		{ o: 19, n: 20, html: `    ${kw('if')} ${vr('self')}.tokens &gt; ${nm('0')} {` },
+		{ o: 15, n: 15, html: '' },
+		{ o: 16, n: 16, html: `    ${cm('/// Try to take one token.')}` },
+		{ o: 17, n: 17, html: `    ${kw('pub fn')} ${fn('try_acquire')}(&amp;${kw('mut self')}) -&gt; ${ty('bool')} {` },
+		{ n: 18, add: true, html: `        ${added}` },
+		{ o: 18, n: 19, html: `        ${kw('self')}.${fn('refill')}();` },
+		{ o: 19, n: 20, html: `        ${ctl('if')} ${kw('self')}.tokens &gt; ${nm('0')} {` },
+		{ o: 20, n: 21, html: `            ${kw('self')}.tokens -= ${nm('1')};` },
 	];
-	const FIRST = around(`${fn('println!')}(${st('"acquire: {} tokens left"')}, ${vr('self')}.tokens);`);
-	const FIX = around(`${fn('tracing::debug!')}(tokens = ${vr('self')}.tokens, ${st('"acquire"')});`);
+	const FIRST = around(`${fn('println!')}(${st('"acquire: {} tokens left"')}, ${kw('self')}.tokens);`);
+	const FIX = around(`tracing::${fn('debug!')}(tokens = ${kw('self')}.tokens, ${st('"acquire"')});`);
 	const NO_REASON = '(no reason given; reconsider the approach)';
 
 	const CAPTIONS = {
@@ -920,7 +996,14 @@ const reason = 'Use the tracing crate instead of println.';
 		const prompt = $<HTMLFormElement>('[data-loop-prompt]');
 		const start = $<HTMLButtonElement>('[data-loop-start]');
 		const approbo = $('[data-loop-approbo]');
-		const round = $('[data-loop-round]');
+		const status = $('[data-loop-status]');
+		const tabCount = $('[data-loop-tab-count]');
+		const decided = $('[data-loop-decided]');
+		const pending = $('[data-loop-pending]');
+		const miniApprove = $('[data-loop-mini="approve"]');
+		const miniReject = $('[data-loop-mini="reject"]');
+		const fileApprove = $('[data-loop-file-approve]');
+		const fileReject = $('[data-loop-file-reject]');
 		const send = $<HTMLButtonElement>('[data-loop-send]');
 		const hlApprove = $('[data-loop-hl="approve"]');
 		const hlReject = $('[data-loop-hl="reject"]');
@@ -928,10 +1011,7 @@ const reason = 'Use the tracing crate instead of println.';
 		const count = $('[data-loop-count]');
 		const file = $<HTMLButtonElement>('[data-loop-file]');
 		const pip = $('[data-loop-pip]');
-		const fileMeta = $('[data-loop-file-meta]');
 		const hunk = $('[data-loop-hunk]');
-		const del = $('[data-loop-del]');
-		const flag = $('[data-loop-flag]');
 		const pin = $('[data-loop-pin]');
 		const pinText = $('[data-loop-pin-text]');
 		const code = $('[data-loop-code]');
@@ -1021,9 +1101,18 @@ const reason = 'Use the tracing crate instead of println.';
 			approve.setAttribute('aria-pressed', String(value === 'approve'));
 			reject.setAttribute('aria-pressed', String(value === 'reject'));
 			pip.className = `wb-pip${value ? ` is-${value}` : ''}`;
-			hlApprove.style.width = value === 'approve' ? '100%' : '0%';
-			hlReject.style.width = value === 'reject' ? '100%' : '0%';
-			count.textContent = value ? '1/1' : '0/1';
+			for (const [bar, kind] of [[hlApprove, 'approve'], [hlReject, 'reject'], [miniApprove, 'approve'], [miniReject, 'reject']] as const) {
+				bar.style.width = value === kind ? '100%' : '0%';
+			}
+			const n = value ? '1/1' : '0/1';
+			count.textContent = n;
+			tabCount.textContent = n;
+			decided.textContent = `${n} decided`;
+			pending.textContent = value ? '0' : '1';
+			fileApprove.classList.toggle('is-green', value === 'approve');
+			fileReject.classList.toggle('is-red', value === 'reject');
+			// Like the app's button: "Send review" once there's something to send back
+			send.textContent = value === 'reject' ? 'Send review' : 'Submit';
 			reasonBox.hidden = value !== 'reject';
 			send.disabled = value === null;
 			cue(value ? send : null);
@@ -1052,7 +1141,7 @@ const reason = 'Use the tracing crate instead of println.';
 		bringForward(agentPane, 'agent');
 		bringForward(approbo, 'approbo');
 
-		const openReview = (label: string) => {
+		const openReview = () => {
 			// The window pops open the first time. Stacked, a window that's already
 			// open slides back up from its strip instead.
 			if (!(stacked.matches && approbo.classList.contains('is-open'))) {
@@ -1063,8 +1152,8 @@ const reason = 'Use the tracing crate instead of println.';
 			scene.classList.add('has-approbo');
 			setFront('approbo');
 			approbo.removeAttribute('aria-hidden');
-			round.textContent = label;
 			vbody.hidden = false;
+			status.hidden = false;
 			done.hidden = true;
 			hunk.hidden = false;
 			file.classList.add('is-active');
@@ -1099,14 +1188,11 @@ const reason = 'Use the tracing crate instead of println.';
 			approbo.setAttribute('aria-hidden', 'true');
 			scene.classList.remove('has-approbo');
 			setFront('agent');
-			round.textContent = '';
 			vbody.hidden = true;
+			status.hidden = true;
 			hunk.hidden = true;
 			done.hidden = true;
 			file.classList.remove('is-active');
-			fileMeta.textContent = '+1';
-			del.textContent = '';
-			flag.hidden = false;
 			pin.hidden = true;
 			reject.hidden = false;
 			reasonInput.value = firstReason;
@@ -1144,7 +1230,7 @@ const reason = 'Use the tracing crate instead of println.';
 			await wait(650);
 			if (id !== run) return;
 			hook('Stop hook opened Approbo · waiting for your review');
-			openReview('review 1');
+			openReview();
 			setStage(
 				'open',
 				CAPTIONS.open,
@@ -1236,8 +1322,7 @@ const reason = 'Use the tracing crate instead of println.';
 			if (id !== run) return;
 			hook('Stop hook opened the next review');
 
-			openReview('review 2');
-			flag.hidden = true;
+			openReview();
 			pin.hidden = false;
 			pinText.textContent = why;
 			showCode(FIX);
