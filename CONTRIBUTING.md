@@ -83,6 +83,7 @@ when it isn't the `approbo` on your `PATH`.
 | `src/gpu.rs` | on WSL, finding out in a throwaway process whether Mesa's `d3d12` GPU driver works, and choosing it at startup when it does |
 | `src/perf.rs` | bench mode (`APPROBO_BENCH`): the key script both interfaces run, and the timings they write; the terminal's side is `ui/tui/bench.rs`, the window's `ui/gui/bench.rs` |
 | `benches/perf.rs` | the performance suite, which runs bench mode on large diffs and compares with a saved baseline |
+| `scripts/screenshots.py` | retakes the README and docs screenshots (see [Scripted screenshots](#scripted-screenshots)) |
 | `tests/` | `review/` runs whole review workflows against the built binary, one file per workflow (`plain.rs`, `hook.rs`, `watch.rs`, `nav.rs`) on a shared `harness.rs`, `packs.rs` runs the language pack cases in `tests/packs/`, `agents.rs` runs the agent pack cases in `tests/agents/`, and `workflows.rs` checks the actions lockfile |
 
 ## Rules that keep it this way
@@ -402,70 +403,26 @@ WSLg on Linux). The window opens at 1320×880 logical pixels, so with display
 scaling, the PNG is larger by the scale factor. For the terminal, use a terminal
 recorder, like the one behind `docs/tui-demo.svg`.
 
-### Regenerating `docs/screenshot.png`
+### Regenerating the README and docs screenshots
 
-The README screenshot is a small two-file change in a repository named
-`ratelimit`. Run these commands from the root of the approbo checkout, with the
-`approbo` you want to picture on your `PATH` (for example after
-`cargo install --path .`). They write to `$OLDPWD/docs`.
+`scripts/screenshots.py` retakes `docs/screenshot.png` and the pictures in
+`site/src/content/docs/images/` (all but `tui-demo.svg`). Run it from anywhere,
+with the `approbo` you want to picture on your `PATH` (for example after
+`cargo install --path .`), or point `APPROBO_BIN` at another build:
 
 ```sh
-D=$(mktemp -d)/ratelimit && mkdir -p "$D/src" && cd "$D" && git init -q
-cat > Cargo.toml <<'TOML'
-[package]
-name = "ratelimit"
-version = "0.1.0"
-edition = "2021"
-
-[dependencies]
-TOML
-cat > src/limiter.rs <<'RS'
-use std::time::{Duration, Instant};
-
-/// A token bucket.
-pub struct Limiter {
-    tokens: u32,
-    capacity: u32,
-    refill_every: Duration,
-    last: Instant,
-}
-
-impl Limiter {
-    pub fn new(capacity: u32, refill_every: Duration) -> Self {
-        Limiter { tokens: capacity, capacity, refill_every, last: Instant::now() }
-    }
-
-    /// Try to take one token.
-    pub fn try_acquire(&mut self) -> bool {
-        self.refill();
-        if self.tokens > 0 {
-            self.tokens -= 1;
-            true
-        } else {
-            false
-        }
-    }
-
-    fn refill(&mut self) {
-        let elapsed = self.last.elapsed();
-        if elapsed >= self.refill_every {
-            self.tokens = self.capacity;
-            self.last = Instant::now();
-        }
-    }
-}
-RS
-git add -A && git -c user.name=demo -c user.email=demo@example.com commit -qm init
-
-# The change under review: a dependency, a debug println, a new refill rule.
-sed -i 's/^\[dependencies\]/[dependencies]\ntracing = "0.1"/' Cargo.toml
-sed -i 's/^        self.refill();/        println!("acquire: {} tokens left", self.tokens);\n        self.refill();/' src/limiter.rs
-sed -i 's|^        if elapsed >= self.refill_every {|        // Refill proportionally instead of all at once.\n        let earned = (elapsed.as_millis() / self.refill_every.as_millis().max(1)) as u32;\n        if earned > 0 {|' src/limiter.rs
-sed -i 's/^            self.tokens = self.capacity;/            self.tokens = (self.tokens + earned).min(self.capacity);/' src/limiter.rs
-
-APPROBO_SCREENSHOT="$OLDPWD/docs/screenshot.png" \
-APPROBO_KEYS='A r "Remove the debug println, use the tracing crate if you need logs here." Escape j' \
-  approbo --gui .
+python3 scripts/screenshots.py              # all of them
+python3 scripts/screenshots.py turn split   # just these
 ```
 
-The `ratelimit` repository is also the example used throughout the docs.
+The names are `screenshot` (the README's), `agent-notes`, `split` and `turn`.
+
+Each picture reviews the same small change to a repository named `ratelimit`,
+the example used throughout the docs: a `tracing` dependency, a debug `println`
+and a new refill rule. The README's is a review started by hand. The docs' come
+from an agent's turn, which the script plays through the real `approbo hook` and
+`approbo note` the way Claude Code runs them, so the review has its notes, its
+Turn tab and a test run. It all happens in a temporary home directory, so your
+config doesn't change the pictures, and nothing is written outside it except
+the PNGs. A change to what the pictures show, such as the keys pressed or the
+agent's notes, goes in the script.
