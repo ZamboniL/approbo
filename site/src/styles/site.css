@@ -18,6 +18,7 @@ html {
 	--syn-cm: #6a9955;
 	--syn-num: #b5cea8;
 	--syn-type: #4ec9b0;
+	--syn-ctl: #c586c0;
 }
 
 :root[data-theme='light'] {
@@ -28,6 +29,7 @@ html {
 	--syn-cm: #008000;
 	--syn-num: #098658;
 	--syn-type: #267f99;
+	--syn-ctl: #af00db;
 }
 
 body {
@@ -1556,6 +1558,7 @@ h3 {
 .wb-line.is-del .wb-sign { color: var(--red); }
 
 .syn-kw { color: var(--syn-kw); }
+.syn-ctl { color: var(--syn-ctl); }
 .syn-fn { color: var(--syn-fn); }
 .syn-var { color: var(--syn-var); }
 .syn-str { color: var(--syn-str); }
@@ -2021,9 +2024,35 @@ button.wb-gap-bar:hover .wb-gap-expand {
 /* Exact colors & layout from src/ui/tui/theme.rs, draw.rs, render.rs, rows.rs */
 
 .wb-tui {
+	/* The terminal interface keeps its own colors and always highlights with Dark+ */
+	--syn-kw: #569cd6;
+	--syn-fn: #dcdcaa;
+	--syn-var: #9cdcfe;
+	--syn-str: #ce9178;
+	--syn-cm: #6a9955;
+	--syn-num: #b5cea8;
+	--syn-type: #4ec9b0;
+	--syn-ctl: #c586c0;
 	background: #1e2127;
-	color: #d4d7dd;
+	color: #d4d4d4;
 	font: 11.5px/1.46 var(--font-mono);
+}
+
+.tui-fheading {
+	height: 19px;
+	padding-left: 4px;
+	color: #d4d7dd;
+	font-weight: 700;
+	white-space: pre;
+}
+
+.tui-k-group {
+	flex-shrink: 0;
+	padding: 0 2px;
+}
+
+.tui-k-group .tui-k {
+	padding: 0;
 }
 
 .tui-top {
@@ -2308,13 +2337,6 @@ button.wb-gap-bar:hover .wb-gap-expand {
 }
 
 /* TUI Nord/Base16 syntax colors matching tui-demo.svg */
-.ts-kw { color: #b48ead; }
-.ts-fn { color: #8fa1b3; }
-.ts-var { color: #bf616a; }
-.ts-str { color: #a3be8c; }
-.ts-num { color: #d08770; }
-.ts-cm { color: #65737e; }
-.ts-txt { color: #c0c5ce; }
 
 /* TUI Turn floating overlay modal (exact draw.rs turn_box()) */
 .tui-turn-overlay {

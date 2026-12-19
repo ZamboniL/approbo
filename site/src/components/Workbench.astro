@@ -523,7 +523,7 @@ import heroShot from '../assets/hero-workbench.png';
 				<div class="tui-top">
 					<div class="tui-row1">
 						<div class="tui-row1-left" data-wb-tui-topstats></div>
-						<button type="button" class="tui-submit-chip" data-wb-send data-wb-tui-submit> S send feedback </button>
+						<button type="button" class="tui-submit-chip" data-wb-send data-wb-tui-submit> S send to agent </button>
 					</div>
 					<div class="tui-row2">
 						<span class="tui-accent"> Asked: </span><span class="tui-text">Make the limiter refill in proportion to elapsed time, and add tracing for logging.</span>
@@ -575,23 +575,17 @@ import heroShot from '../assets/hero-workbench.png';
 					<div class="tui-key-line">
 						<button type="button" class="tui-k" data-wb-tui-nav="next">j/k move</button>
 						<span class="tui-dot-sep">·</span>
-						<button type="button" class="tui-k" data-wb-tui-act="approve">a approve</button>
+						<span class="tui-k">Ctrl+F find</span>
 						<span class="tui-dot-sep">·</span>
-						<button type="button" class="tui-k" data-wb-tui-act="reject">r reject</button>
+						<span class="tui-k">Ctrl+P jump</span>
 						<span class="tui-dot-sep">·</span>
-						<button type="button" class="tui-k" data-wb-tui-act="comment">c comment</button>
+						<span class="tui-k-group"><button type="button" class="tui-k" data-wb-tui-act="approve">a</button>/<button type="button" class="tui-k" data-wb-tui-act="reject">r</button>/<button type="button" class="tui-k" data-wb-tui-act="comment">c</button>/<button type="button" class="tui-k" data-wb-tui-act="ask">w</button> decide</span>
 						<span class="tui-dot-sep">·</span>
-						<button type="button" class="tui-k" data-wb-tui-act="ask">w ask</button>
+						<span class="tui-k">p split</span>
 						<span class="tui-dot-sep">·</span>
-						<button type="button" class="tui-k" data-wb-tui-act="clear">x clear</button>
+						<span class="tui-k">E suggest</span>
 						<span class="tui-dot-sep">·</span>
-						<button type="button" class="tui-k" data-wb-full="limiter">f full</button>
-						<span class="tui-dot-sep">·</span>
-						<button type="button" class="tui-k" data-wb-split>s split</button>
-						<span class="tui-dot-sep">·</span>
-						<button type="button" class="tui-k" data-wb-tui-tab>t turn</button>
-						<span class="tui-dot-sep">·</span>
-						<button type="button" class="tui-k" data-wb-tui-commit>o commit</button>
+						<span class="tui-k">? help</span>
 						<span class="tui-dot-sep">·</span>
 						<button type="button" class="tui-k" data-wb-send>S submit</button>
 					</div>
@@ -622,7 +616,6 @@ import heroShot from '../assets/hero-workbench.png';
 		newNo: string;
 		kind: 'ctx' | 'add' | 'del';
 		html: string;
-		tuiHtml: string;
 	}
 
 	interface HunkMeta {
@@ -645,7 +638,7 @@ import heroShot from '../assets/hero-workbench.png';
 			idxLabel: '',
 			rangeHeader: '@@ -4,3 +4,4 @@',
 			label: 'Cargo.toml (1 of 1)',
-			agentHeadline: '',
+			agentHeadline: 'Claude: Add tracing for logging',
 			agentRationale: '',
 			diffSnippet: ' [dependencies]\n+tracing = "0.1"',
 			lines: [
@@ -654,28 +647,24 @@ import heroShot from '../assets/hero-workbench.png';
 					newNo: '4',
 					kind: 'ctx',
 					html: '<span class="syn-var">edition</span> = <span class="syn-str">"2021"</span>',
-					tuiHtml: '<span class="ts-var">edition</span> <span class="ts-txt">=</span> <span class="ts-str">"2021"</span>',
 				},
 				{
 					oldNo: '5',
 					newNo: '5',
 					kind: 'ctx',
 					html: '',
-					tuiHtml: '',
 				},
 				{
 					oldNo: '6',
 					newNo: '6',
 					kind: 'ctx',
 					html: '[dependencies]',
-					tuiHtml: '<span class="ts-txt">[dependencies]</span>',
 				},
 				{
 					oldNo: '',
 					newNo: '7',
 					kind: 'add',
 					html: '<span class="syn-var">tracing</span> = <span class="syn-str">"0.1"</span>',
-					tuiHtml: '<span class="ts-var">tracing</span> <span class="ts-txt">=</span> <span class="ts-str">"0.1"</span>',
 				},
 			],
 			defaultNotes: {
@@ -700,49 +689,42 @@ import heroShot from '../assets/hero-workbench.png';
 					newNo: '19',
 					kind: 'ctx',
 					html: '',
-					tuiHtml: '',
 				},
 				{
 					oldNo: '20',
 					newNo: '20',
 					kind: 'ctx',
 					html: '    <span class="syn-cm">/// Try to take one token.</span>',
-					tuiHtml: '    <span class="ts-cm">/// Try to take one token.</span>',
 				},
 				{
 					oldNo: '21',
 					newNo: '21',
 					kind: 'ctx',
-					html: '    <span class="syn-kw">pub fn</span> <span class="syn-fn">try_acquire</span>(&amp;<span class="syn-kw">mut</span> <span class="syn-var">self</span>) -&gt; <span class="syn-type">bool</span> {',
-					tuiHtml: '    <span class="ts-kw">pub fn</span> <span class="ts-fn">try_acquire</span><span class="ts-txt">(&amp;</span><span class="ts-kw">mut</span> <span class="ts-var">self</span><span class="ts-txt">) -&gt;</span> <span class="ts-kw">bool</span> <span class="ts-txt">{</span>',
+					html: '    <span class="syn-kw">pub fn</span> <span class="syn-fn">try_acquire</span>(&amp;<span class="syn-kw">mut</span> <span class="syn-kw">self</span>) -&gt; <span class="syn-type">bool</span> {',
 				},
 				{
 					oldNo: '',
 					newNo: '22',
 					kind: 'add',
-					html: '        <span class="syn-fn">println!</span>(<span class="syn-str">"acquire: {} tokens left"</span>, <span class="syn-var">self</span>.tokens);',
-					tuiHtml: '        <span class="ts-txt">println!(</span><span class="ts-str">"acquire: <span class="ts-num">{}</span> tokens left"</span><span class="ts-txt">,</span> <span class="ts-var">self</span><span class="ts-txt">.tokens);</span>',
+					html: '        <span class="syn-fn">println!</span>(<span class="syn-str">"acquire: {} tokens left"</span>, <span class="syn-kw">self</span>.tokens);',
 				},
 				{
 					oldNo: '22',
 					newNo: '23',
 					kind: 'ctx',
-					html: '        <span class="syn-var">self</span>.<span class="syn-fn">refill</span>();',
-					tuiHtml: '        <span class="ts-var">self</span><span class="ts-txt">.</span><span class="ts-fn">refill</span><span class="ts-txt">();</span>',
+					html: '        <span class="syn-kw">self</span>.<span class="syn-fn">refill</span>();',
 				},
 				{
 					oldNo: '23',
 					newNo: '24',
 					kind: 'ctx',
-					html: '        <span class="syn-kw">if</span> <span class="syn-var">self</span>.tokens &gt; <span class="syn-num">0</span> {',
-					tuiHtml: '        <span class="ts-kw">if</span> <span class="ts-var">self</span><span class="ts-txt">.tokens &gt;</span> <span class="ts-num">0</span> <span class="ts-txt">{</span>',
+					html: '        <span class="syn-ctl">if</span> <span class="syn-kw">self</span>.tokens &gt; <span class="syn-num">0</span> {',
 				},
 				{
 					oldNo: '24',
 					newNo: '25',
 					kind: 'ctx',
-					html: '            <span class="syn-var">self</span>.tokens -= <span class="syn-num">1</span>;',
-					tuiHtml: '            <span class="ts-var">self</span><span class="ts-txt">.tokens -=</span> <span class="ts-num">1</span><span class="ts-txt">;</span>',
+					html: '            <span class="syn-kw">self</span>.tokens -= <span class="syn-num">1</span>;',
 				},
 			],
 			defaultNotes: {
@@ -767,84 +749,72 @@ import heroShot from '../assets/hero-workbench.png';
 					newNo: '31',
 					kind: 'ctx',
 					html: '',
-					tuiHtml: '',
 				},
 				{
 					oldNo: '31',
 					newNo: '32',
 					kind: 'ctx',
-					html: '    <span class="syn-kw">fn</span> <span class="syn-fn">refill</span>(&amp;<span class="syn-kw">mut</span> <span class="syn-var">self</span>) {',
-					tuiHtml: '    <span class="ts-kw">fn</span> <span class="ts-fn">refill</span><span class="ts-txt">(&amp;</span><span class="ts-kw">mut</span> <span class="ts-var">self</span><span class="ts-txt">) {</span>',
+					html: '    <span class="syn-kw">fn</span> <span class="syn-fn">refill</span>(&amp;<span class="syn-kw">mut</span> <span class="syn-kw">self</span>) {',
 				},
 				{
 					oldNo: '32',
 					newNo: '33',
 					kind: 'ctx',
-					html: '        <span class="syn-kw">let</span> elapsed = <span class="syn-var">self</span>.last.<span class="syn-fn">elapsed</span>();',
-					tuiHtml: '        <span class="ts-kw">let</span> <span class="ts-txt">elapsed =</span> <span class="ts-var">self</span><span class="ts-txt">.last.</span><span class="ts-fn">elapsed</span><span class="ts-txt">();</span>',
+					html: '        <span class="syn-kw">let</span> elapsed = <span class="syn-kw">self</span>.last.<span class="syn-fn">elapsed</span>();',
 				},
 				{
 					oldNo: '33',
 					newNo: '',
 					kind: 'del',
-					html: '        <span class="syn-kw">if</span> elapsed &gt;= <span class="syn-var">self</span>.refill_every {',
-					tuiHtml: '        <span class="ts-kw">if</span> <span class="ts-txt">elapsed &gt;=</span> <span class="ts-var">self</span><span class="ts-txt">.refill_every {</span>',
+					html: '        <span class="syn-ctl">if</span> elapsed &gt;= <span class="syn-kw">self</span>.refill_every {',
 				},
 				{
 					oldNo: '34',
 					newNo: '',
 					kind: 'del',
-					html: '            <span class="syn-var">self</span>.tokens = <span class="syn-var">self</span>.capacity;',
-					tuiHtml: '            <span class="ts-var">self</span><span class="ts-txt">.tokens =</span> <span class="ts-var">self</span><span class="ts-txt">.capacity;</span>',
+					html: '            <span class="syn-kw">self</span>.tokens = <span class="syn-kw">self</span>.capacity;',
 				},
 				{
 					oldNo: '',
 					newNo: '34',
 					kind: 'add',
 					html: '        <span class="syn-cm">// Refill proportionally instead of all at once.</span>',
-					tuiHtml: '        <span class="ts-cm">// Refill proportionally instead of all at once.</span>',
 				},
 				{
 					oldNo: '',
 					newNo: '35',
 					kind: 'add',
-					html: '        <span class="syn-kw">let</span> earned = (elapsed.<span class="syn-fn">as_millis</span>() / <span class="syn-var">self</span>.refill_every.<span class="syn-fn">as_millis</span>().<span class="syn-fn">max</span>(<span class="syn-num">1</span>)) <span class="syn-kw">as</span> <span class="syn-type">u32</span>;',
-					tuiHtml: '        <span class="ts-kw">let</span> <span class="ts-txt">earned = (elapsed.</span><span class="ts-fn">as_millis</span><span class="ts-txt">() /</span> <span class="ts-var">self</span><span class="ts-txt">.refill_every.</span><span class="ts-fn">as_millis</span><span class="ts-txt">().</span><span class="ts-fn">max</span><span class="ts-txt">(</span><span class="ts-num">1</span><span class="ts-txt">))</span> <span class="ts-kw">as u32</span><span class="ts-txt">;</span>',
+					html: '        <span class="syn-kw">let</span> earned = (elapsed.<span class="syn-fn">as_millis</span>() / <span class="syn-kw">self</span>.refill_every.<span class="syn-fn">as_millis</span>().<span class="syn-fn">max</span>(<span class="syn-num">1</span>)) <span class="syn-kw">as</span> <span class="syn-type">u32</span>;',
 				},
 				{
 					oldNo: '',
 					newNo: '36',
 					kind: 'add',
-					html: '        <span class="syn-kw">if</span> earned &gt; <span class="syn-num">0</span> {',
-					tuiHtml: '        <span class="ts-kw">if</span> <span class="ts-txt">earned &gt;</span> <span class="ts-num">0</span> <span class="ts-txt">{</span>',
+					html: '        <span class="syn-ctl">if</span> earned &gt; <span class="syn-num">0</span> {',
 				},
 				{
 					oldNo: '',
 					newNo: '37',
 					kind: 'add',
-					html: '            <span class="syn-var">self</span>.tokens = (<span class="syn-var">self</span>.tokens + earned).<span class="syn-fn">min</span>(<span class="syn-var">self</span>.capacity);',
-					tuiHtml: '            <span class="ts-var">self</span><span class="ts-txt">.tokens = (</span><span class="ts-var">self</span><span class="ts-txt">.tokens + earned).</span><span class="ts-fn">min</span><span class="ts-txt">(</span><span class="ts-var">self</span><span class="ts-txt">.capacity);</span>',
+					html: '            <span class="syn-kw">self</span>.tokens = (<span class="syn-kw">self</span>.tokens + earned).<span class="syn-fn">min</span>(<span class="syn-kw">self</span>.capacity);',
 				},
 				{
 					oldNo: '35',
 					newNo: '38',
 					kind: 'ctx',
-					html: '            <span class="syn-var">self</span>.last = <span class="syn-type">Instant</span>::<span class="syn-fn">now</span>();',
-					tuiHtml: '            <span class="ts-var">self</span><span class="ts-txt">.last =</span> <span class="ts-txt">Instant::</span><span class="ts-fn">now</span><span class="ts-txt">();</span>',
+					html: '            <span class="syn-kw">self</span>.last = <span class="syn-type">Instant</span>::<span class="syn-fn">now</span>();',
 				},
 				{
 					oldNo: '36',
 					newNo: '39',
 					kind: 'ctx',
 					html: '        }',
-					tuiHtml: '        <span class="ts-txt">}</span>',
 				},
 				{
 					oldNo: '37',
 					newNo: '40',
 					kind: 'ctx',
 					html: '    }',
-					tuiHtml: '    <span class="ts-txt">}</span>',
 				},
 			],
 			defaultNotes: {
@@ -857,11 +827,11 @@ import heroShot from '../assets/hero-workbench.png';
 	];
 
 	const FULL_GAP_LINES: DiffLine[] = [
-		{ oldNo: '25', newNo: '26', kind: 'ctx', html: '            <span class="syn-kw">true</span>', tuiHtml: '            <span class="ts-kw">true</span>' },
-		{ oldNo: '26', newNo: '27', kind: 'ctx', html: '        } <span class="syn-kw">else</span> {', tuiHtml: '        <span class="ts-txt">}</span> <span class="ts-kw">else</span> <span class="ts-txt">{</span>' },
-		{ oldNo: '27', newNo: '28', kind: 'ctx', html: '            <span class="syn-kw">false</span>', tuiHtml: '            <span class="ts-kw">false</span>' },
-		{ oldNo: '28', newNo: '29', kind: 'ctx', html: '        }', tuiHtml: '        <span class="ts-txt">}</span>' },
-		{ oldNo: '29', newNo: '30', kind: 'ctx', html: '    }', tuiHtml: '    <span class="ts-txt">}</span>' },
+		{ oldNo: '25', newNo: '26', kind: 'ctx', html: '            <span class="syn-kw">true</span>' },
+		{ oldNo: '26', newNo: '27', kind: 'ctx', html: '        } <span class="syn-ctl">else</span> {' },
+		{ oldNo: '27', newNo: '28', kind: 'ctx', html: '            <span class="syn-kw">false</span>' },
+		{ oldNo: '28', newNo: '29', kind: 'ctx', html: '        }' },
+		{ oldNo: '29', newNo: '30', kind: 'ctx', html: '    }' },
 	];
 
 	const NOTE_TITLES: Record<Exclude<Decision, null>, string> = {
@@ -1043,13 +1013,13 @@ import heroShot from '../assets/hero-workbench.png';
 				return FULL_GAP_LINES.map((l) => {
 					const o = l.oldNo.padStart(3, ' ');
 					const n = l.newNo.padStart(3, ' ');
-					return `<div class="tui-dline tui-gap"><span class="tui-bar-sp"> </span><span class="tui-dbody"><span class="tui-dim"> ${o} ${n} </span>  ${l.tuiHtml}</span></div>`;
+					return `<div class="tui-dline tui-gap"><span class="tui-bar-sp"> </span><span class="tui-dbody"><span class="tui-dim"> ${o} ${n} </span>  ${l.html}</span></div>`;
 				}).join('');
 			}
 			return FULL_GAP_LINES.map((l) => {
 				const o = l.oldNo.padStart(3, ' ');
 				const n = l.newNo.padStart(3, ' ');
-				return `<div class="tui-srow tui-gap"><span class="tui-bar-sp"> </span><span class="tui-scell"><span class="tui-dim"> ${o} </span>  ${l.tuiHtml}</span><span class="tui-sdiv">│</span><span class="tui-scell"><span class="tui-dim"> ${n} </span>  ${l.tuiHtml}</span></div>`;
+				return `<div class="tui-srow tui-gap"><span class="tui-bar-sp"> </span><span class="tui-scell"><span class="tui-dim"> ${o} </span>  ${l.html}</span><span class="tui-sdiv">│</span><span class="tui-scell"><span class="tui-dim"> ${n} </span>  ${l.html}</span></div>`;
 			}).join('');
 		}
 
@@ -1083,7 +1053,7 @@ import heroShot from '../assets/hero-workbench.png';
 					const sign = l.kind === 'add' ? '<span class="tui-green">+</span>' : l.kind === 'del' ? '<span class="tui-red">-</span>' : ' ';
 					const o = l.oldNo.padStart(3, ' ');
 					const n = l.newNo.padStart(3, ' ');
-					out += `<div class="tui-dline${rowCls}">${bar}<span class="tui-dbody"><span class="tui-dim"> ${o} ${n} </span>${sign} ${l.tuiHtml}</span></div>`;
+					out += `<div class="tui-dline${rowCls}">${bar}<span class="tui-dbody"><span class="tui-dim"> ${o} ${n} </span>${sign} ${l.html}</span></div>`;
 				}
 			} else {
 				for (const [left, right] of buildSplitPairs(h.lines)) {
@@ -1093,7 +1063,7 @@ import heroShot from '../assets/hero-workbench.png';
 					const rNo = (right?.newNo ?? '').padStart(3, ' ');
 					const lSign = left?.kind === 'del' ? '<span class="tui-red">-</span>' : ' ';
 					const rSign = right?.kind === 'add' ? '<span class="tui-green">+</span>' : ' ';
-					out += `<div class="tui-srow">${bar}<span class="tui-scell${lCls}"><span class="tui-dim"> ${lNo} </span>${lSign} ${left?.tuiHtml ?? ''}</span><span class="tui-sdiv">│</span><span class="tui-scell${rCls}"><span class="tui-dim"> ${rNo} </span>${rSign} ${right?.tuiHtml ?? ''}</span></div>`;
+					out += `<div class="tui-srow">${bar}<span class="tui-scell${lCls}"><span class="tui-dim"> ${lNo} </span>${lSign} ${(left?.html ?? '')}</span><span class="tui-sdiv">│</span><span class="tui-scell${rCls}"><span class="tui-dim"> ${rNo} </span>${rSign} ${(right?.html ?? '')}</span></div>`;
 				}
 			}
 
@@ -1130,7 +1100,7 @@ import heroShot from '../assets/hero-workbench.png';
 				if (pending) bits.push(`<span class="tui-dim"> · ${pending} pending</span>`);
 				bits.push(`<span class="tui-amber"> · edited after last test</span>`);
 				if (commitAfter) bits.push(`<span class="tui-green"> · commit on submit (o)</span>`);
-				bits.push(`<span class="tui-accent"> · t: the turn</span>`);
+				bits.push(`<span class="tui-accent"> · session a7c4e91b · Make the limiter refill in proportion to elapsed time, and add tracing for logging.</span>`);
 				const topStatsHtml = bits.join('');
 				if (topStatsHtml !== lastTuiTopStatsHtml) {
 					lastTuiTopStatsHtml = topStatsHtml;
@@ -1145,7 +1115,7 @@ import heroShot from '../assets/hero-workbench.png';
 				generalNote.trim().length > 0 ||
 				rules.some((r) => r.trim().length > 0);
 			if (submitChip) {
-				submitChip.textContent = willSend ? ' S send feedback ' : ' S let agent finish ';
+				submitChip.textContent = willSend ? ' S send to agent ' : ' S submit ';
 			}
 
 			const filesEl = root!.querySelector<HTMLElement>('[data-wb-tui-files]');
@@ -1157,6 +1127,7 @@ import heroShot from '../assets/hero-workbench.png';
 				const limCol = limHasRej ? 'tui-red' : limDec === 2 ? 'tui-green' : 'tui-dim';
 
 				const filesHtml = `
+					<div class="tui-fheading"> Files (2)</div>
 					<button type="button" class="tui-frow${activeFile === 'cargo' ? ' is-sel' : ''}" data-tui-pick-file="cargo">
 						<span class="tui-fmarks"><span class="tui-amber tui-bold">!</span><span class="tui-amber">M</span></span>
 						<span class="tui-fpath">Cargo.toml</span>
@@ -1203,7 +1174,6 @@ import heroShot from '../assets/hero-workbench.png';
 				// Cargo.toml file header + file notes
 				html += `<div class="tui-fhead" data-tui-file-head="cargo" data-tui-fold="cargo"><span class="tui-fhead-l"><span class="tui-dim"> ${folded.cargo ? '▸' : '▾'} </span><span class="tui-amber">M </span><span class="tui-text tui-bold">Cargo.toml</span><span class="tui-dim">  modified ·</span><span class="tui-green"> +1</span><span class="tui-dim"> · toml${splitView ? ' · <span class="tui-accent">split</span>' : ''} · ${cargoDec}/1 decided</span><span class="tui-amber"> · ⚠ 1 medium</span></span>${cargoAllApp ? '<span class="tui-fbadge is-approve"> file approved </span>' : ''}</div>`;
 				html += `<div class="tui-tnote"><span class="tui-bar-sp"> </span><span class="tui-amber">  ⚠ dependencies changed: tracing = "0.1"</span></div>`;
-				html += `<div class="tui-tnote"><span class="tui-bar-sp"> </span><span class="tui-teal">  ✎ Agent: Add tracing dependency for structured logging</span></div>`;
 
 				if (folded.cargo) {
 					html += `<div class="tui-folded" data-tui-fold="cargo">   1 hunk folded (Space to expand)</div>`;
