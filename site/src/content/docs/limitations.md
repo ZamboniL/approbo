@@ -45,11 +45,6 @@ When reviewing a patch outside a repository (or without its original commits),
 full-file view can't fill in unchanged lines between hunks, and syntax
 highlighting starts fresh at each hunk.
 
-## git's pager
-
-When used as git's pager, approbo only sees what git outputs, so untracked
-files aren't included.
-
 ## Agents
 
 Hook integration works with Claude Code, Antigravity, Codex, and any other
