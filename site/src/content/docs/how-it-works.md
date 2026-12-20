@@ -70,5 +70,5 @@ approbo saves your in-progress decisions and comments automatically (see
 or let a hook time out, reopening the same review restores your decisions for
 every file whose contents haven't changed.
 
-Submitting clears the draft. To discard a draft on purpose, click the skip
-button in the window, or press `q` in the terminal and confirm with `y`.
+Submitting clears the draft. To discard a draft on purpose, skip the review in
+the window, or quit the terminal and confirm.

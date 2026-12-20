@@ -154,7 +154,7 @@ approbo inbox [--list] [OPTIONS]
 ```
 
 Opens a multi-session inbox that watches pending agent turns across all git
-repositories, lets you switch sessions with `I`, inspect repository history in
+repositories, lets you switch sessions, inspect repository history in
 the **Git** sidebar tab, and advances to the next pending turn after you
 submit. By default (`[ui].inbox = true`), `approbo hook` launches and routes
 waiting Stop turns into this single shared inbox window. See

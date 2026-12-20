@@ -72,6 +72,7 @@ Pressing a hunk's current decision key a second time clears it.
 | `<` / `>` | resize split-view panes | |
 | `Ctrl+F` | search text in the diff | window |
 | `Ctrl+P` | quick-open a changed file, or type `@name` to jump to a symbol defined in the diff | |
+| `Ctrl+Shift+P` | open the command palette, which finds any action by name | |
 | `d` | peek definitions and references for the highlighted identifier (or pick one from the hunk); `Enter` jumps or opens your editor, `e` opens your editor | |
 | `e`, `Ctrl+O` | open the current file and line in your external editor | |
 | click or select an identifier | highlight all occurrences in the file (`Esc` clears) | |

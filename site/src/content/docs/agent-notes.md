@@ -71,7 +71,7 @@ Press `}` and `{` to jump between hunks that have notes.
 
 ## Answers to your questions
 
-When you ask a question (`w`), the feedback tells the agent to record its
+When you ask a question about a hunk, the feedback tells the agent to record its
 answer on those lines with `approbo note`. On the next review, your question
 (`↺ You asked: ...`) and the agent's answer (`↳ Claude: ...`) appear together
 as a thread above the hunk. Notes left on rejected or commented hunks appear as

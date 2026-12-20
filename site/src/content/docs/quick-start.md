@@ -35,14 +35,14 @@ changes works the same way.
 
    ![approbo in the terminal](images/tui-demo.svg)
 
-3. Move around. Press `j` and `k` to move between hunks, and `]` and `[` to jump
-   between files.
+3. Move around. Click a file in the rail on the left, or step through hunks
+   with `j` and `k`.
 
-4. Approve the dependency. With `Cargo.toml` selected, press `A` to approve the
-   whole file. The file folds away and approbo moves to the next file.
+4. Approve the dependency. On `Cargo.toml`, click **Approve file** (or press
+   `A`). The file folds away and approbo moves to the next file.
 
-5. Reject the debug output. On the hunk that adds `println!`, press `r`, type a
-   reason, and press `Esc` in the window (or `Enter` in the terminal):
+5. Reject the debug output. On the hunk that adds `println!`, choose **Reject**
+   (`r`) and write a reason:
 
    ```text
    Remove the debug println, use the tracing crate if you need logs here.
@@ -50,11 +50,11 @@ changes works the same way.
 
    The hunk is now marked rejected, with your reason shown above the code.
 
-6. Ask about the refill rule. On the next hunk, press `w`, type a question, and
-   save it. Questions keep the code as it is and ask the agent to explain it.
+6. Ask about the refill rule. On the next hunk, choose **Ask** (`w`) and write
+   a question. Questions keep the code as it is and ask the agent to explain
+   it.
 
-7. Submit the review. Press `Ctrl+Enter` or `Ctrl+S` (or click **Submit** in the
-   window; in the terminal, `S` asks for confirmation first).
+7. Submit the review with **Submit** at the top right, or `Ctrl+Enter`.
 
 8. Check git:
 
@@ -86,5 +86,5 @@ changes works the same way.
    receives](feedback.md) shows the full message format.
 
 If you close approbo before submitting, your decisions are saved as a draft and
-restored the next time you open the review. To discard them instead, click the
-skip button in the window, or press `q` in the terminal and answer `y`.
+restored the next time you open the review. To discard them instead, skip the
+review in the window, or quit the terminal and confirm.

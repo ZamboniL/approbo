@@ -80,7 +80,7 @@ How hunks are shown when a review opens. Default `"unified"`.
 | `"split"` | old and new versions side by side |
 | `"auto"` | split when the window or terminal is wide enough, unified otherwise |
 
-Press `s` during a review to toggle between unified and split view.
+You can still switch between unified and split view during a review.
 
 ### `tmux`
 
@@ -113,8 +113,8 @@ works.
 
 ### `editor`
 
-External editor launched when you press `e` or `Ctrl+O` (outside a text box) to
-open the current file at the selected line. Falls back to `$VISUAL`, then
+External editor used by **Open in editor**, which opens the current file at
+the selected line. Falls back to `$VISUAL`, then
 `$EDITOR`.
 
 approbo automatically passes the right line-number flag for common editors
@@ -166,8 +166,7 @@ decisions on hunks whose lines didn't change.
 ### `noise`
 
 Extra path globs (relative to the repository root) to treat as noise. Default
-`[]`. Noise files sort last, start folded, and can be approved in one go with
-`z`. To leave files out of reviews entirely, list them in
+`[]`. Noise files sort last, start folded, and can be approved in one go. To leave files out of reviews entirely, list them in
 [`.approboignore`](#leaving-files-out-with-approboignore).
 
 ```toml
@@ -181,8 +180,8 @@ Whether built-in lockfiles, generated files, and vendored paths from
 
 ### `reasons`
 
-Saved reasons and comments to pick from (clickable chips in the window,
-`Ctrl+R` in the terminal). Defaults to six built-in prompts; set `reasons = []`
+Saved reasons and comments to pick from (clickable chips in the window, cycled
+through in the terminal). Defaults to six built-in prompts; set `reasons = []`
 to disable them.
 
 ### `checks`
@@ -208,9 +207,9 @@ rules promoted with `!` under a `## Review rules` heading. Default
 ### `commit_when_approved`
 
 Automatically turns on the [commit request](reviewing.md#asking-for-a-commit)
-(`o`) once every hunk is approved and there are no rejections, comments,
-questions, messages, or rules. Default `false`. Pressing `o` overrides it for
-the rest of the review.
+once every hunk is approved and there are no rejections, comments,
+questions, messages, or rules. Default `false`. Changing the request yourself overrides it
+for the rest of the review.
 
 ### `gate`
 

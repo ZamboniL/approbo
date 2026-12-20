@@ -45,6 +45,6 @@ approbo --watch -- src/parser
 
 ## Reloading by hand
 
-Press `Ctrl+R` at any time in a working-tree or staged review to reload the
-diff manually, keeping your decisions on unchanged hunks. In an agent's hook
-review, `Ctrl+R` reloads only that session's files.
+Reload a working-tree or staged review at any time (`Ctrl+R`) to pick up
+changes by hand, keeping your decisions on unchanged hunks. In an agent's hook
+review, reloading picks up only that session's files.

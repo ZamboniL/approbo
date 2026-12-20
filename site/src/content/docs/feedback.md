@@ -92,8 +92,7 @@ To show an answer right under its question in the reviewer's next review, also r
 The message includes these sections in order, skipping any that are empty:
 
 `## General feedback`
-: Your overall note for the agent (`m`, or **General note & rules** in the
-  window).
+: Your overall note for the agent, from **General note & rules**.
 
 `## New project rules`
 : Rules promoted with `!`. The agent is asked to add them to your
@@ -117,7 +116,7 @@ The message includes these sections in order, skipping any that are empty:
   attached when the message already has feedback to send.
 
 `## Commit`
-: Included when you pressed `o`. If there's no other feedback, it asks the
+: Included when you asked for a commit. If there's no other feedback, it asks the
   agent to commit right away; otherwise it asks the agent to address your notes
   first.
 

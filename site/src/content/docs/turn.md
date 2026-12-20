@@ -39,8 +39,8 @@ failure counts as failed even if it exited 0 (for example, `cargo test | tail`).
 
 ## The turn overview
 
-Press `t` (or click **Turn** in the top bar) to open the Turn overview, and
-press `t` or `Esc` to return to the diff.
+Open the Turn overview with the **Turn** tab in the top bar, and go back to
+the diff with the **Review** tab.
 
 ![The Turn overview tab, showing the prompt, agent summary, test run status, and final reply](images/turn.png)
 

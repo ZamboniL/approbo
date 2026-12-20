@@ -8,7 +8,7 @@ how it writes tests, assertions, comments, and function definitions; what
 counts as debug output or an escape hatch; which files are lockfiles or tool
 configs; and which commands run its tests, linters, and builds. Packs power
 most [risk flags](risk-flags.md), the [Turn overview](turn.md)'s check status,
-and symbol navigation (`Ctrl+P` with `@` and `d` to peek definitions).
+and symbol navigation (jumping to a symbol and peeking its definitions).
 
 ## The built-in packs
 

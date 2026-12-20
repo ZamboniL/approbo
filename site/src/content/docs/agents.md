@@ -34,7 +34,7 @@ paste back (see [Other tools](other-tools.md)).
    before you ran `setup` won't open a review.
 
 3. When the agent finishes its turn, approbo opens with the files it changed.
-   Press `t` (or click **Turn** in the top bar) to see your prompt and the
+   Open the **Turn** tab to see your prompt and the
    checks the agent ran.
 
 4. Review and submit. If you only approved changes (or left them undecided) and
@@ -87,8 +87,7 @@ shell command.
 
 ## Committing from a review
 
-When you ask for a commit during a review (`o`, see
-[Asking for a commit](reviewing.md#asking-for-a-commit)), the agent commits with
+When you [ask for a commit](reviewing.md#asking-for-a-commit) during a review, the agent commits with
 `approbo hook --commit` instead of `git commit`. `approbo hook --commit`
 verifies that a review actually asked for a commit, commits only the files that
 session changed, and runs at most once per request.

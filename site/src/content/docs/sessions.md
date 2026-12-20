@@ -81,8 +81,7 @@ approbo inbox --list   # print pending sessions as a table
   multiple repositories (for example, `frontend` and `backend`), they stay
   grouped in one session.
 - The left activity bar switches between **Files**, **Sessions**, and **Git**
-  (click the active icon to collapse the sidebar; press `I` to jump to
-  Sessions). **Git** shows branch commits, recent commits, history for the
+  (click the active icon to collapse the sidebar). **Git** shows branch commits, recent commits, history for the
   selected file, branches, and worktrees for the active repository, and lets
   you click any commit to inspect its diff read-only without losing your
   in-progress review.
