@@ -8,8 +8,9 @@ use super::theme::{
     Palette, mono_light, mono_medium, sans_light, sans_medium, sans_semibold, serif_family,
 };
 use super::widgets::{
-    fit_end, fit_start, icon_button, line_stats, note_box, note_box_id, paint_progress_segments,
-    pill, primary_button, progress_bar, split_path, text_link, text_width, toggle_button,
+    action_bar, bar_button, bar_label, fit_end, fit_start, icon_button, line_stats, note_box,
+    note_box_id, paint_progress_segments, pill, primary_button, progress_bar, split_path,
+    text_link, text_width, toggle_button,
 };
 use super::{App, FooterDrawer, GitCommitsFilter, SidebarPane, Tab, UpdatePhase, chrome};
 use crate::brief::{self, Section, Tone};
@@ -804,40 +805,50 @@ impl App {
                 .fill(pal.sidebar)
                 .inner_margin(egui::Margin::symmetric(16, 6))
                 .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 8.0;
-                        pill(
-                            ui,
-                            Some(Icon::Lines),
-                            &what,
-                            pal.amber,
-                            pal.amber_bg,
-                            pal.amber_bd,
-                        )
-                        .on_hover_text("Picked lines: j k move, J K, drag, or Shift+click extend");
-                        if toggle_button(ui, "Approve lines", Some("a"), false, true, pal).clicked()
-                        {
-                            approve = true;
-                        }
-                        if toggle_button(ui, "Reject lines", Some("r"), false, true, pal).clicked()
-                        {
-                            reject = true;
-                        }
-                        if toggle_button(ui, "Clear", Some("x"), false, true, pal).clicked() {
-                            clear_lines = true;
-                        }
-                        if toggle_button(ui, "Comment lines", Some("c"), false, true, pal).clicked()
-                        {
-                            comment = true;
-                        }
-                        if toggle_button(ui, "Suggest edit", Some("E"), false, true, pal).clicked()
-                        {
-                            suggest = true;
-                        }
-                        if text_link(ui, "Cancel (Esc)", pal.muted, pal.text).clicked() {
-                            done = true;
-                        }
-                    });
+                    ui.set_min_width(ui.available_width());
+                    // Every item is as tall as the action bar (22px buttons in a 3px
+                    // frame), so aligning their tops lines up their text. Centring
+                    // instead puts the nested layouts a pixel apart.
+                    let row = egui::vec2(ui.available_width(), 28.0);
+                    ui.allocate_ui_with_layout(
+                        row,
+                        egui::Layout::left_to_right(Align::Min),
+                        |ui| {
+                            ui.spacing_mut().item_spacing.x = 10.0;
+                            // Plain text, like the rest of the bar: what the buttons act on.
+                            bar_label(ui, &format!("{what}:"), sans_medium(11.5), pal.text)
+                                .on_hover_text(
+                                    "Picked lines: j k move, J K, drag, or Shift+click extend",
+                                );
+                            let items = [
+                                ("Approve lines", Command::Decide(Decision::Approve)),
+                                ("Reject lines", Command::Decide(Decision::Reject)),
+                                ("Comment lines", Command::Decide(Decision::Comment)),
+                                ("Suggest edit", Command::SuggestEdit),
+                                ("Clear", Command::Clear),
+                            ]
+                            .map(|(label, cmd)| (label, keys::with_key(label, cmd)));
+                            ui.with_layout(egui::Layout::right_to_left(Align::Min), |ui| {
+                                if bar_button(ui, "Cancel", pal)
+                                    .on_hover_text("Leave line mode  (Esc)")
+                                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                    .clicked()
+                                {
+                                    done = true;
+                                }
+                                ui.with_layout(egui::Layout::left_to_right(Align::Min), |ui| {
+                                    match action_bar(ui, &items, pal) {
+                                        Some(0) => approve = true,
+                                        Some(1) => reject = true,
+                                        Some(2) => comment = true,
+                                        Some(3) => suggest = true,
+                                        Some(4) => clear_lines = true,
+                                        _ => {}
+                                    }
+                                });
+                            });
+                        },
+                    );
                 });
             if approve {
                 self.set_decision(Decision::Approve);

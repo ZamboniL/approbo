@@ -21,8 +21,6 @@ pub(super) enum Icon {
     Warning,
     /// An arrow pointing left: where a renamed file came from.
     From,
-    /// Lines with a bar beside them: picked lines.
-    Lines,
     /// A circular arrow: what you said last time.
     Again,
     /// A checkmark: approve.
@@ -62,7 +60,6 @@ impl Icon {
             Self::Link => '\u{e103}',        // link-2
             Self::Warning => '\u{e193}',     // triangle-alert
             Self::From => '\u{e048}',        // arrow-left
-            Self::Lines => '\u{e49e}',       // text-quote
             Self::Again => '\u{e149}',       // rotate-cw
             Self::Check => '\u{e06c}',       // check
             Self::Settings => '\u{e154}',    // settings
@@ -101,7 +98,7 @@ pub(super) fn label(ui: &mut egui::Ui, icon: Icon, color: Color32) -> egui::Resp
 mod tests {
     use super::*;
 
-    const ALL_ICONS: [Icon; 21] = [
+    const ALL_ICONS: [Icon; 20] = [
         Icon::Bubble,
         Icon::Message,
         Icon::Trash,
@@ -109,7 +106,6 @@ mod tests {
         Icon::Link,
         Icon::Warning,
         Icon::From,
-        Icon::Lines,
         Icon::Again,
         Icon::Check,
         Icon::Settings,

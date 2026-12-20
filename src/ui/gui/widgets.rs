@@ -249,46 +249,118 @@ pub(super) fn decision_bar(
                     (Decision::Approve, "Approve", "Approve this hunk"),
                 ] {
                     let tip = crate::ui::keys::with_key(tip, crate::ui::keys::Command::Decide(d));
-                    let on = current == d;
-                    let col = pal.decision_color(d);
-                    let font = if on {
-                        sans_medium(11.5)
-                    } else {
-                        FontId::proportional(11.5)
-                    };
-                    let g =
-                        ui.painter()
-                            .layout_no_wrap(label.to_owned(), font, Color32::PLACEHOLDER);
-                    let w = g.size().x + 18.0;
-                    let (rect, resp) = ui.allocate_exact_size(vec2(w, 22.0), Sense::click());
-                    if ui.is_rect_visible(rect) {
-                        let fill = if on {
-                            col
-                        } else if resp.hovered() {
-                            pal.hover
-                        } else {
-                            Color32::TRANSPARENT
-                        };
-                        let text_col = if on {
-                            pal.on_accent
-                        } else if resp.hovered() {
-                            pal.text
-                        } else {
-                            pal.muted
-                        };
-                        ui.painter().rect_filled(rect, 4, fill);
-                        let pos = pos2(
-                            rect.center().x - g.size().x / 2.0,
-                            rect.center().y - g.size().y / 2.0,
-                        );
-                        ui.painter().galley(pos, g, text_col);
-                    }
+                    let resp = segment(ui, label, current == d, pal.decision_color(d), 0.0, pal);
                     if resp
                         .on_hover_text(tip)
                         .on_hover_cursor(egui::CursorIcon::PointingHand)
                         .clicked()
                     {
                         clicked = Some(d);
+                    }
+                }
+            });
+        });
+    clicked
+}
+
+/// One button of a segmented bar: muted text that lights up on hover, filled
+/// with `on_fill` while `on`.
+fn segment(
+    ui: &mut egui::Ui,
+    label: &str,
+    on: bool,
+    on_fill: Color32,
+    min_w: f32,
+    pal: &Palette,
+) -> egui::Response {
+    let font = if on {
+        sans_medium(11.5)
+    } else {
+        FontId::proportional(11.5)
+    };
+    let g = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), font, Color32::PLACEHOLDER);
+    let w = (g.size().x + 18.0).max(min_w);
+    let (rect, resp) = ui.allocate_exact_size(vec2(w, 22.0), Sense::click());
+    if ui.is_rect_visible(rect) {
+        let fill = if on {
+            on_fill
+        } else if resp.hovered() {
+            pal.hover
+        } else {
+            Color32::TRANSPARENT
+        };
+        let text_col = if on {
+            pal.on_accent
+        } else if resp.hovered() {
+            pal.text
+        } else {
+            pal.muted
+        };
+        ui.painter().rect_filled(rect, 4, fill);
+        let pos = pos2(
+            rect.center().x - g.size().x / 2.0,
+            rect.center().y - g.size().y / 2.0,
+        );
+        ui.painter().galley(pos, g, text_col);
+    }
+    resp
+}
+
+/// Text centred the way [`segment`] centres its label, in a box as tall as an
+/// [`action_bar`] (a 22px row inside its 3px frame), so it lines up beside one.
+pub(super) fn bar_label(
+    ui: &mut egui::Ui,
+    text: &str,
+    font: FontId,
+    color: Color32,
+) -> egui::Response {
+    let g = ui.painter().layout_no_wrap(text.to_owned(), font, color);
+    let (rect, resp) = ui.allocate_exact_size(vec2(g.size().x, 28.0), Sense::hover());
+    if ui.is_rect_visible(rect) {
+        let pos = pos2(rect.left(), rect.center().y - g.size().y / 2.0);
+        ui.painter().galley(pos, g, color);
+    }
+    resp
+}
+
+/// A lone [`segment`] padded to an [`action_bar`]'s height, so the two line up.
+pub(super) fn bar_button(ui: &mut egui::Ui, label: &str, pal: &Palette) -> egui::Response {
+    egui::Frame::new()
+        .inner_margin(egui::Margin::symmetric(0, 3))
+        .show(ui, |ui| segment(ui, label, false, pal.hover, 0.0, pal))
+        .inner
+}
+
+/// A segmented bar of actions laid out left to right, in the same style as
+/// [`decision_bar`], stretched so its buttons share all the width left in the
+/// row. Each item is a label and its tooltip; returns the index of the clicked
+/// one.
+pub(super) fn action_bar(
+    ui: &mut egui::Ui,
+    items: &[(&str, String)],
+    pal: &Palette,
+) -> Option<usize> {
+    let mut clicked = None;
+    // The frame's margin and stroke take 3px a side, and the buttons 2px between.
+    let n = items.len().max(1) as f32;
+    let seg_w = (ui.available_width() - 6.0 - 2.0 * (n - 1.0)) / n;
+    egui::Frame::new()
+        .fill(pal.surface)
+        .stroke(Stroke::new(1.0, pal.border))
+        .corner_radius(6)
+        .inner_margin(egui::Margin::same(2))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                for (i, (label, tip)) in items.iter().enumerate() {
+                    if segment(ui, label, false, pal.hover, seg_w, pal)
+                        .on_hover_text(tip)
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .clicked()
+                    {
+                        clicked = Some(i);
                     }
                 }
             });
