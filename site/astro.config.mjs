@@ -8,9 +8,15 @@ import remarkMdLinks from './src/plugins/remark-md-links.mjs';
 
 const base = '/';
 const repo = 'https://github.com/ZamboniL/approbo';
+const site = 'https://approbo.app';
+// The link preview image (docs/social-preview.png), the same one the landing page uses.
+// Starlight already writes the docs' other og: and twitter: tags.
+const ogImage = `${site}${base}og.png`;
+const ogImageAlt = 'The Approbo wordmark and tagline next to the review window, with a rejected hunk';
+const meta = (attr, key, content) => ({ tag: 'meta', attrs: { [attr]: key, content } });
 
 export default defineConfig({
-	site: 'https://approbo.app',
+	site,
 	base,
 	trailingSlash: 'always',
 	// The setup page used to be about Claude Code only
@@ -26,6 +32,15 @@ export default defineConfig({
 			title: 'Approbo',
 			description: 'Hunk-by-hunk review of AI-written code changes, fed back to the agent.',
 			favicon: '/favicon.svg',
+			head: [
+				meta('property', 'og:image', ogImage),
+				meta('property', 'og:image:type', 'image/png'),
+				meta('property', 'og:image:width', '1280'),
+				meta('property', 'og:image:height', '640'),
+				meta('property', 'og:image:alt', ogImageAlt),
+				meta('name', 'twitter:image', ogImage),
+				meta('name', 'twitter:image:alt', ogImageAlt),
+			],
 			social: [{ icon: 'github', label: 'GitHub', href: repo }],
 			editLink: { baseUrl: `${repo}/edit/main/site/` },
 			lastUpdated: false,
