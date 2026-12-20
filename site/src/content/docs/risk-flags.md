@@ -32,10 +32,12 @@ Cargo.toml	dependency
 | `assert_weakened` | assertions removed | high | a hunk removes more assertions than it adds, or adds an assertion that can't fail |
 | `error_swallowed` | error swallowed | high | an empty error handler is added (`except: pass`, empty `catch`) |
 | `ci_config` | CI or tooling config | high | a CI workflow or linter, formatter, or type-checker config changes |
-| `dependency` | dependencies changed | medium | a line is added inside the dependency section of a manifest (`Cargo.toml`, `package.json`, `requirements.txt`, etc.) |
+| `dependency` | dependencies changed | medium | a line is added inside the dependency section of a manifest (`Cargo.toml`, `package.json`, `requirements.txt`, etc.), or a lockfile moves a package to a new major version |
+| `package_source` | new package source | high | a lockfile gets a package from a git repository or registry it didn't use before ([Lockfiles](reviewing.md#lockfiles)) |
 | `callers` | callers not updated | medium | a function's parameters change while untouched files still call it |
 | `escape_hatch` | escape hatch | medium | an added line bypasses type checks or error handling (`unwrap()`, `any`, `@ts-ignore`, `#[allow(...)]`) |
 | `large_deletion` | large deletion | medium | a hunk removes at least 30 lines and adds fewer than a third as many |
+| `large_binary` | large binary | medium | a binary file of 1 MB or more is added, or a binary file grows to 1 MB or more and at least twice its old size |
 | `todo` | TODO left | low | an added comment contains `TODO`, `FIXME`, `XXX`, or `HACK` |
 | `debug` | debug output | low | an added line prints debug output (`dbg!`, `console.log`, `var_dump`, etc.) |
 | `commented_out` | commented-out code | low | an added comment looks like commented-out code |
@@ -44,8 +46,9 @@ Debug output and escape hatches inside test files don't raise flags.
 
 ## Which files get which flags
 
-General checks (`secret`, `todo`, `large_deletion`, deleted test files, CI
-configs, and dependency manifests) run on every file. Language-specific flags
+General checks (`secret`, `todo`, `large_deletion`, `large_binary`, deleted test files, CI
+configs, and dependency manifests) run on every file. Lockfiles are noise, so
+the only flags they get are major updates and new package sources. Language-specific flags
 come from approbo's [language packs](language-packs.md) and only run on
 matching files, so JavaScript's `.skip(` won't flag a Rust iterator.
 

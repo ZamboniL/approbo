@@ -27,6 +27,44 @@ The first release under the name approbo.
 - The syntax theme now colors the whole window, which replaces the separate
   light and dark modes.
 - Files listed in `.approboignore` are left out of reviews.
+- A binary file's hunk says what the file is and how it changed, such as
+  `PNG image, 512x512 -> 640x480, 14.2 KB -> 9.8 KB`, instead of only its
+  byte counts.
+- The Settings search shows only the settings that match, not their whole
+  sections.
+- `O` opens the selected file in its default app, such as an image viewer or a
+  PDF reader. The command palette also opens the version from before the change.
+- The window draws changed images under their hunk: side by side, or with a
+  swipe, an onion skin, or a difference view that counts the changed pixels,
+  boxes them and zooms to them. Captions say how big each picture is drawn, and
+  **Actual size** shows it pixel for pixel, panned by dragging. GIFs and
+  animated WebPs play, both versions in step, with frame steps both ways and a
+  scrubber.
+  `[preview]` in `config.toml`, or **Image previews** in Settings, turns them
+  off, and `max_mb` (**Image preview limit** in Settings) sets how big a file
+  is decoded.
+- `P`, or **Rendered** in a file's header, shows a Markdown or SVG file as it
+  renders, above its hunks. Markdown blocks that a hunk changes are marked in
+  its decision colour, with a legend; added words are highlighted, removed
+  words and blocks are struck through where they were, and clicking a marked
+  block selects that hunk. The split view puts the original beside it, block
+  for block. SVGs get the image preview's compare views.
+- With `[preview] video = true` (**Video previews** in Settings) and ffmpeg
+  installed, a changed video's summary line gives its size and length and says
+  when its sound changed, and the window shows five frames from each version,
+  taken at the same moments of both. Off by default; `[preview]
+  ffmpeg` points at ffmpeg when it isn't on `PATH`.
+- A binary file that's 1 MB or more and new, or grew to twice its size, raises
+  a `large_binary` flag.
+- A changed lockfile shows which packages were added, removed and updated,
+  above its folded hunks in both interfaces, for Cargo, uv, Poetry, npm, Yarn
+  and Go. A package from a new git repository or registry raises a high
+  `package_source` flag, and major updates a `dependency` flag. A manifest's
+  `dependency` flag names the lockfile beside it when that changed too.
+- Notebook hunks that only change outputs, execution counts or metadata fold as
+  mechanical, and `P` shows a notebook's cells: highlighted code, a diff of each
+  changed code cell, rendered Markdown, text and PNG outputs with what changed
+  in them, and removed cells. Notebook hunk headers name the cells they change.
 
 ### Agents
 

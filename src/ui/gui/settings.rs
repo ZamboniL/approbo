@@ -81,6 +81,8 @@ pub(super) struct SettingsModal {
     /// Space-joined editing buffer for `[ui] terminal` so untouched entries with
     /// spaces in arguments are never mangled.
     terminal_buf: String,
+    /// Editing buffer for `[preview] max_mb`, so a half-typed number isn't saved.
+    max_mb_buf: String,
     /// Available syntax themes from the highlight registry.
     themes: Vec<String>,
     /// Whether the inline syntax-theme picker dropdown is expanded.
@@ -125,12 +127,14 @@ impl SettingsModal {
         }
         themes.sort();
         let terminal_buf = loaded.terminal.join(" ");
+        let max_mb_buf = loaded.preview_max_mb.to_string();
         Self {
             section: Section::General,
             search: String::new(),
             saved: loaded.clone(),
             draft: loaded,
             terminal_buf,
+            max_mb_buf,
             themes,
             theme_picker: false,
             theme_search: String::new(),
@@ -168,6 +172,13 @@ impl SettingsModal {
         }
         match save_fn(&self.saved, &self.draft) {
             Ok(()) => {
+                crate::preview::config::set(crate::preview::config::PreviewConfig {
+                    images: self.draft.preview_images,
+                    max_mb: self.draft.preview_max_mb,
+                    video: self.draft.preview_video,
+                    ffmpeg: Some(self.draft.preview_ffmpeg.trim().to_owned())
+                        .filter(|s| !s.is_empty()),
+                });
                 self.saved = self.draft.clone();
                 self.last_failed = None;
                 self.error = None;
@@ -1038,6 +1049,56 @@ fn draw_review(ui: &mut egui::Ui, modal: &mut SettingsModal, pal: &Palette) {
         );
         setting_row(
             ui,
+            "Image previews",
+            "Draw changed images and GIFs under their hunk, with side by side, swipe, onion skin and difference views. The rendered view of Markdown, SVG and notebooks (P) shows either way.",
+            pal,
+            true,
+            |ui| {
+                if bool_segmented(ui, modal.draft.preview_images, pal) {
+                    modal.draft.preview_images = !modal.draft.preview_images;
+                }
+            },
+        );
+        setting_row(
+            ui,
+            "Image preview limit (MB)",
+            "Images bigger than this many megabytes show only their one-line summary.",
+            pal,
+            true,
+            |ui| {
+                let hint = crate::preview::config::DEFAULT_MAX_MB.to_string();
+                let resp = text_input(ui, &mut modal.max_mb_buf, &hint, 80.0, pal);
+                if resp.changed()
+                    && let Some(mb) = parse_max_mb(&modal.max_mb_buf)
+                {
+                    modal.draft.preview_max_mb = mb;
+                }
+            },
+        );
+        setting_row(
+            ui,
+            "Video previews",
+            "Describe changed videos with ffprobe and show frames from them with ffmpeg. Off by default: it runs those tools on files the agent wrote.",
+            pal,
+            true,
+            |ui| {
+                if bool_segmented(ui, modal.draft.preview_video, pal) {
+                    modal.draft.preview_video = !modal.draft.preview_video;
+                }
+            },
+        );
+        setting_row(
+            ui,
+            "ffmpeg path",
+            "Where ffmpeg is, when it isn't on PATH. ffprobe is looked for in the same folder.",
+            pal,
+            true,
+            |ui| {
+                text_input(ui, &mut modal.draft.preview_ffmpeg, "ffmpeg", 220.0, pal);
+            },
+        );
+        setting_row(
+            ui,
             "Commit when approved",
             "Ask the agent to commit automatically when every hunk is approved with no feedback.",
             pal,
@@ -1484,6 +1545,7 @@ fn draw_search_results(
 ) {
     let matches_any = |haystack: &[&str]| haystack.iter().any(|s| s.contains(q));
     let mut shown = false;
+    filter_rows(q);
 
     if matches_any(&[
         "diff",
@@ -1572,6 +1634,14 @@ fn draw_search_results(
         "lockfile",
         "glob",
         "review",
+        "image",
+        "images",
+        "preview",
+        "gif",
+        "picture",
+        "limit",
+        "size",
+        "mb",
     ]) {
         shown = true;
         draw_review(ui, modal, pal);
@@ -1599,6 +1669,7 @@ fn draw_search_results(
         group_heading(ui, "Shortcuts", None, pal);
         draw_shortcuts(ui, modal, pal, q);
     }
+    filter_rows("");
 
     if !shown {
         ui.add_space(24.0);
@@ -1610,7 +1681,60 @@ fn draw_search_results(
     }
 }
 
+/// While the Settings search is open, which rows of the sections it shows match:
+/// a row shows when its title or description has the query, or its group's
+/// heading does, or nothing in its card does (the section matched by a keyword).
+#[derive(Default)]
+struct RowFilter {
+    query: String,
+    /// The current group's heading has the query.
+    heading_hit: bool,
+    /// The card being drawn, counted from the first in the results.
+    card: usize,
+    /// Rows shown and rows matching in it so far.
+    shown: usize,
+    hits: usize,
+    /// How many rows matched in each card on the last frame, for `searched`.
+    last_hits: HashMap<usize, usize>,
+    searched: String,
+}
+
+impl RowFilter {
+    /// Card `card` had no matching row while others did: it's left out, with
+    /// its heading, unless the heading matches.
+    fn hides(&self, card: usize) -> bool {
+        !self.query.is_empty()
+            && self.last_hits.get(&card) == Some(&0)
+            && self.last_hits.values().any(|&n| n > 0)
+    }
+}
+
+thread_local! {
+    static FILTER: std::cell::RefCell<RowFilter> = std::cell::RefCell::default();
+}
+
+/// Start (a non-empty `query`) or stop filtering rows.
+fn filter_rows(query: &str) {
+    FILTER.with_borrow_mut(|f| {
+        if !query.is_empty() && f.searched != query {
+            f.last_hits.clear();
+            f.searched = query.to_owned();
+        }
+        f.query = query.to_owned();
+        f.card = 0;
+        f.heading_hit = false;
+    });
+}
+
 fn group_heading(ui: &mut egui::Ui, title: &str, subtitle: Option<&str>, pal: &Palette) {
+    let hidden = FILTER.with_borrow_mut(|f| {
+        let has = |s: &str| s.to_ascii_lowercase().contains(&f.query);
+        f.heading_hit = !f.query.is_empty() && (has(title) || subtitle.is_some_and(has));
+        !f.heading_hit && f.hides(f.card + 1)
+    });
+    if hidden {
+        return;
+    }
     ui.vertical(|ui| {
         ui.spacing_mut().item_spacing.y = 2.0;
         ui.label(RichText::new(title).font(sans_medium(13.0)).color(pal.text));
@@ -1625,6 +1749,11 @@ fn group_heading(ui: &mut egui::Ui, title: &str, subtitle: Option<&str>, pal: &P
 }
 
 fn setting_card(ui: &mut egui::Ui, pal: &Palette, add_contents: impl FnOnce(&mut egui::Ui)) {
+    let hidden = FILTER.with_borrow(|f| !f.heading_hit && f.hides(f.card + 1));
+    if hidden {
+        FILTER.with_borrow_mut(|f| f.card += 1);
+        return;
+    }
     egui::Frame::new()
         .fill(pal.surface)
         .stroke(Stroke::new(1.0, pal.border))
@@ -1632,7 +1761,19 @@ fn setting_card(ui: &mut egui::Ui, pal: &Palette, add_contents: impl FnOnce(&mut
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = 0.0;
+            FILTER.with_borrow_mut(|f| {
+                f.card += 1;
+                (f.shown, f.hits) = (0, 0);
+            });
             add_contents(ui);
+            let changed = FILTER.with_borrow_mut(|f| {
+                let (card, hits) = (f.card, f.hits);
+                !f.query.is_empty() && f.last_hits.insert(card, hits) != Some(hits)
+            });
+            if changed {
+                // Which rows show depends on what matched: draw again with it.
+                ui.ctx().request_repaint();
+            }
         });
 }
 
@@ -1653,6 +1794,22 @@ fn setting_row(
     divider: bool,
     control: impl FnOnce(&mut egui::Ui),
 ) {
+    let (show, divider) = FILTER.with_borrow_mut(|f| {
+        if f.query.is_empty() {
+            return (true, divider);
+        }
+        let has = |s: &str| s.to_ascii_lowercase().contains(&f.query);
+        let hit = has(title) || has(desc);
+        f.hits += usize::from(hit);
+        let all = f.heading_hit || f.last_hits.get(&f.card).copied().unwrap_or(0) == 0;
+        let show = hit || all;
+        let divider = show && f.shown > 0;
+        f.shown += usize::from(show);
+        (show, divider)
+    });
+    if !show {
+        return;
+    }
     if divider {
         row_divider(ui, pal);
     }
@@ -2077,6 +2234,12 @@ fn dropdown_button(ui: &mut egui::Ui, label: &str, open: bool, pal: &Palette) ->
     resp
 }
 
+/// A whole number of megabytes, at least 1, from what was typed: anything else
+/// leaves the saved limit as it is.
+fn parse_max_mb(s: &str) -> Option<usize> {
+    s.trim().parse::<usize>().ok().filter(|&mb| mb > 0)
+}
+
 fn text_input(
     ui: &mut egui::Ui,
     value: &mut String,
@@ -2286,6 +2449,14 @@ mod tests {
         modal.draft.editor = "nvim".into();
         assert!(!modal.persist_with(fail_save));
         assert_eq!(calls.get(), 2);
+    }
+
+    #[test]
+    fn max_mb_takes_only_whole_positive_numbers() {
+        assert_eq!(parse_max_mb(" 64 "), Some(64));
+        for bad in ["", "0", "-5", "1.5", "lots"] {
+            assert_eq!(parse_max_mb(bad), None, "{bad}");
+        }
     }
 
     #[test]

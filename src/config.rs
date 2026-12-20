@@ -33,6 +33,7 @@ const KNOWN_TOP_LEVEL_KEYS: &[&str] = &[
     "highlight",
     "languages",
     "keys",
+    "preview",
     "update",
 ];
 

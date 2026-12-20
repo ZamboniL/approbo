@@ -130,6 +130,13 @@ pub enum Command {
     PeekSymbol,
     /// Open the selected file & line in an external editor (`e` / `Ctrl+O`).
     OpenEditor,
+    /// Open the selected file in the system's default app (`O`): its new version,
+    /// or the `original` one.
+    OpenExternal {
+        original: bool,
+    },
+    /// Show or hide the selected file's rendered view (`P`): Markdown, SVG or a notebook.
+    ToggleRendered,
     /// Read the diff again (watch mode does it by itself).
     Reload,
     /// Submit, asking first.
@@ -327,6 +334,8 @@ const DEFAULTS: &[(Binding, Command)] = {
         (ch('m'), C::GeneralNote),
         (ch('o'), C::ToggleCommit),
         (ch('e'), C::OpenEditor),
+        (ch('O'), C::OpenExternal { original: false }),
+        (ch('P'), C::ToggleRendered),
         (ch('d'), C::PeekSymbol),
         (ch('h'), C::ScrollSideways { right: false }),
         (k(K::Left), C::ScrollSideways { right: false }),
@@ -447,6 +456,11 @@ pub const ACTIONS: &[Action] = {
         ),
         action("toggle-fold", "Fold or unfold the file", C::ToggleFold),
         action("full-file", "Full file context", C::ToggleFull),
+        action(
+            "rendered-view",
+            "Rendered Markdown, SVG or notebook",
+            C::ToggleRendered,
+        ),
         action("split-view", "Split view", C::ToggleSplit),
         action("wrap", "Wrap long lines", C::ToggleWrap),
         action(
@@ -501,6 +515,16 @@ pub const ACTIONS: &[Action] = {
         action("palette", "Command palette", C::Palette),
         action("peek", "Peek definition & references", C::PeekSymbol),
         action("open-editor", "Open in external editor", C::OpenEditor),
+        action(
+            "open-external",
+            "Open file in its default app",
+            C::OpenExternal { original: false },
+        ),
+        action(
+            "open-original-external",
+            "Open original file in its default app",
+            C::OpenExternal { original: true },
+        ),
         action(
             "clear-highlight",
             "Stop highlighting the identifier",
@@ -832,6 +856,11 @@ pub const HELP: &[HelpRow] = {
         row("d", "peek definition & find references", Both),
         row("Esc", "stop highlighting the identifier", Both),
         row("e, Ctrl+O", "open file at line in external editor", Both),
+        row(
+            "O",
+            "open file in its default app (image viewer, PDF reader…)",
+            Both,
+        ),
         row("Space", "fold / unfold the file", Both),
         row("h / l, ← / →, 0", "scroll sideways / back", Both),
         row("Ctrl+D / Ctrl+U", "scroll half a page", Tui),
@@ -1025,6 +1054,20 @@ pub const PALETTE: &[PaletteEntry] = {
             C::OpenEditor,
         ),
         entry(
+            "Navigate",
+            "Open file in its default app",
+            "O",
+            Both,
+            C::OpenExternal { original: false },
+        ),
+        entry(
+            "Navigate",
+            "Open original file in its default app",
+            "",
+            Both,
+            C::OpenExternal { original: true },
+        ),
+        entry(
             "Decision",
             "Approve hunk",
             "a",
@@ -1211,6 +1254,13 @@ pub const PALETTE: &[PaletteEntry] = {
             C::ClearFilters,
         ),
         entry("View", "Toggle full file context", "f", Both, C::ToggleFull),
+        entry(
+            "View",
+            "Toggle rendered Markdown, SVG or notebook",
+            "P",
+            Gui,
+            C::ToggleRendered,
+        ),
         entry(
             "View",
             "Toggle side-by-side split view",

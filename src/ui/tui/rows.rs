@@ -143,6 +143,9 @@ impl App {
             for flag in ins.file_flags() {
                 flag_rows(rows, None, flag);
             }
+            if let Some(d) = &ins.lock {
+                lock_rows(rows, d);
+            }
         }
         let tour_total = self.r.notes.tour.len();
         for step in self.r.notes.tour_on_file(fi) {
@@ -321,6 +324,39 @@ fn note_rows(rows: &mut Rows, hi: Option<usize>, n: &crate::notes::Note, reply: 
 }
 
 /// A risk flag: its label and first line, then any list of places under it.
+/// How many of a lockfile's changes the file lists; the rest are counted.
+const LOCK_LINES: usize = 12;
+
+/// A lockfile's dependency changes, under its header and above its folded hunks.
+fn lock_rows(rows: &mut Rows, d: &crate::preview::lock::Diff) {
+    use crate::preview::lock::Mark;
+    rows.text(
+        None,
+        2,
+        format!("dependencies: {}", d.summary()),
+        fg(pal::TEXT),
+    );
+    let lines = d.lines();
+    for l in lines.iter().take(LOCK_LINES) {
+        let col = match l.mark {
+            Mark::Source => pal::RED,
+            Mark::Major => pal::AMBER,
+            Mark::Bump => pal::BLUE,
+            Mark::Added => pal::GREEN,
+            Mark::Removed => pal::RED,
+        };
+        rows.text(None, 4, format!("{} {}", l.mark.sign(), l.text), fg(col));
+    }
+    if lines.len() > LOCK_LINES {
+        rows.text(
+            None,
+            4,
+            format!("and {} more", lines.len() - LOCK_LINES),
+            fg(pal::DIM),
+        );
+    }
+}
+
 fn flag_rows(rows: &mut Rows, hi: Option<usize>, flag: &Flag) {
     let col = severity_color(flag.severity());
     let indent = if hi.is_some() { 4 } else { 2 };

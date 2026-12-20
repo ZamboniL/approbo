@@ -150,6 +150,14 @@ impl App {
                     return self.effect(e);
                 }
             }
+            Command::ToggleRendered => {
+                let path = self.r.cur_file().map(|fi| self.r.files[fi].path.as_str());
+                if path.and_then(crate::preview::render::kind).is_some() {
+                    self.info("the rendered view is in the window only (approbo --gui)");
+                } else {
+                    self.info("only Markdown, SVG and notebook files have a rendered view");
+                }
+            }
             Command::ToggleSplit => self.r.toggle_split(),
             Command::ToggleWrap
             | Command::ToggleSyncScroll
@@ -300,6 +308,12 @@ impl App {
                 Ok(target) => return self.editor_action_for(target),
                 Err(e) => self.error(e),
             },
+            Command::OpenExternal { original } => {
+                match crate::preview::open::open_selected(&self.repo, &self.r, original) {
+                    Ok(msg) => self.info(msg),
+                    Err(e) => self.error(e),
+                }
+            }
             Command::AskSubmit => self.state = State::ConfirmSubmit,
             Command::Submit => self.submit(),
             Command::Quit => self.ask_quit(),

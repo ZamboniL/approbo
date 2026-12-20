@@ -1500,7 +1500,7 @@ pub fn spawn_editor_detached(plan: &EditorPlan, terminal: &[String]) -> Result<(
 
 /// Start `cmd` with no stdio and don't wait for it. A thread waits for it to exit
 /// instead, so it doesn't linger as a zombie process until approbo quits.
-fn spawn_detached(mut cmd: Command) -> std::io::Result<()> {
+pub(crate) fn spawn_detached(mut cmd: Command) -> std::io::Result<()> {
     let mut child = cmd
         .stdin(Stdio::null())
         .stdout(Stdio::null())

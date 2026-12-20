@@ -9,11 +9,15 @@ mod chrome;
 mod code;
 mod diff;
 mod glide;
+#[cfg(test)]
+mod headless;
 mod hunk;
 mod icons;
 mod markdown;
 mod overlays;
 mod panels;
+mod preview;
+mod rendered;
 mod settings;
 mod theme;
 mod widgets;
@@ -876,6 +880,10 @@ impl App {
                 self.notice =
                     Some("Binary file: it can't be shown in full or commented on by line.".into());
             }
+            Effect::NotRenderable => {
+                self.notice =
+                    Some("Only Markdown, SVG and notebook files have a rendered view.".into());
+            }
             Effect::None | Effect::ReadOnly => {}
         }
     }
@@ -1486,6 +1494,13 @@ impl App {
                 }
                 None => return false,
             },
+            Command::ToggleRendered => match cur {
+                Some(fi) => {
+                    let e = self.r.toggle_rendered(fi);
+                    self.effect(e);
+                }
+                None => return false,
+            },
             Command::ToggleSplit => self.r.toggle_split(),
             Command::ToggleWrap => self.wrap = !self.wrap,
             Command::ToggleSyncScroll => {
@@ -1610,6 +1625,12 @@ impl App {
                 Ok(target) => self.open_editor_target(target),
                 Err(e) => self.notice = Some(e),
             },
+            Command::OpenExternal { original } => {
+                self.notice = Some(
+                    crate::preview::open::open_selected(&self.repo, &self.r, original)
+                        .unwrap_or_else(|e| e),
+                );
+            }
             Command::AddRule => {
                 self.drawer = Some(FooterDrawer::Feedback);
                 let i = self.r.add_rule();
@@ -2126,8 +2147,9 @@ impl eframe::App for App {
         {
             ctx.request_repaint_after(wait);
         }
-        let ready = self.hl_left == 0 && !self.r.risk_pending();
         if let Some(c) = &mut self.capture {
+            // Wait for the image previews too: the picture shouldn't say "Decoding…".
+            let ready = self.hl_left == 0 && !self.r.risk_pending() && !preview::busy(&ctx);
             c.after_frame(&ctx, ready);
         }
     }

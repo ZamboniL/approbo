@@ -24,6 +24,7 @@ mod notes;
 mod packs;
 mod perf;
 mod plugins;
+mod preview;
 mod rail;
 mod review;
 mod risk;

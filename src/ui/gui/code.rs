@@ -2740,6 +2740,7 @@ mod tests {
             suggest_label: None,
             suggest_editing: None,
             focus_suggest: false,
+            preview: None,
         };
         let mut gutter_pos = egui::pos2(20.0, 25.0);
         // Frame 1: lay out and record row 1 gutter position.
@@ -2910,6 +2911,7 @@ mod tests {
             suggest_label: None,
             suggest_editing: None,
             focus_suggest: false,
+            preview: None,
         };
 
         let seg_wide = egui::Id::unique("test_seg_wide");
@@ -3026,6 +3028,7 @@ mod tests {
             suggest_label: None,
             suggest_editing: None,
             focus_suggest: false,
+            preview: None,
         };
         let raw = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
@@ -3175,6 +3178,7 @@ mod tests {
             suggest_label: None,
             suggest_editing: None,
             focus_suggest: false,
+            preview: None,
         };
         let mut left_filler_pos = egui::pos2(120.0, 10.0);
         let mut out1 = ctx.run_ui(egui::RawInput::default(), |ui| {

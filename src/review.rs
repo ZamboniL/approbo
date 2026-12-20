@@ -36,6 +36,9 @@ pub enum Effect {
     FileNote(usize),
     /// Binary files can't be shown in full.
     Binary,
+    /// Only Markdown, SVG and notebook files have a rendered view (the window's alone).
+    #[cfg(any(feature = "gui", test))]
+    NotRenderable,
     /// Asking for a commit needs the working tree; this review is feedback only.
     ReadOnly,
     /// Ask for the text of a line comment: file, hunk, comment index.
@@ -101,6 +104,8 @@ pub struct Review {
     pub collapsed_hunks: HashSet<(usize, usize)>,
     /// Files shown in full: their unchanged blocks between hunks.
     pub full: HashMap<usize, Vec<Vec<DLine>>>,
+    /// Files whose rendered view is open (`P`): Markdown, SVG and notebooks.
+    pub rendered: HashSet<usize>,
     pub general: String,
     /// Side-by-side view instead of unified.
     pub split: bool,
@@ -210,6 +215,7 @@ impl Review {
             collapsed: HashSet::new(),
             collapsed_hunks: HashSet::new(),
             full: HashMap::new(),
+            rendered: HashSet::new(),
             general: String::new(),
             split,
             ignore_ws: false,
@@ -320,6 +326,7 @@ impl Review {
             .collect();
         self.collapsed_hunks = pure_mechanical_hunks(&self.files);
         self.full.clear();
+        self.rendered.clear();
         self.linked = followup::link(&self.prior, &self.files);
         // Noise sorts last, so the first file is noise only when all of them are:
         // keep that one open.
@@ -1732,6 +1739,26 @@ impl Review {
         Effect::None
     }
 
+    /// Open or close file `fi`'s rendered view (`P`): a Markdown document or an
+    /// SVG drawing above its hunks. Only the window draws it.
+    #[cfg(any(feature = "gui", test))]
+    pub fn toggle_rendered(&mut self, fi: usize) -> Effect {
+        let Some(f) = self.files.get(fi) else {
+            return Effect::None;
+        };
+        if f.binary || crate::preview::render::kind(&f.path).is_none() {
+            return Effect::NotRenderable;
+        }
+        if !self.rendered.remove(&fi) {
+            self.rendered.insert(fi);
+        }
+        // Unlike `f`, this leaves the view where it is: the rendered view opens at
+        // the top of the file, above the hunks.
+        self.collapsed.remove(&fi);
+        self.touch_view();
+        Effect::None
+    }
+
     /// Switch between the unified and the split view (`s`).
     pub fn toggle_split(&mut self) {
         self.split = !self.split;
@@ -2320,6 +2347,19 @@ pub(crate) mod tests {
         let mut r = review();
         r.files[1].binary = true;
         assert_eq!(r.toggle_full(1), Effect::Binary);
+    }
+
+    #[test]
+    fn only_markdown_and_svg_files_have_a_rendered_view() {
+        let mut r = review();
+        r.files[0].path = "README.md".into();
+        assert_eq!(r.toggle_rendered(0), Effect::None);
+        assert!(r.rendered.contains(&0));
+        assert_eq!(r.toggle_rendered(0), Effect::None);
+        assert!(r.rendered.is_empty());
+        r.files[1].path = "src/lib.rs".into();
+        assert_eq!(r.toggle_rendered(1), Effect::NotRenderable);
+        assert!(r.rendered.is_empty());
     }
 
     #[test]

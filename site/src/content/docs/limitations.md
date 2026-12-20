@@ -27,7 +27,7 @@ doesn't verify that the result builds.
 
 ## Commenting limits
 
-Line comments, per-line decisions, and scoped suggested edits only attach to lines inside a diff hunk, not unchanged context lines shown by full-file view. Binary files can be approved or rejected as a whole, not decided or commented on line by line. Submodules aren't reviewed.
+Line comments, per-line decisions, and scoped suggested edits only attach to lines inside a diff hunk, not unchanged context lines shown by full-file view. Binary files can be approved or rejected as a whole, not decided or commented on line by line. Only the window draws images, and only PNG, JPEG, GIF, WebP, BMP and ICO, plus SVG and Markdown files and notebooks' PNG outputs in their rendered view (`P`); the terminal shows a one-line summary, and other formats, such as PDFs, open in their default app with `O`. Videos only get frames and their length with [`[preview] video = true`](configuration.md#video) and ffmpeg installed, and they don't play. The rendered Markdown view leaves out raw HTML, Mermaid diagrams and images, and an SVG's embedded images and the files it links to. A notebook's rendered view is read-only: decisions are made on its JSON hunks, and outputs other than text and PNG show only their type. Lockfile summaries don't read `pnpm-lock.yaml` or `Gemfile.lock` yet. Submodules aren't reviewed.
 
 ## Non-UTF-8 file names
 

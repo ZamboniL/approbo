@@ -21,6 +21,46 @@ generated-code header) appear last and start folded.
 To keep git's default path order instead, set `order = "path"` in
 [`[review]`](configuration.md#review). Noise files still start folded.
 
+## Lockfiles
+
+A changed lockfile gets a **Dependencies** card under its name, shown even
+while its hunks are folded: a line such as `1 added, 1 removed, 2 updated
+(1 major), from 1 new source`, then each change, new sources and major updates
+first. A *major* update is one semver allows to break things: a new major
+version, or a new minor version below 1.0. The terminal lists the same changes
+under the file's header, the first 12 of them.
+
+approbo reads `Cargo.lock`, `uv.lock`, `poetry.lock`, `package-lock.json`,
+`npm-shrinkwrap.json`, `yarn.lock` (classic and Berry) and `go.sum`. A package
+source is new when no package in the old lockfile came from it and it isn't
+the ecosystem's default registry: a git repository, or another registry. The
+lockfile is flagged for both (see [Risk flags](risk-flags.md)). A manifest's
+`dependency` flag names the lockfile beside it when that changed too, with the
+same summary: `dependencies changed: regex = "2" · Cargo.lock: 1 added, 2
+updated (1 major), from 1 new source`.
+
+## Notebooks
+
+In a Jupyter notebook (`.ipynb`), a hunk that only changes outputs, execution
+counts or metadata, what re-running the notebook changes, counts as
+mechanical: it starts collapsed, and approving mechanical hunks approves it.
+Press `P` to see the notebook's cells above its hunks:
+
+- Code cells are syntax highlighted, and a code cell whose source changed shows
+  a diff of that source, so you don't have to read it as escaped JSON. New cells
+  are labelled, and a removed cell shows where it was, its source struck out.
+- Markdown cells are rendered.
+- Each cell's text output and PNG images are drawn under it. An output that
+  changed shows what it was: text as a diff, a picture before and after.
+- As in a rendered Markdown file, a bar marks the cells a hunk touches, and
+  clicking one selects its hunk. The split view shows the original notebook
+  beside the new one.
+
+In both interfaces, a notebook hunk's header names the cells it changes, after
+its line numbers: `@@ -40,6 +40,7 @@ In [2]`, or `Markdown cell 1` for a
+Markdown cell and `code cell 4` for one that hasn't run. The feedback the agent
+gets names them the same way.
+
 ## Deciding on a hunk
 
 Each hunk gets one of four decisions:
@@ -57,7 +97,8 @@ To clear out what's left in bulk, you can approve:
   rail,
 - every undecided hunk in noise files,
 - every undecided mechanical hunk: unchanged moved blocks, formatting-only
-  hunks, and reordered imports.
+  hunks, reordered imports, and notebook hunks that only change outputs or
+  metadata.
 
 Mechanical hunks start collapsed under a single summary line. Click it to
 expand or collapse one. A moved block that also has edited lines stays

@@ -35,6 +35,7 @@ struct Clicks {
     fold: Option<usize>,
     fold_hunk: Option<(usize, usize)>,
     full: Option<usize>,
+    rendered: Option<usize>,
     toggle_notes: Option<(usize, usize)>,
     toggle_hunk_note_hide: Option<(usize, usize)>,
     toggle_file_note_hide: Option<usize>,
@@ -133,6 +134,8 @@ struct View<'a> {
     must_draw: &'a MustDraw,
     /// Where things have to be to get laid out: the viewport and a margin.
     near: egui::Rangef,
+    /// For code blocks in a rendered Markdown file.
+    syntax_theme: Option<&'a str>,
 }
 
 /// One file's context in the review.
@@ -142,6 +145,8 @@ struct FileSection<'a> {
     collapsed_hunks: &'a HashSet<(usize, usize)>,
     selected: bool,
     gaps: Option<&'a Vec<Vec<DLine>>>,
+    /// Its rendered view is open.
+    rendered: bool,
     expanded_gaps: &'a HashMap<(usize, usize), ExpandedGap>,
     insight: Option<&'a Insight>,
     prior: &'a [Asked],
@@ -520,7 +525,9 @@ impl App {
             // of being laid out; the margin keeps a scroll's next frame drawn.
             let clip = ui.clip_rect();
             let near = egui::Rangef::new(clip.top() - clip.height(), clip.bottom() + clip.height());
+            let syntax_theme = self.effective_syntax_theme();
             let view = View {
+                syntax_theme: syntax_theme.as_deref(),
                 pal,
                 mono,
                 row_h,
@@ -547,6 +554,7 @@ impl App {
                 collapsed,
                 collapsed_hunks,
                 full,
+                rendered,
                 insight,
                 prior,
                 linked,
@@ -595,6 +603,7 @@ impl App {
                                 collapsed_hunks,
                                 selected: view.sel.map(|p| p.0) == Some(fi),
                                 gaps: full.get(&fi),
+                                rendered: rendered.contains(&fi),
                                 expanded_gaps,
                                 insight: insight.get(fi),
                                 prior,
@@ -804,6 +813,10 @@ impl App {
     }
 
     fn apply(&mut self, ctx: &egui::Context, c: Clicks) {
+        if let Some(fi) = c.rendered {
+            let e = self.r.toggle_rendered(fi);
+            self.effect(e);
+        }
         if let Some(fi) = c.full {
             let e = self.r.toggle_full(fi);
             self.expanded_gaps.retain(|&(f2, _), _| f2 != fi);
@@ -1177,6 +1190,12 @@ fn file_section(
         dm.focus.scroll_to_sel = false;
     }
 
+    // A lockfile's dependency changes, shown even while its hunks are folded.
+    if let Some(d) = sec.insight.and_then(|i| i.lock.as_deref()) {
+        ui.add_space(12.0);
+        lock_card(ui, fi, d, view);
+    }
+
     let top = ui.clip_rect().top();
     let will_pin_file = !sec.collapsed && head_row.top() < top + 14.0;
     let show_file_note = f.file_mode.is_some() && !sec.file_note_hidden;
@@ -1345,6 +1364,23 @@ fn file_header_row(
                     .clicked()
                 {
                     clicks.full = Some(fi);
+                }
+            }
+            if !f.binary && crate::preview::render::kind(&f.path).is_some() {
+                let label = if sec.rendered {
+                    "Hide rendered"
+                } else {
+                    "Rendered"
+                };
+                let col = if sec.rendered { pal.text } else { pal.faint };
+                if text_link(ui, label, col, pal.text)
+                    .on_hover_text(keys::with_key(
+                        "Show the file as it renders, above its hunks",
+                        Command::ToggleRendered,
+                    ))
+                    .clicked()
+                {
+                    clicks.rendered = Some(fi);
                 }
             }
             if let Some(mode) = f.file_mode
@@ -1590,12 +1626,29 @@ fn file_hunks(
         "Modified".into()
     };
     let show_split_header = view.split && !one_sided && !f.binary && !f.hunks.is_empty();
+    let f_binary = f.binary;
     let gap_at = |idx: usize| gap_spec(fi, idx, total_hunks, gaps, &gap_totals);
     let FileDiff {
-        hunks, hl, path, ..
+        hunks,
+        hl,
+        path,
+        old_bytes,
+        new_bytes,
+        ..
     } = f;
 
+    if sec.rendered && !f_binary {
+        let sides = (&old_bytes[..], &new_bytes[..]);
+        rendered_view(ui, (fi, path), sides, hunks, view, one_sided, dm);
+    }
+
     if show_split_header {
+        // Under the rendered view, which has its own columns, say these are the source's.
+        let (old_label, new_label) = if sec.rendered {
+            (format!("{old_label} source"), format!("{new_label} source"))
+        } else {
+            (old_label, new_label)
+        };
         super::code::split_pane_header(
             ui,
             view.content_w,
@@ -1652,6 +1705,7 @@ fn file_hunks(
         suggest_label: None,
         suggest_editing: None,
         focus_suggest: false,
+        preview: None,
     };
 
     for (hi, h) in hunks.iter_mut().enumerate() {
@@ -1737,6 +1791,12 @@ fn file_hunks(
                 suggest_label,
                 suggest_editing,
                 focus_suggest,
+                preview: (h.header == crate::diff::BINARY).then_some(super::preview::Input {
+                    fi,
+                    old: old_bytes,
+                    new: new_bytes,
+                    svg: false,
+                }),
                 ..base_ctx.clone()
             };
             let mut out = hunk_ui(ui, h, suggest_buf, ctx.clone());
@@ -1795,6 +1855,145 @@ fn file_hunks(
         file_gap(ui, sec, gap, &base_ctx, dm.clicks);
     }
     ruler_marks
+}
+
+/// How many of a lockfile's changes show before "Show all".
+const LOCK_LINES: usize = 12;
+
+/// A lockfile's dependency changes: a summary line, then each change.
+fn lock_card(ui: &mut egui::Ui, fi: usize, d: &crate::preview::lock::Diff, view: &View) {
+    use crate::preview::lock::Mark;
+    let pal = view.pal;
+    let open_id = egui::Id::unique(("lock_card_all", fi));
+    let mut all = ui
+        .ctx()
+        .data(|m| m.get_temp::<bool>(open_id))
+        .unwrap_or(false);
+    let lines = d.lines();
+    egui::Frame::new()
+        .fill(pal.surface)
+        .stroke(Stroke::new(1.0, pal.border_soft))
+        .corner_radius(8)
+        .inner_margin(egui::Margin::symmetric(16, 10))
+        .show(ui, |ui| {
+            ui.set_width(view.content_w - 32.0);
+            ui.spacing_mut().item_spacing.y = 3.0;
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new("Dependencies")
+                        .font(sans_semibold(12.0))
+                        .color(pal.muted),
+                );
+                ui.label(RichText::new(d.summary()).size(12.0).color(pal.text));
+            });
+            if lines.is_empty() {
+                return;
+            }
+            ui.add_space(4.0);
+            let shown = if all { lines.len() } else { LOCK_LINES };
+            for l in lines.iter().take(shown) {
+                let col = match l.mark {
+                    Mark::Source | Mark::Removed => pal.red,
+                    Mark::Major => pal.amber,
+                    Mark::Bump => pal.blue,
+                    Mark::Added => pal.green,
+                };
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 0.0;
+                    ui.add_sized(
+                        [18.0, 16.0],
+                        egui::Label::new(
+                            RichText::new(l.mark.sign())
+                                .font(view.mono.clone())
+                                .color(col),
+                        ),
+                    );
+                    ui.label(RichText::new(&l.text).font(view.mono.clone()).color(
+                        if matches!(l.mark, Mark::Source | Mark::Major) {
+                            col
+                        } else {
+                            pal.text
+                        },
+                    ));
+                });
+            }
+            if lines.len() > LOCK_LINES {
+                let label = if all {
+                    "Show fewer".to_owned()
+                } else {
+                    format!("Show all {}", lines.len())
+                };
+                if text_link(ui, &label, pal.faint, pal.text).clicked() {
+                    all = !all;
+                }
+            }
+        });
+    ui.ctx().data_mut(|m| m.insert_temp(open_id, all));
+}
+
+/// File `fi`'s rendered view above its hunks: an SVG through the image preview,
+/// or a Markdown document with the blocks its hunks change marked.
+fn rendered_view(
+    ui: &mut egui::Ui,
+    (fi, path): (usize, &str),
+    (old, new): (&[u8], &[u8]),
+    hunks: &[crate::diff::Hunk],
+    view: &View,
+    one_sided: bool,
+    dm: &mut DiffMut,
+) {
+    use crate::preview::render::Rendered;
+    let Some(kind) = crate::preview::render::kind(path) else {
+        return;
+    };
+    let pal = view.pal;
+    match kind {
+        Rendered::Svg => {
+            egui::Frame::new()
+                .fill(pal.surface)
+                .stroke(Stroke::new(1.0, pal.border_soft))
+                .corner_radius(8)
+                .show(ui, |ui| {
+                    let input = super::preview::Input {
+                        fi,
+                        old,
+                        new,
+                        svg: true,
+                    };
+                    let svg = |b: &[u8]| crate::preview::render::svg_size(b).is_some();
+                    if svg(old) || svg(new) {
+                        super::preview::show(ui, input, pal, view.content_w - 2.0);
+                    } else {
+                        ui.add_space(10.0);
+                        ui.horizontal(|ui| {
+                            ui.add_space(14.0);
+                            ui.label(
+                                RichText::new("Neither version is an SVG with an <svg> tag.")
+                                    .font(sans_light(12.0))
+                                    .color(pal.faint),
+                            );
+                        });
+                        ui.add_space(10.0);
+                    }
+                });
+        }
+        Rendered::Markdown | Rendered::Notebook => {
+            let input = super::rendered::Input {
+                notebook: kind == Rendered::Notebook,
+                fi,
+                old,
+                new,
+                hunks,
+                sel: view.sel.filter(|s| s.0 == fi).map(|s| s.1),
+                split: view.split && !one_sided,
+                syntax_theme: view.syntax_theme,
+            };
+            if let Some(hi) = super::rendered::show(ui, &input, pal, view.content_w) {
+                dm.clicks.select = Some((fi, hi));
+            }
+        }
+    }
+    ui.add_space(20.0);
 }
 
 /// The widest line of file `fi` in characters, among its hunks, full-file gaps,

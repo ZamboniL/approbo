@@ -37,7 +37,7 @@ IMAGES = os.path.join(CHECKOUT, "site", "src", "content", "docs", "images")
 ASSETS = os.path.join(CHECKOUT, "site", "src", "assets")
 BIN = os.environ.get("APPROBO_BIN", "approbo")
 
-REASON = "Remove the debug println, use the tracing crate if you need logs here."
+REASON = "Remove the debug println; log through tracing if you need output here."
 REJECT = f'A r "{REASON}" Escape'
 # name -> (where it goes, the keys it presses in the agent's turn)
 SHOTS = {

@@ -66,6 +66,7 @@ Pressing a hunk's current decision key a second time clears it.
 | Key | Action | Where |
 |---|---|---|
 | `f` | toggle full-file view (shows unchanged lines between hunks) | |
+| `P` | show or hide a Markdown, SVG or notebook file as it renders, above its hunks | window |
 | `s` | toggle unified / split view | |
 | `W` | toggle line wrapping | window |
 | `b` | toggle ignoring whitespace-only changes | |
@@ -75,6 +76,7 @@ Pressing a hunk's current decision key a second time clears it.
 | `Ctrl+Shift+P` | open the command palette, which finds any action by name | |
 | `d` | peek definitions and references for the highlighted identifier (or pick one from the hunk); `Enter` jumps or opens your editor, `e` opens your editor | |
 | `e`, `Ctrl+O` | open the current file and line in your external editor | |
+| `O` | open the current file in its default app, such as an image viewer or PDF reader (the command palette also opens the original version) | |
 | click or select an identifier | highlight all occurrences in the file (`Esc` clears) | |
 | `Space` | fold or unfold the selected file | |
 | `M` | expand or collapse a moved or mechanical hunk | |

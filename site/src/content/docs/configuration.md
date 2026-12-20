@@ -52,6 +52,11 @@ theme = "dark-plus"
 [keys]
 approve = "y"
 
+[preview]
+images = true
+max_mb = 32
+video = false
+
 [update]
 check = true
 ```
@@ -293,6 +298,51 @@ approbo skips an entry it can't read, such as an unknown action or key, and
 says why on stderr when the review opens. `approbo doctor` lists the same
 problems. You can also rebind keys in the window's Settings, under
 **Shortcuts**: click an action's key and press the new one.
+
+## `[preview]`
+
+How the window shows changed binary files. The terminal interface shows each
+one's summary line, such as `PNG image, 512x512 -> 640x480, 14.2 KB -> 9.8 KB`,
+whatever these say.
+
+### `images`
+
+Whether the window draws changed PNG, JPEG, GIF, WebP, BMP and ICO files under
+their hunk. Default `true`. With both versions it shows them side by side, or
+over each other with a swipe, an onion skin or a difference view; GIFs and
+animated WebPs play. See [Renames, binaries, symlinks, and file
+modes](how-it-works.md#renames-binaries-symlinks-and-file-modes). You can also
+turn it off in Settings, under **Image previews**. The rendered view of a
+Markdown, SVG or notebook file (`P`) shows either way.
+
+### `max_mb`
+
+The size, in megabytes, above which a version isn't decoded: the hunk says it's
+too big to preview. Default `32`. In Settings it's **Image preview limit (MB)**,
+under **Image previews**; it takes a whole number of at least 1.
+
+### `video`
+
+Whether approbo runs ffprobe and ffmpeg on changed MP4, QuickTime, WebM,
+Matroska and AVI files. Default `false`, because it runs those tools on files
+the agent wrote. When it's on:
+
+- the summary line, in both interfaces and in the feedback the agent gets,
+  adds the video's size in pixels and its length, and whether its sound changed:
+  `MP4 video, 640x360 -> 1280x720, 6.0 s -> 4.0 s, aac -> no audio, 94.4 KB -> 1.6 MB`;
+- the window shows five frames from each version, taken at the same moments,
+  spread over the longer one, under a line with its codec, frame rate and
+  audio, what differs from the other version in amber.
+
+Each run gets 10 seconds and is stopped after that. If ffmpeg or ffprobe can't
+be found, the summary line says to install ffmpeg. In Settings it's **Video
+previews**.
+
+### `ffmpeg`
+
+The path to ffmpeg, when it isn't on `PATH`, such as
+`"/opt/homebrew/bin/ffmpeg"`. ffprobe is looked for in the same folder. In
+Settings it's **ffmpeg path**.
 
 ## `[update]`
 

@@ -63,6 +63,41 @@ impl PartialEq for TestDir {
 
 impl Eq for TestDir {}
 
+/// The config folder for this test run, in place of `~/.config/approbo`.
+///
+/// Tests write sessions, notes and settings there, and an approbo running on the
+/// same machine scans the real folder every second, dropping session files that
+/// match their snapshot, which made session tests fail now and then (and left
+/// their sessions in the user's inbox). Folders from runs over a day old are
+/// removed when a run starts.
+pub fn config_dir() -> &'static Path {
+    static DIR: OnceLock<PathBuf> = OnceLock::new();
+    DIR.get_or_init(|| {
+        let tmp = std::env::temp_dir();
+        let prefix = "approbo-test-config-";
+        if let Ok(entries) = std::fs::read_dir(&tmp) {
+            let day = std::time::Duration::from_secs(24 * 3600);
+            for e in entries.flatten() {
+                let old = e
+                    .metadata()
+                    .and_then(|m| m.modified())
+                    .ok()
+                    .and_then(|t| t.elapsed().ok())
+                    .is_some_and(|age| age > day);
+                if old && e.file_name().to_string_lossy().starts_with(prefix) {
+                    let _ = std::fs::remove_dir_all(e.path());
+                }
+            }
+        }
+        let dir = tempfile::Builder::new()
+            .prefix(prefix)
+            .tempdir()
+            .expect("a temporary config folder")
+            .keep();
+        dir.join("approbo")
+    })
+}
+
 /// A new, empty directory in the system temp dir, unique to this call and
 /// removed when dropped.
 pub fn temp_dir(name: &str) -> TestDir {

@@ -503,6 +503,9 @@ struct CachedScan {
     item: Option<InboxItem>,
 }
 
+/// What the inbox tests' session ids start with.
+const TEST_SESSION_PREFIX: &str = "inbox-test-";
+
 /// Scan all sessions with pending changes across all repositories.
 fn scan_items(cache: &mut HashMap<String, CachedScan>) -> Vec<InboxItem> {
     let requests = read_all_requests();
@@ -513,6 +516,12 @@ fn scan_items(cache: &mut HashMap<String, CachedScan>) -> Vec<InboxItem> {
     let mut out = Vec::new();
 
     for entry in entries {
+        // Tests share one sessions folder, and loading a session drops the files
+        // it tracks that didn't change, so a scan from an inbox test would prune
+        // files from other tests' sessions while they run. It looks at its own.
+        if cfg!(test) && !entry.id.starts_with(TEST_SESSION_PREFIX) {
+            continue;
+        }
         let waiting = requests.get(&entry.id);
         if entry.files == 0 && waiting.is_none() {
             cache.remove(&entry.id);
@@ -1262,7 +1271,7 @@ mod tests {
         fn new(name: &str) -> Self {
             static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
             let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            let id = format!("inbox-test-{name}-{}-{n}", std::process::id());
+            let id = format!("{TEST_SESSION_PREFIX}{name}-{}-{n}", std::process::id());
             let repo = crate::testutil::repo(name);
             Self { id, repo }
         }

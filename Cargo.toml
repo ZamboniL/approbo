@@ -25,6 +25,12 @@ eframe = { optional = true, version = "0.37.0", default-features = false, featur
 fancy-regex = "0.20"
 giallo = { version = "0.6.0", default-features = false, features = ["dump"] }
 globset = { version = "0.4.22", default-features = false }
+# Already built by eframe (PNG only); decodes the changed images the window previews.
+image = { version = "0.25", optional = true, default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "ico"] }
+# Draws SVG files for the rendered view, with system fonts for their text.
+resvg = { version = "0.51", optional = true, default-features = false, features = ["text", "system-fonts", "memmap-fonts"] }
+# Parses Markdown files for the rendered view.
+pulldown-cmark = { version = "0.13", optional = true, default-features = false }
 # Already built by eframe; bounds the shaped-line galley cache.
 lru = { version = "0.18", optional = true }
 nucleo-matcher = "0.3.1"
@@ -65,7 +71,7 @@ windows-sys = { version = "0.61", features = ["Win32_System_Console"], optional 
 [features]
 default = ["gui", "tui"]
 # The native egui window.
-gui = ["dep:eframe", "dep:winit", "dep:png", "dep:lru", "dep:libloading", "dep:vello_cpu"]
+gui = ["dep:eframe", "dep:winit", "dep:png", "dep:lru", "dep:libloading", "dep:vello_cpu", "dep:image", "dep:resvg", "dep:pulldown-cmark"]
 # The terminal interface.
 tui = ["dep:ratatui", "dep:crossterm", "dep:unicode-width", "dep:unicode-truncate", "dep:windows-sys"]
 

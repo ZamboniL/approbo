@@ -45,7 +45,7 @@ changes works the same way.
    (`r`) and write a reason:
 
    ```text
-   Remove the debug println, use the tracing crate if you need logs here.
+   Remove the debug println; log through tracing if you need output here.
    ```
 
    The hunk is now marked rejected, with your reason shown above the code.

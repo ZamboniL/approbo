@@ -118,7 +118,7 @@ pub(super) fn code_block<S: AsRef<str>>(ui: &mut egui::Ui, lines: &[S], pal: &Pa
 
 /// A recessed monospace block, syntax-highlighted with giallo when `lang` is a
 /// recognized language tag.
-fn code_block_lang<S: AsRef<str>>(
+pub(super) fn code_block_lang<S: AsRef<str>>(
     ui: &mut egui::Ui,
     lines: &[S],
     lang: &str,

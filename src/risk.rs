@@ -53,9 +53,11 @@ pub enum FlagKind {
     ErrorSwallowed,
     CiConfig,
     Dependency,
+    PackageSource,
     Callers,
     EscapeHatch,
     LargeDeletion,
+    LargeBinary,
     Todo,
     Debug,
     CommentedOut,
@@ -66,10 +68,9 @@ impl FlagKind {
     pub fn severity(self) -> Severity {
         use FlagKind::*;
         match self {
-            Secret | TestRemoved | TestSkipped | AssertWeakened | ErrorSwallowed | CiConfig => {
-                Severity::High
-            }
-            Dependency | Callers | EscapeHatch | LargeDeletion => Severity::Medium,
+            Secret | TestRemoved | TestSkipped | AssertWeakened | ErrorSwallowed | CiConfig
+            | PackageSource => Severity::High,
+            Dependency | Callers | EscapeHatch | LargeDeletion | LargeBinary => Severity::Medium,
             Todo | Debug | CommentedOut => Severity::Low,
         }
     }
@@ -85,9 +86,11 @@ impl FlagKind {
             ErrorSwallowed => "error swallowed",
             CiConfig => "CI or tooling config",
             Dependency => "dependencies changed",
+            PackageSource => "new package source",
             Callers => "callers not updated",
             EscapeHatch => "escape hatch",
             LargeDeletion => "large deletion",
+            LargeBinary => "large binary",
             Todo => "TODO left",
             Debug => "debug output",
             CommentedOut => "commented-out code",
@@ -139,6 +142,8 @@ pub struct Insight {
     pub noise: bool,
     /// The sub-agents that wrote it, when it wasn't (only) the main agent.
     pub author: Option<String>,
+    /// For a lockfile, how its dependencies changed.
+    pub lock: Option<std::sync::Arc<crate::preview::lock::Diff>>,
 }
 
 impl Insight {
@@ -532,6 +537,31 @@ fn code_of(line: &str, pack: Option<&Pack>, keep_comments: bool) -> String {
     } else {
         format!("{code} {comment}")
     }
+}
+
+/// A binary file this big or bigger is worth a look when it's new or has grown…
+pub(crate) const LARGE_BINARY: usize = 1_000_000;
+/// …to at least this many times its old size.
+const BINARY_GROWTH: usize = 2;
+
+/// What a [`FlagKind::LargeBinary`] flag says about a binary file that went from
+/// `old` bytes (0: added) to `new`, if it gets one: `"1.6 MB, 17x its old size"`.
+fn large_binary(old: usize, new: usize) -> Option<String> {
+    use crate::preview::size;
+    if new < LARGE_BINARY {
+        return None;
+    }
+    if old == 0 {
+        return Some(format!("{}, a new file", size(new)));
+    }
+    (new >= old.saturating_mul(BINARY_GROWTH)).then(|| {
+        format!(
+            "{} -> {}, {}x its old size",
+            size(old),
+            size(new),
+            new / old
+        )
+    })
 }
 
 /// What a test file or module may do without a flag: unwrap, print, hold
@@ -1032,6 +1062,16 @@ fn declares_dependency(m: &Manifest, lines: &[String], i: usize) -> bool {
 
 /// Flags about the file as a whole: its path, or its being a deleted test file.
 fn file_flags(f: &FileDiff, grammar: impl FnOnce() -> Option<String>, out: &mut Vec<Flag>) {
+    if f.binary
+        && let Some(detail) = large_binary(f.old_bytes.len(), f.new_bytes.len())
+    {
+        out.push(Flag {
+            kind: FlagKind::LargeBinary,
+            hunk: None,
+            line: None,
+            detail,
+        });
+    }
     if crate::packs::is_config(&f.path) {
         out.push(Flag {
             kind: FlagKind::CiConfig,
@@ -1337,6 +1377,91 @@ fn moved_test_defs(f: &FileDiff, lexed: &Lexed) -> HashMap<String, usize> {
     moved
 }
 
+/// How each lockfile's dependencies changed, flagging major updates
+/// ([`FlagKind::Dependency`]) and new package sources ([`FlagKind::PackageSource`])
+/// on the file. Lockfiles are noise, so these are their only flags.
+fn lock_changes(
+    files: &[FileDiff],
+    flags: &mut [Vec<Flag>],
+) -> Vec<Option<std::sync::Arc<crate::preview::lock::Diff>>> {
+    let list = |head: String, items: Vec<String>| {
+        let more = items.len().saturating_sub(20);
+        let mut lines = vec![head];
+        lines.extend(items.into_iter().take(20));
+        if more > 0 {
+            lines.push(format!("and {more} more"));
+        }
+        lines.join("\n")
+    };
+    files
+        .iter()
+        .zip(flags.iter_mut())
+        .map(|(f, flags)| {
+            if f.binary {
+                return None;
+            }
+            let d = crate::preview::lock::diff(&f.path, &f.old_bytes, &f.new_bytes)?;
+            for (source, pkgs) in &d.new_sources {
+                flags.push(Flag {
+                    kind: FlagKind::PackageSource,
+                    hunk: None,
+                    line: None,
+                    detail: list(source.clone(), pkgs.clone()),
+                });
+            }
+            let majors: Vec<String> = d
+                .majors()
+                .map(|b| format!("{} {} -> {}", b.name, b.from, b.to))
+                .collect();
+            if !majors.is_empty() {
+                let n = majors.len();
+                let head = format!("{n} major update{}", if n == 1 { "" } else { "s" });
+                flags.push(Flag {
+                    kind: FlagKind::Dependency,
+                    hunk: None,
+                    line: None,
+                    detail: list(head, majors),
+                });
+            }
+            Some(std::sync::Arc::new(d))
+        })
+        .collect()
+}
+
+/// A manifest's dependency flag names the lockfile beside it that changed too,
+/// and how: `dependencies changed: regex = "2" · Cargo.lock: 1 added, 2 updated`.
+fn link_lockfiles(
+    files: &[FileDiff],
+    locks: &[Option<std::sync::Arc<crate::preview::lock::Diff>>],
+    flags: &mut [Vec<Flag>],
+) {
+    let dir = |p: &str| p.rsplit_once('/').map_or("", |(d, _)| d).to_owned();
+    for (fi, f) in files.iter().enumerate() {
+        if crate::packs::manifest_for(&f.path).is_none() {
+            continue;
+        }
+        let beside = files.iter().zip(locks).find_map(|(g, l)| {
+            let l = l.as_ref()?;
+            (dir(&g.path) == dir(&f.path)).then(|| {
+                let name = g.path.rsplit('/').next().unwrap_or(&g.path);
+                format!("{name}: {}", l.summary())
+            })
+        });
+        let Some(beside) = beside else { continue };
+        for fl in flags[fi]
+            .iter_mut()
+            .filter(|fl| fl.kind == FlagKind::Dependency && fl.hunk.is_none())
+        {
+            let (first, rest) = fl.detail.split_once('\n').unwrap_or((&fl.detail, ""));
+            let mut d = format!("{first} · {beside}");
+            if !rest.is_empty() {
+                d = format!("{d}\n{rest}");
+            }
+            fl.detail = d;
+        }
+    }
+}
+
 /// Fast synchronous pass for startup: computes noise, file flags, and hunk flags
 /// using the lightweight line lexer (no `giallo` grammar loading and no `git grep`
 /// caller searches). Used so the UI opens immediately while full [`analyze`] runs
@@ -1344,6 +1469,7 @@ fn moved_test_defs(f: &FileDiff, lexed: &Lexed) -> HashMap<String, usize> {
 pub fn analyze_fast(files: &[FileDiff], cfg: &ReviewConfig) -> Vec<Insight> {
     let noise: Vec<bool> = files.iter().map(|f| is_noise(f, cfg)).collect();
     let mut flags: Vec<Vec<Flag>> = vec![Vec::new(); files.len()];
+    let locks = lock_changes(files, &mut flags);
     for (fi, f) in files.iter().enumerate() {
         if noise[fi] {
             continue;
@@ -1366,15 +1492,18 @@ pub fn analyze_fast(files: &[FileDiff], cfg: &ReviewConfig) -> Vec<Insight> {
             }
         }
     }
+    link_lockfiles(files, &locks, &mut flags);
     flags
         .into_iter()
         .zip(noise)
-        .map(|(mut flags, noise)| {
+        .zip(locks)
+        .map(|((mut flags, noise), lock)| {
             flags.sort_by_key(|f| (std::cmp::Reverse(f.severity()), f.hunk, f.line));
             Insight {
                 flags,
                 noise,
                 author: None,
+                lock,
             }
         })
         .collect()
@@ -1386,6 +1515,7 @@ pub fn analyze_fast(files: &[FileDiff], cfg: &ReviewConfig) -> Vec<Insight> {
 pub fn analyze(repo: Option<&Path>, files: &[FileDiff], cfg: &ReviewConfig) -> Vec<Insight> {
     let noise: Vec<bool> = files.iter().map(|f| is_noise(f, cfg)).collect();
     let mut flags: Vec<Vec<Flag>> = vec![Vec::new(); files.len()];
+    let locks = lock_changes(files, &mut flags);
     // Each file's grammar and language pack; none for noise, binaries and prose.
     let langs: Vec<(Option<String>, Option<&Pack>)> = files
         .iter()
@@ -1421,15 +1551,18 @@ pub fn analyze(repo: Option<&Path>, files: &[FileDiff], cfg: &ReviewConfig) -> V
     if let Some(repo) = repo {
         caller_flags(repo, files, &noise, &packs, &mut flags);
     }
+    link_lockfiles(files, &locks, &mut flags);
     flags
         .into_iter()
         .zip(noise)
-        .map(|(mut flags, noise)| {
+        .zip(locks)
+        .map(|((mut flags, noise), lock)| {
             flags.sort_by_key(|f| (std::cmp::Reverse(f.severity()), f.hunk, f.line));
             Insight {
                 flags,
                 noise,
                 author: None,
+                lock,
             }
         })
         .collect()
@@ -1607,6 +1740,37 @@ mod tests {
             ))
             .is_empty()
         );
+    }
+
+    #[test]
+    fn lockfiles_flag_new_sources_and_major_updates_in_both_passes() {
+        let cfg = ReviewConfig::default();
+        let pkg = |n: &str, v: &str, s: &str| {
+            format!("[[package]]\nname = \"{n}\"\nversion = \"{v}\"\nsource = \"{s}\"\n")
+        };
+        let crates = "registry+https://github.com/rust-lang/crates.io-index";
+        let old = pkg("rand", "0.8.5", crates);
+        let new =
+            pkg("rand", "0.9.0", crates) + &pkg("x", "1.0.0", "git+https://example.com/x#abc");
+        let mut f = file("Cargo.lock", &old, &new);
+        f.old_bytes = old.into_bytes();
+        f.new_bytes = new.into_bytes();
+        let files = [f];
+        for ins in [
+            analyze_fast(&files, &cfg),
+            analyze(None, &[files[0].clone_for_risk()], &cfg),
+        ] {
+            let ins = &ins[0];
+            assert!(ins.noise);
+            let kinds: Vec<_> = ins.flags.iter().map(|f| f.kind).collect();
+            assert_eq!(kinds, [FlagKind::PackageSource, FlagKind::Dependency]);
+            assert_eq!(
+                ins.flags[0].head(),
+                "new package source: git+https://example.com/x"
+            );
+            assert_eq!(ins.flags[1].head(), "dependencies changed: 1 major update");
+            assert_eq!(ins.lock.as_ref().unwrap().bumped.len(), 1);
+        }
     }
 
     #[test]
@@ -2022,6 +2186,85 @@ mod tests {
                 &[],
             ),
         ]);
+    }
+
+    #[test]
+    fn manifest_flags_name_the_lockfile_beside_them() {
+        let cfg = ReviewConfig::default();
+        let pkg = |n: &str, v: &str| {
+            format!(
+                "[[package]]\nname = \"{n}\"\nversion = \"{v}\"\nsource = \"registry+https://github.com/rust-lang/crates.io-index\"\n"
+            )
+        };
+        let (old, new) = (pkg("rand", "0.8.5"), pkg("rand", "0.8.6"));
+        let mut lock = file("Cargo.lock", &old, &new);
+        lock.old_bytes = old.into_bytes();
+        lock.new_bytes = new.into_bytes();
+        let toml = file(
+            "Cargo.toml",
+            "[package]\nname = \"x\"\n\n[dependencies]\n",
+            "[package]\nname = \"x\"\n\n[dependencies]\nrand = \"0.8.6\"\n",
+        );
+        // Another crate's manifest isn't linked to this lockfile.
+        let other = file(
+            "sub/Cargo.toml",
+            "[package]\nname = \"y\"\n\n[dependencies]\n",
+            "[package]\nname = \"y\"\n\n[dependencies]\nserde = \"1\"\n",
+        );
+        let files = [toml, lock, other];
+        for ins in [
+            analyze_fast(&files, &cfg),
+            analyze(
+                None,
+                &files
+                    .iter()
+                    .map(FileDiff::clone_for_risk)
+                    .collect::<Vec<_>>(),
+                &cfg,
+            ),
+        ] {
+            let dep = |i: usize| {
+                ins[i]
+                    .flags
+                    .iter()
+                    .find(|f| f.kind == FlagKind::Dependency)
+                    .unwrap()
+                    .head()
+            };
+            assert_eq!(
+                dep(0),
+                "dependencies changed: rand = \"0.8.6\" · Cargo.lock: 1 updated"
+            );
+            assert_eq!(dep(2), "dependencies changed: serde = \"1\"");
+        }
+    }
+
+    #[test]
+    fn large_binaries_are_flagged_when_new_or_much_bigger() {
+        assert_eq!(large_binary(0, 999_999), None);
+        assert_eq!(
+            large_binary(0, 2_000_000).as_deref(),
+            Some("2.0 MB, a new file")
+        );
+        assert_eq!(
+            large_binary(94_400, 1_600_000).as_deref(),
+            Some("94.4 KB -> 1.6 MB, 16x its old size")
+        );
+        // Big, but not much bigger than it was.
+        assert_eq!(large_binary(1_500_000, 2_000_000), None);
+        // Both passes see it, the background one through its copy of the files.
+        let mut f = file("intro.mp4", "", "");
+        f.binary = true;
+        f.old_bytes = vec![1; 94_400];
+        f.new_bytes = vec![2; 1_600_000];
+        let cfg = ReviewConfig::default();
+        for ins in [
+            analyze_fast(std::slice::from_ref(&f), &cfg),
+            analyze(None, &[f.clone_for_risk()], &cfg),
+        ] {
+            let kinds: Vec<_> = ins[0].flags.iter().map(|f| f.kind).collect();
+            assert_eq!(kinds, [FlagKind::LargeBinary]);
+        }
     }
 
     #[test]

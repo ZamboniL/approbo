@@ -765,6 +765,10 @@ impl App {
             Effect::LineNote(fi, hi, ci) => self.open_input(Target::Line(fi, hi, ci)),
             Effect::NoLines => self.info("this hunk has no lines to comment on"),
             Effect::Binary => self.info("binary file: it can't be shown in full"),
+            #[cfg(any(feature = "gui", test))]
+            Effect::NotRenderable => {
+                self.info("only Markdown, SVG and notebook files have a rendered view")
+            }
             Effect::ReadOnly => {
                 self.info("this review is feedback only: there's nothing to commit")
             }

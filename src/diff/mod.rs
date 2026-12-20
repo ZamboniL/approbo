@@ -343,8 +343,12 @@ pub struct FileDiff {
 
 impl FileDiff {
     /// Clone only the fields [`crate::risk::analyze`] reads, skipping raw byte
-    /// buffers, highlighting, and notes.
+    /// buffers (except a lockfile's, and a binary file's big enough to be flagged
+    /// as large, which it reads), highlighting, and notes.
     pub fn clone_for_risk(&self) -> FileDiff {
+        let lock = crate::preview::lock::is_lockfile(&self.path);
+        let large = self.binary && self.new_bytes.len() >= crate::risk::LARGE_BINARY;
+        let bytes = |b: &Vec<u8>| if lock || large { b.clone() } else { Vec::new() };
         FileDiff {
             path: self.path.clone(),
             old_path: self.old_path.clone(),
@@ -353,8 +357,8 @@ impl FileDiff {
             old_mode: self.old_mode,
             binary: self.binary,
             new_exists: self.new_exists,
-            old_bytes: Vec::new(),
-            new_bytes: Vec::new(),
+            old_bytes: bytes(&self.old_bytes),
+            new_bytes: bytes(&self.new_bytes),
             old: self.old.clone(),
             new: self.new.clone(),
             hunks: self.hunks.clone(),

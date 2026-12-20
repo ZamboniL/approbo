@@ -59,7 +59,7 @@ Hunk 1/2 @@ -15,6 +15,7 @@ [F2]
              self.tokens -= 1;
 ```
 
-**Why it was rejected:** Remove the debug println, use the tracing crate if you need logs here.
+**Why it was rejected:** Remove the debug println; log through tracing if you need output here.
 
 ## Questions (answer them in your reply; don't change the code for these unless the answer shows it's wrong)
 

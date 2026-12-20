@@ -57,6 +57,9 @@ pub enum Mechanical {
     Formatting,
     /// Only import/use/include statements were reordered with no additions or removals.
     ImportsReordered,
+    /// A notebook hunk that only touches outputs, execution counts or metadata:
+    /// what running it changed, not what anyone wrote.
+    NotebookOutputs,
 }
 
 impl Mechanical {
@@ -64,7 +67,9 @@ impl Mechanical {
     /// and approve with `Z` (approve mechanical).
     pub fn is_pure(&self) -> bool {
         match self {
-            Mechanical::Formatting | Mechanical::ImportsReordered => true,
+            Mechanical::Formatting | Mechanical::ImportsReordered | Mechanical::NotebookOutputs => {
+                true
+            }
             Mechanical::Moved { changed_lines, .. } => *changed_lines == 0,
         }
     }
@@ -74,6 +79,7 @@ impl Mechanical {
         match self {
             Mechanical::Formatting => "≈ formatting only".to_owned(),
             Mechanical::ImportsReordered => "≈ imports reordered".to_owned(),
+            Mechanical::NotebookOutputs => "≈ notebook outputs or metadata only".to_owned(),
             Mechanical::Moved {
                 peer_path,
                 peer_line,
@@ -103,6 +109,7 @@ impl Mechanical {
 /// Annotate every hunk across `files` with [`Mechanical`] metadata when detected.
 pub fn annotate(files: &mut [FileDiff]) {
     for f in files.iter_mut() {
+        let authored = notebook_lines(f);
         for h in &mut f.hunks {
             h.mechanical = None;
             if f.binary {
@@ -112,11 +119,38 @@ pub fn annotate(files: &mut [FileDiff]) {
                 h.mechanical = Some(Mechanical::ImportsReordered);
             } else if is_formatting_only(h) {
                 h.mechanical = Some(Mechanical::Formatting);
+            } else if let Some((old, new)) = &authored
+                && only_unauthored(h, old, new)
+            {
+                h.mechanical = Some(Mechanical::NotebookOutputs);
             }
         }
     }
 
     detect_moves(files);
+}
+
+/// For a notebook, which lines of each version are a cell's source or type.
+fn notebook_lines(f: &FileDiff) -> Option<(Vec<bool>, Vec<bool>)> {
+    use crate::preview::notebook::{authored_lines, is_notebook};
+    if f.binary || !is_notebook(&f.path) {
+        return None;
+    }
+    let side = |b: &[u8]| -> Option<Vec<bool>> {
+        if b.is_empty() {
+            return Some(Vec::new());
+        }
+        authored_lines(std::str::from_utf8(b).ok()?)
+    };
+    Some((side(&f.old_bytes)?, side(&f.new_bytes)?))
+}
+
+/// Whether hunk `h` changes lines (and has some) that no cell's source or type
+/// is on.
+fn only_unauthored(h: &Hunk, old: &[bool], new: &[bool]) -> bool {
+    let touches =
+        |r: &std::ops::Range<usize>, a: &[bool]| r.clone().any(|i| a.get(i) != Some(&false));
+    !(h.old.is_empty() && h.new.is_empty()) && !touches(&h.old, old) && !touches(&h.new, new)
 }
 
 fn push_tokens<'a>(s: &'a str, out: &mut Vec<&'a str>) {
@@ -453,6 +487,36 @@ mod tests {
             note: String::new(),
             split_ops: Vec::new(),
         }
+    }
+
+    #[test]
+    fn notebook_hunks_that_only_rerun_cells_fold() {
+        let nb = |count: u32, out: &str, src: &str| {
+            format!(
+                "{{\n \"cells\": [\n  {{\n   \"cell_type\": \"code\",\n   \"execution_count\": {count},\n   \"metadata\": {{}},\n   \"outputs\": [\"{out}\"],\n   \"source\": [\n    \"{src}\"\n   ]\n  }}\n ],\n \"metadata\": {{}}\n}}\n"
+            )
+        };
+        let mut files = [make_file(
+            "analysis.ipynb",
+            &nb(1, "old result", "print(1)"),
+            &nb(2, "new result", "print(1)"),
+        )];
+        annotate(&mut files);
+        assert!(!files[0].hunks.is_empty());
+        assert!(
+            files[0]
+                .hunks
+                .iter()
+                .all(|h| h.mechanical == Some(Mechanical::NotebookOutputs))
+        );
+        let mut files = [make_file(
+            "analysis.ipynb",
+            &nb(1, "same", "print(1)"),
+            &nb(1, "same", "print(2)"),
+        )];
+        annotate(&mut files);
+        assert_eq!(files[0].hunks.len(), 1);
+        assert_eq!(files[0].hunks[0].mechanical, None);
     }
 
     #[test]

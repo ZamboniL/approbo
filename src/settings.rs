@@ -60,6 +60,14 @@ pub struct Settings {
     pub update_check: bool,
     /// `[keys]`: action name -> the keys that replace its defaults, by name.
     pub keys: Vec<(String, Vec<String>)>,
+    /// `[preview] images`: draw changed images in the window.
+    pub preview_images: bool,
+    /// `[preview] max_mb`: the biggest file, in megabytes, the window decodes.
+    pub preview_max_mb: usize,
+    /// `[preview] video`: describe and show frames from changed videos.
+    pub preview_video: bool,
+    /// `[preview] ffmpeg`: where ffmpeg is; empty for `PATH`.
+    pub preview_ffmpeg: String,
 }
 
 impl Default for Settings {
@@ -86,6 +94,10 @@ impl Default for Settings {
             languages: Vec::new(),
             update_check: crate::update::UpdateConfig::default().check,
             keys: Vec::new(),
+            preview_images: crate::preview::config::PreviewConfig::default().images,
+            preview_max_mb: crate::preview::config::DEFAULT_MAX_MB,
+            preview_video: false,
+            preview_ffmpeg: String::new(),
         }
     }
 }
@@ -168,6 +180,7 @@ pub fn parse(text: &str, fallback_theme: &str) -> Settings {
         .unwrap_or_default();
 
     let update = crate::update::parse_config(text);
+    let preview = crate::preview::config::parse(text);
 
     Settings {
         mode: ui_str("mode", &["auto", "gui", "tui"], "auto"),
@@ -190,6 +203,10 @@ pub fn parse(text: &str, fallback_theme: &str) -> Settings {
         languages,
         update_check: update.check,
         keys: crate::ui::keys::entries(text),
+        preview_images: preview.images,
+        preview_max_mb: preview.max_mb,
+        preview_video: preview.video,
+        preview_ffmpeg: preview.ffmpeg.unwrap_or_default(),
     }
 }
 
@@ -289,6 +306,28 @@ pub fn apply(text: &str, old: &Settings, new: &Settings) -> Result<String, Strin
 
     if old.inbox != new.inbox {
         set(&mut doc, "ui", "inbox", new.inbox.into())?;
+    }
+
+    if old.preview_images != new.preview_images {
+        set(&mut doc, "preview", "images", new.preview_images.into())?;
+    }
+
+    if old.preview_max_mb != new.preview_max_mb {
+        let mb = i64::try_from(new.preview_max_mb).unwrap_or(i64::MAX);
+        set(&mut doc, "preview", "max_mb", mb.into())?;
+    }
+
+    if old.preview_video != new.preview_video {
+        set(&mut doc, "preview", "video", new.preview_video.into())?;
+    }
+
+    if old.preview_ffmpeg != new.preview_ffmpeg {
+        let trimmed = new.preview_ffmpeg.trim();
+        if trimmed.is_empty() {
+            remove(&mut doc, "preview", "ffmpeg");
+        } else {
+            set(&mut doc, "preview", "ffmpeg", trimmed.into())?;
+        }
     }
 
     if old.commit_when_approved != new.commit_when_approved {
@@ -471,6 +510,10 @@ check = false
         new.noise_defaults = true;
         new.languages.push(("Justfile".into(), "make".into()));
         new.update_check = true;
+        new.preview_images = false;
+        new.preview_max_mb = 8;
+        new.preview_video = true;
+        new.preview_ffmpeg = " /opt/ff/ffmpeg ".into();
         let out = apply(text, &old, &new).unwrap();
         assert!(out.contains("# user comment"));
         assert!(out.contains("layout = \"auto\""));
@@ -480,6 +523,9 @@ check = false
         assert!(out.contains("noise_defaults = true"));
         assert!(out.contains("Justfile = \"make\""));
         assert!(out.contains("check = true"));
+        assert!(out.contains(
+            "[preview]\nimages = false\nmax_mb = 8\nvideo = true\nffmpeg = \"/opt/ff/ffmpeg\""
+        ));
         let reparsed = parse(&out, "dark-plus");
         assert_eq!(reparsed.layout, "auto");
         assert_eq!(reparsed.diff_algorithm, "myers");
@@ -488,6 +534,10 @@ check = false
         assert!(!reparsed.inbox);
         assert!(reparsed.noise_defaults);
         assert!(reparsed.update_check);
+        assert!(!reparsed.preview_images);
+        assert_eq!(reparsed.preview_max_mb, 8);
+        assert!(reparsed.preview_video);
+        assert_eq!(reparsed.preview_ffmpeg, "/opt/ff/ffmpeg");
         assert_eq!(
             reparsed.languages,
             vec![

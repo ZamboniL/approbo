@@ -64,6 +64,7 @@ when it isn't the `approbo` on your `PATH`.
 | `src/nav.rs` | code navigation shared by both interfaces: the identifiers in a line or hunk, Quick-Open's items, query and selection, the Peek popup's state and the search behind it, and how to launch the external editor |
 | `src/search.rs` | the in-diff search shared by both interfaces: compiling the query, finding the matching lines, and the current match |
 | `src/rail.rs` | the file rail shared by both interfaces: its filters, tree mode and closed directories, and the rows it shows |
+| `src/preview/` | binary files, for both interfaces: what a file is from its first bytes and the hunk's one-line summary (`mod.rs`), opening a file in its default app (`open.rs`), which files have a rendered view and an SVG's size (`render.rs`), a lockfile's dependency changes (`lock.rs`), a notebook's cells and which of its JSON lines a person wrote (`notebook.rs`), what ffprobe and ffmpeg say about a video (`video.rs`), and the `[preview]` table (`config.rs`) |
 | `src/draft.rs` | saving unsubmitted reviews and restoring them |
 | `src/session.rs` | per-session turn snapshots, and what a session's transcript says it touched |
 | `src/turn.rs` | reading a Claude Code transcript: the prompt, the commands the agent ran and whether they passed, sub-agents |
@@ -85,7 +86,7 @@ when it isn't the `approbo` on your `PATH`.
 | `src/langs.rs` | which file gets which grammar, beyond what giallo knows |
 | `src/tm.rs` | reading TextMate grammars and VS Code themes |
 | `src/ui/` | choosing and starting the interface (`config.rs`, `mod.rs`, `launch.rs`), the shared keymap, help and Command Palette (`keys.rs`), the background highlighter, and the scripted review the workflow tests drive (`script.rs`) |
-| `src/ui/gui/` | the egui window: `diff.rs` and `hunk.rs` draw the review, `code.rs` the code rows, `panels.rs` the top bar, Turn tab, file rail and footer drawers, `markdown.rs` the Markdown in the Turn tab, `theme.rs` the palette drawn from the syntax theme and bundled Geist fonts, `wordmark.rs` the top bar's *Approbo*, drawn from the same outline as the site's, `widgets.rs` the Ledger controls, `capture.rs` the scripted screenshots, `glide.rs` the diff's smooth mouse-wheel scrolling |
+| `src/ui/gui/` | the egui window: `diff.rs` and `hunk.rs` draw the review, `code.rs` the code rows, `panels.rs` the top bar, Turn tab, file rail and footer drawers, `markdown.rs` the Markdown in the Turn tab, `theme.rs` the palette drawn from the syntax theme and bundled Geist fonts, `wordmark.rs` the top bar's *Approbo*, drawn from the same outline as the site's, `widgets.rs` the Ledger controls, `capture.rs` the scripted screenshots, `preview.rs` the image previews under binary hunks (and SVGs' rendered view) and the threads that decode them (its headless benchmark in `preview/bench.rs`), `rendered.rs` a Markdown file's or notebook's rendered view (its headless benchmark in `rendered/bench.rs`), `headless.rs` the frames those benchmarks draw with no window, `glide.rs` the diff's smooth mouse-wheel scrolling |
 | `src/ui/tui/` | the ratatui terminal interface: `rows.rs` lays out the review, `render.rs` draws it, `draw.rs` the bars and panels, `input.rs` handles keys and the mouse, `tty.rs` owns the terminal |
 | `src/gpu.rs` | on WSL, finding out in a throwaway process whether Mesa's `d3d12` GPU driver works, and choosing it at startup when it does |
 | `src/perf.rs` | bench mode (`APPROBO_BENCH`): the key script both interfaces run, and the timings they write; the terminal's side is `ui/tui/bench.rs`, the window's `ui/gui/bench.rs` |
@@ -427,6 +428,39 @@ The numbers only compare on the same machine under similar load. Results go to
 `target/perf/last.json` and baselines to `target/perf/baselines/`. When you change
 the key script, bump `SCENARIO_VERSION` in `src/perf.rs`: the suite won't compare
 results from different scripts.
+
+### The rendered view's benchmark
+
+The rendered view (`P`) has a benchmark of its own, which draws it headless into
+an egui context, with no window, on generated Markdown documents and notebooks
+from 30 KB to 1.3 MB:
+
+```sh
+cargo test --release --bin approbo rendered_view_bench -- --ignored --nocapture
+```
+
+It prints, per document, the stages a frame used to redo (parsing, lining the
+two versions up, the word diffs) and whole frames in one column and split: the
+first one, how many frames it takes to measure the blocks out of sight, a
+settled frame, selecting hunk after hunk, and jumping to the last hunk before
+anything is measured. `APPROBO_RENDER_BENCH=big` runs only the documents whose
+name contains `big`, and `APPROBO_RENDER_FRAMES=N` sets the frames per
+measurement (default 40).
+
+### The image previews' benchmark
+
+The previews under binary hunks, and an SVG's rendered view, have one too:
+
+```sh
+cargo test --release --bin approbo preview_bench -- --ignored --nocapture
+```
+
+It makes a PNG icon, 12 MP PNG and JPEG photos, two SVGs and, with ffmpeg on
+`PATH`, a 120-frame GIF and an MP4. For each it prints what a frame asks of the
+file before drawing, what the decoding threads spend (decoding, shrinking,
+uploading, the difference picture, a video's frames), how long until the picture
+shows and until everything is decoded, and a settled frame in each compare mode.
+`APPROBO_PREVIEW_BENCH=gif` runs only the files whose name contains `gif`.
 
 ## Scripted screenshots
 

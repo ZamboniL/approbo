@@ -73,7 +73,13 @@ pub type Line = Vec<Span>;
 
 /// `$XDG_CONFIG_HOME/approbo`, else `~/.config/approbo`, or `%APPDATA%\approbo` on
 /// Windows.
+///
+/// Tests get a folder of their own instead ([`crate::testutil::config_dir`]): a
+/// running approbo prunes the sessions it finds in the real one.
 pub fn config_dir() -> PathBuf {
+    #[cfg(test)]
+    return crate::testutil::config_dir().to_path_buf();
+    #[cfg_attr(test, allow(unreachable_code))]
     let var = |k: &str| {
         std::env::var_os(k)
             .map(PathBuf::from)
@@ -170,6 +176,12 @@ theme = "dark-plus"
 # approve = "y"
 # next = ["j", "Down"]
 # submit = "Ctrl+Enter"
+
+[preview]
+# Draw changed images and GIFs under their hunk in the window.
+# images = true
+# Files bigger than this many megabytes get only their one-line summary.
+# max_mb = 32
 
 [update]
 # Check for newer versions (on GitHub Releases, or crates.io if you installed

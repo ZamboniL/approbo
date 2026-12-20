@@ -374,6 +374,18 @@ pub(crate) struct Versions {
 
 /// A file's diff from its two versions. `None` when they don't differ (unless it was
 /// renamed: the move alone is something to review).
+/// After each notebook hunk's `@@` header, the cells it changes: `In [3]`.
+fn name_cells(hunks: &mut [Hunk], old: &[u8], new: &[u8]) {
+    use crate::preview::notebook::{cells_named, read};
+    let read = |b: &[u8]| std::str::from_utf8(b).ok().and_then(read);
+    let (o, n) = (read(old), read(new));
+    for h in hunks {
+        if let Some(name) = cells_named(o.as_ref(), n.as_ref(), &h.old, &h.new) {
+            h.header = format!("{} {name}", h.header);
+        }
+    }
+}
+
 pub(crate) fn build(v: Versions) -> Option<FileDiff> {
     let Versions {
         path,
@@ -425,11 +437,7 @@ pub(crate) fn build(v: Versions) -> Option<FileDiff> {
         if f.old_bytes != f.new_bytes {
             f.hunks.push(Hunk::placeholder(
                 BINARY,
-                format!(
-                    "binary content: {} bytes -> {} bytes",
-                    f.old_bytes.len(),
-                    f.new_bytes.len()
-                ),
+                crate::preview::summary(&f.old_bytes, &f.new_bytes),
             ));
         }
     } else {
@@ -437,7 +445,11 @@ pub(crate) fn build(v: Versions) -> Option<FileDiff> {
         let text = |b: &[u8]| split_lines(std::str::from_utf8(b).unwrap_or_default());
         f.old = text(&f.old_bytes);
         f.new = text(&f.new_bytes);
-        f.hunks.extend(compute_hunks(&f.old, &f.new));
+        let mut hunks = compute_hunks(&f.old, &f.new);
+        if crate::preview::notebook::is_notebook(&f.path) {
+            name_cells(&mut hunks, &f.old_bytes, &f.new_bytes);
+        }
+        f.hunks.extend(hunks);
     }
     if f.hunks.is_empty() {
         // One hunk stands for a change with no lines to show, to approve or reject.
@@ -621,6 +633,29 @@ mod tests {
         };
         assert_eq!(headers("img.bin"), [MODE_CHANGED]);
         assert_eq!(headers("c.bin"), ["renamed, content unchanged"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn changed_binary_hunk_describes_the_file() {
+        let png = |w: u8, h: u8| {
+            let mut b = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR\0\0\0".to_vec();
+            b.extend([w, 0, 0, 0, h, 8, 6, 0, 0, 0]);
+            b
+        };
+        let dir = testutil::repo("binary-summary");
+        std::fs::write(dir.join("logo.png"), png(16, 16)).unwrap();
+        git(&dir, &["add", "."]);
+        git(&dir, &["commit", "-qm", "init"]);
+        std::fs::write(dir.join("logo.png"), png(32, 16)).unwrap();
+
+        let files = load(&dir, &git::Source::Worktree, None).unwrap();
+        let h = &files[0].hunks[0];
+        assert_eq!(h.header, BINARY);
+        assert_eq!(
+            h.lines[0].text,
+            "PNG image, 16x16 -> 32x16, 29 bytes -> 29 bytes"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

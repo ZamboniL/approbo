@@ -90,6 +90,8 @@ pub(super) struct HunkCtx<'a> {
     pub suggest_editing: Option<usize>,
     /// Focus the inline suggested-edit box on this frame.
     pub focus_suggest: bool,
+    /// The file's bytes, for the image preview under a binary file's hunk.
+    pub preview: Option<super::preview::Input<'a>>,
 }
 
 /// A piece of context attached to a hunk or file (agent note, flag, prior feedback).
@@ -294,7 +296,13 @@ pub(super) fn hunk_ui(
                     }
                 }
                 ui.add_space(5.0);
-                if c_rows.split || c_rows.wrap {
+                if !h.lines.iter().any(diff::DLine::is_code) {
+                    // A binary file's summary, a mode change: one line of prose
+                    // with no line numbers, so no gutter, and one copy in split view.
+                    if placeholder_rows(ui, h, &c) {
+                        out.clicked = true;
+                    }
+                } else if c_rows.split || c_rows.wrap {
                     hunk_rows(ui, h, &c_rows, &mut out);
                 } else {
                     let prev_id = unified_hscroll_prev_id(c.id_salt);
@@ -319,6 +327,11 @@ pub(super) fn hunk_ui(
                     ui.ctx().data_mut(|d| d.insert_temp(prev_id, cur));
                 }
                 ui.add_space(5.0);
+                if let Some(p) = c.preview
+                    && super::preview::show(ui, p, pal, c.content_w - 2.0)
+                {
+                    out.clicked = true;
+                }
             });
 
         for (si, sug) in h.suggestions.iter().enumerate() {
@@ -520,9 +533,38 @@ fn hunk_header(ui: &mut egui::Ui, h: &Hunk, c: &HunkCtx, hdr: &mut HeaderOut) ->
     .rect
 }
 
+/// The lines of a hunk with nothing but placeholders, as text. Returns whether
+/// they were clicked.
+fn placeholder_rows(ui: &mut egui::Ui, h: &Hunk, c: &HunkCtx) -> bool {
+    let pal = c.pal;
+    egui::Frame::new()
+        .inner_margin(egui::Margin::symmetric(14, 4))
+        .show(ui, |ui| {
+            ui.set_width(c.content_w - 30.0);
+            for l in &h.lines {
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(&l.text)
+                            .font(FontId::proportional(13.0))
+                            .color(pal.text),
+                    )
+                    .wrap()
+                    .selectable(false),
+                );
+            }
+        })
+        .response
+        .interact(Sense::click())
+        .clicked()
+}
+
 /// Function/heading context git places after the closing `@@`, or the plain
-/// label of a placeholder hunk (`"mode changed"`, `"binary file"`, etc.).
+/// label of a placeholder hunk (`"mode changed"`). A binary file's hunk has
+/// none: its summary line says what it is.
 fn hunk_context(header: &str) -> &str {
+    if header == diff::BINARY {
+        return "";
+    }
     if let Some(rest) = header.strip_prefix("@@") {
         if let Some(end) = rest.find("@@") {
             return header[2 + end + 2..].trim();
@@ -1035,7 +1077,7 @@ mod tests {
         assert_eq!(hunk_context("@@ -10,5 +10,6 @@ fn refill()"), "fn refill()");
         assert_eq!(hunk_context("@@ -10,5 +10,6 @@"), "");
         assert_eq!(hunk_context("mode changed"), "mode changed");
-        assert_eq!(hunk_context("binary file"), "binary file");
+        assert_eq!(hunk_context("binary file"), "");
     }
 
     #[test]
@@ -1090,6 +1132,7 @@ mod tests {
             suggest_label: Some("very long hunk scope label".into()),
             suggest_editing: None,
             focus_suggest: false,
+            preview: None,
         };
         let mut buf = "let x = 1;".to_owned();
         let mut out = HunkOut {
@@ -1354,6 +1397,7 @@ mod tests {
             suggest_label: None,
             suggest_editing: None,
             focus_suggest: false,
+            preview: None,
         };
         let raw = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
@@ -1500,6 +1544,7 @@ mod tests {
             suggest_label: None,
             suggest_editing: None,
             focus_suggest: false,
+            preview: None,
         };
         let mut out1 = ctx.run_ui(egui::RawInput::default(), |ui| {
             let _ = comment_ui(ui, &mut h, 0, &c);
