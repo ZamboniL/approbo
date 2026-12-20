@@ -29,6 +29,13 @@ fn mix(f: &FileDiff, pick: impl Fn(&Hunk) -> bool) -> Vec<String> {
 }
 
 /// Fold only the approved lines inside a partially-decided hunk `h` into `out`.
+///
+/// A diff lists a block of changed lines as all its removed lines, then all its
+/// added ones, so taking them in that order would put an approved replacement
+/// after the old lines kept around it: approving `a -> A` alone in
+/// `-a -b -c +A +B +C` would give `b c A`. Instead the block is walked row by row
+/// as the side-by-side view pairs it, each removed line with the line that
+/// replaces it, and each row gives its kept old line, then its approved new one.
 fn mix_hunk_lines(f: &FileDiff, h: &Hunk, out: &mut Vec<String>) {
     let Some(first) = h
         .lines
@@ -43,28 +50,24 @@ fn mix_hunk_lines(f: &FileDiff, h: &Hunk, out: &mut Vec<String>) {
         .iter()
         .rposition(|l| l.kind != Kind::Ctx && l.is_code())
         .unwrap_or(first);
-    for l in &h.lines[first..=last] {
-        let dec = l.decision.unwrap_or(h.decision);
-        match l.kind {
-            Kind::Ctx => {
-                if let Some(o) = l.old_no.and_then(|n| f.old.get(n - 1)) {
-                    out.push(o.clone());
-                }
-            }
-            Kind::Del => {
-                if dec != Decision::Approve
-                    && let Some(o) = l.old_no.and_then(|n| f.old.get(n - 1))
-                {
-                    out.push(o.clone());
-                }
-            }
-            Kind::Add => {
-                if dec == Decision::Approve
-                    && let Some(n) = l.new_no.and_then(|n| f.new.get(n - 1))
-                {
-                    out.push(n.clone());
-                }
-            }
+    let inside = |i: &usize| (first..=last).contains(i);
+    let old_line = |i: usize| h.lines[i].old_no.and_then(|n| f.old.get(n - 1));
+    let new_line = |i: usize| h.lines[i].new_no.and_then(|n| f.new.get(n - 1));
+    let approved = |i: usize| h.lines[i].decision.unwrap_or(h.decision) == Decision::Approve;
+    for (o, n) in super::split_pairs(&h.lines) {
+        let (o, n) = (o.filter(inside), n.filter(inside));
+        if let (Some(a), Some(b)) = (o, n)
+            && a == b
+        {
+            // A context line: the same on both sides.
+            out.extend(old_line(a).cloned());
+            continue;
+        }
+        if let Some(i) = o.filter(|&i| !approved(i)) {
+            out.extend(old_line(i).cloned());
+        }
+        if let Some(i) = n.filter(|&i| approved(i)) {
+            out.extend(new_line(i).cloned());
         }
     }
 }
@@ -440,6 +443,54 @@ mod tests {
         apply(&dir, &files).unwrap();
         assert!(load(&dir, &git::Source::Worktree, None).unwrap().is_empty());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `old` -> `new` as one hunk, with the lines whose text is in `approve`
+    /// approved and every other changed line rejected, mixed into the approved
+    /// version.
+    fn mix_lines(old: &str, new: &str, approve: &[&str]) -> String {
+        let o = crate::diff::split_lines(old);
+        let n = crate::diff::split_lines(new);
+        let mut f = crate::diff::tests::file(old, new);
+        f.hunks = crate::diff::compute_hunks(&o, &n);
+        assert_eq!(f.hunks.len(), 1);
+        let h = &mut f.hunks[0];
+        for l in &mut h.lines {
+            if l.kind != Kind::Ctx {
+                l.decision = Some(if approve.contains(&l.text.as_str()) {
+                    Decision::Approve
+                } else {
+                    Decision::Reject
+                });
+            }
+        }
+        h.sync_decision_from_lines();
+        mix(&f, |h| h.decision == Decision::Approve).concat()
+    }
+
+    #[test]
+    fn approved_lines_stay_where_the_lines_they_replace_were() {
+        let (old, new) = ("a\nb\nc\n", "A\nB\nC\n");
+        assert_eq!(mix_lines(old, new, &["a", "A"]), "A\nb\nc\n");
+        assert_eq!(mix_lines(old, new, &["b", "B"]), "a\nB\nc\n");
+        assert_eq!(mix_lines(old, new, &["c", "C"]), "a\nb\nC\n");
+        assert_eq!(mix_lines(old, new, &["a", "A", "c", "C"]), "A\nb\nC\n");
+        // Only the removal, or only the addition, of a pair.
+        assert_eq!(mix_lines(old, new, &["a"]), "b\nc\n");
+        assert_eq!(mix_lines(old, new, &["A"]), "a\nA\nb\nc\n");
+        // A changed line with lines inserted after it.
+        let (old, new) = (
+            "x\nfn run() {}\ny\n",
+            "x\nfn run() { go() }\nfn stop() {}\ny\n",
+        );
+        assert_eq!(
+            mix_lines(old, new, &["fn run() {}", "fn run() { go() }"]),
+            "x\nfn run() { go() }\ny\n"
+        );
+        assert_eq!(
+            mix_lines(old, new, &["fn stop() {}"]),
+            "x\nfn run() {}\nfn stop() {}\ny\n"
+        );
     }
 
     #[test]

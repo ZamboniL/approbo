@@ -93,16 +93,43 @@ verifies that a review actually asked for a commit, commits only the files that
 session changed, and runs at most once per request.
 
 - **Claude Code:** in auto mode, hook feedback is treated as tool output rather
-  than a direct user request, so a plain `git commit` gets blocked. `approbo
-  setup` adds `Bash(approbo hook --commit *)` to `permissions.allow` in
-  `settings.json` so the commit runs without prompting you, and `approbo setup
-  --remove` removes it along with the hooks.
+  than a direct user request, so a plain `git commit` gets blocked, and Claude
+  Code asks you before it runs `approbo hook --commit`. To let the commit run
+  without asking, allow approbo's commands (see
+  [Commands the agent runs](#commands-the-agent-runs)).
 - **Codex:** its sandbox makes `.git` read-only, so the agent couldn't run
-  `approbo note` or `approbo hook --commit` itself. approbo's hooks run outside
-  the sandbox, so approbo runs those two commands for the agent and tells it what
-  they printed.
+  `approbo note` or `approbo hook --commit` itself, and `approbo resolve` and
+  `approbo status` can't write approbo's session state. approbo's hooks run
+  outside the sandbox, so approbo runs those commands for the agent and tells it
+  what they printed.
 - **Antigravity** has no permission list, so it may ask you before it runs the
   commit.
+
+## Commands the agent runs
+
+While it works, the agent runs approbo's own commands: `approbo note` to explain
+a change, `approbo feedback` and `approbo status` to see your last review and
+what's still waiting, and `approbo resolve` to reply to your items. Each only
+reads or writes approbo's notes and review state, never your files or git.
+
+Claude Code asks you before each of these, and before `approbo hook --commit`,
+unless they're allowed. To allow them, answer yes when `approbo setup` asks, or
+run:
+
+```sh
+approbo setup --hooks --allow-commands
+```
+
+That adds `Bash(approbo note *)`, `Bash(approbo notes *)`,
+`Bash(approbo feedback *)`, `Bash(approbo resolve *)`, `Bash(approbo status *)`
+and `Bash(approbo hook --commit *)` to `permissions.allow` (with the full path of the
+binary when approbo isn't on your `PATH`). It's off unless you ask for it;
+`approbo setup --remove` takes the rules out. Codex runs these commands through
+approbo's hook, and Antigravity has no permission list, so neither needs it.
+
+The commit rule allows no commit you didn't ask for: `approbo hook --commit`
+commits only after a review asks for a commit, only the files that session
+changed, and at most once per request.
 
 ## The skill
 
@@ -110,8 +137,11 @@ session changed, and runs at most once per request.
 
 - explain non-obvious changes with `approbo note` (see
   [Agent notes](agent-notes.md));
-- answer your review questions on the lines you asked about, so the answer shows
-  right under your question in the next review;
+- reply to each item of your review by its id with `approbo resolve` (fixed,
+  answered, or declined with a reason), so the reply shows right under the item
+  in the next review;
+- check with `approbo status` what you've approved and what's still waiting, so
+  it leaves approved code alone;
 - apply every requested change itself, since approbo never edits files on disk.
 
 Run `approbo skill path` to see where it is (add `--agent` for Codex or

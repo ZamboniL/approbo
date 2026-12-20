@@ -287,7 +287,7 @@ impl Hook {
         review.turn = self
             .transcript_path()
             .and_then(|t| self.agent.turn(t, &review_root, state.turn_from, turn_to));
-        review.prior = state.asked;
+        review.prior = state.prior();
         review.cfg = review_cfg;
         // Ctrl+R reads this session's files again, e.g. after you fixed one by hand.
         review.watch = Some(crate::watch::Watch::lazy(&review_root, None, Vec::new()));

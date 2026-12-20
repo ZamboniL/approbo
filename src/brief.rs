@@ -220,6 +220,7 @@ pub fn has_sections(r: &Review) -> bool {
         || has_agent_notes(r)
         || !r.notes.others.is_empty()
         || !r.linked.unaddressed.is_empty()
+        || !r.linked.replied.is_empty()
         || r.prior
             .iter()
             .any(|a| a.kind == crate::followup::AskKind::General)
@@ -400,17 +401,26 @@ fn last_review(r: &Review) -> Option<Section> {
         .iter()
         .filter(|a| a.kind == crate::followup::AskKind::General)
         .collect();
-    if r.linked.unaddressed.is_empty() && general.is_empty() {
+    if r.linked.unaddressed.is_empty() && r.linked.replied.is_empty() && general.is_empty() {
         return None;
     }
     let mut s = Section::new("Your last review");
     for &i in &r.linked.unaddressed {
         let a = &r.prior[i];
         s.lines.push(
-            Line::new(Tone::Warn, format!("{}: {}", a.kind.label(), a.note))
+            Line::new(Tone::Warn, a.text())
                 .meta(a.path.clone())
                 .to(prior_target(r, i)),
         );
+        if let Some(res) = a.resolution.as_ref().filter(|_| a.says_fixed()) {
+            s.lines.push(Line::new(
+                Tone::Warn,
+                format!(
+                    "↳ The agent says it fixed this, but didn't change the file again: {}",
+                    res.text
+                ),
+            ));
+        }
     }
     if !r.linked.unaddressed.is_empty() {
         s.lines.push(Line::new(
@@ -418,13 +428,28 @@ fn last_review(r: &Review) -> Option<Section> {
             "The agent didn't change these files again since your last review.",
         ));
     }
+    for &i in &r.linked.replied {
+        let a = &r.prior[i];
+        s.lines.push(
+            Line::new(Tone::Text, a.text())
+                .meta(a.path.clone())
+                .to(prior_target(r, i)),
+        );
+        push_reply(&mut s, a);
+    }
     for a in general {
-        s.lines.push(Line::new(
-            Tone::Text,
-            format!("{}: {}", a.kind.label(), a.note),
-        ));
+        s.lines.push(Line::new(Tone::Text, a.text()));
+        push_reply(&mut s, a);
     }
     Some(s)
+}
+
+/// The agent's reply to `a`, under it.
+fn push_reply(s: &mut Section, a: &crate::followup::Asked) {
+    if let Some((label, text)) = a.reply() {
+        s.lines
+            .push(Line::new(Tone::Text, format!("↳ {label}: {text}")));
+    }
 }
 
 /// Where item `i` of the last review lands in this one.
@@ -957,6 +982,11 @@ mod tests {
 
         let mut with_general_prior = Review::new(Vec::new(), false, Source::Worktree);
         with_general_prior.prior.push(crate::followup::Asked {
+            id: 0,
+            resolution: None,
+            seen: None,
+            changed: None,
+            origin: None,
             kind: crate::followup::AskKind::General,
             path: String::new(),
             note: "add tests".into(),
@@ -1003,6 +1033,11 @@ mod tests {
 
         let mut with_unaddressed = Review::new(Vec::new(), false, Source::Worktree);
         with_unaddressed.prior.push(crate::followup::Asked {
+            id: 0,
+            resolution: None,
+            seen: None,
+            changed: None,
+            origin: None,
             kind: crate::followup::AskKind::Comment,
             path: "a.rs".into(),
             note: "fix me".into(),

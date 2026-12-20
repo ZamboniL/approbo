@@ -40,8 +40,10 @@ command. Codex doesn't have a stable transcript format yet, so Codex reviews
 don't include a [Turn overview](turn.md).
 
 Codex's `workspace-write` sandbox mounts `.git` read-only, which prevents
-`approbo note` and `approbo hook --commit` from writing there directly. Because
-Codex runs hooks outside the sandbox, the pack [relays](#relay) both commands:
+`approbo note` and `approbo hook --commit` from writing there directly, and
+keeps `approbo resolve` and `approbo status` from writing approbo's session
+state. Because Codex runs
+hooks outside the sandbox, the pack [relays](#relay) those commands:
 the `PreToolUse` hook runs the command on Codex's behalf and returns its output
 in the hook reply (Codex displays this as a command blocked by the hook with
 approbo's output attached).
@@ -244,8 +246,9 @@ Only standalone `approbo` commands with plain or quoted arguments are relayed
 `approbo note --stdin` run normally in the agent). Relayed notes are signed
 with the pack's `author`.
 
-- `commands` (required): list containing `note` (for `approbo note`) and/or
-  `commit` (for `approbo hook --commit`).
+- `commands` (required): list containing any of `note` (for `approbo note`),
+  `commit` (for `approbo hook --commit`), `resolve` (for `approbo resolve`) and
+  `status` (for `approbo status`).
 - `reply` (required): reply template printed on `pre_tool` with `{message}`
   holding the command's exit status and output.
 
@@ -307,5 +310,9 @@ Tells `approbo setup` where to write hooks, skills, and permissions:
 - `skill`: optional path for the [approbo skill](cli.md#approbo-skill).
 - `permission`: optional allow rule for `approbo hook --commit` (`{bin}` is the
   approbo binary path).
+- `command_permission`: optional allow rule for each of approbo's agent
+  commands (`note`, `notes`, `feedback`, `resolve`, `status`), added only with
+  `approbo setup --allow-commands`. `{bin}` is the binary and `{command}` the
+  command, for example `"Bash({bin} {command} *)"`.
 - `[[install.hooks]]`: hooks to register, each with `event`, optional
   `matcher`, and `timeout` in seconds.

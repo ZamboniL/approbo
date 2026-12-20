@@ -45,11 +45,13 @@ block = { decision = "block", reason = "{message}" }
 allow_stop = {}
 
 # Codex's sandbox makes `.git` read-only, so `approbo note` and the review's
-# `approbo hook --commit` can't write there. Its hooks run outside the sandbox:
+# `approbo hook --commit` can't write there, and `approbo resolve` and
+# `approbo status` can't write approbo's session state (status locks it to read
+# it) either. Its hooks run outside the sandbox:
 # on PreToolUse, approbo runs those commands itself and denies the agent's copy,
 # with what the command printed as the reason the agent sees.
 [relay]
-commands = ["note", "commit"]
+commands = ["note", "commit", "resolve", "status"]
 reply = { hookSpecificOutput = { hookEventName = "PreToolUse", permissionDecision = "deny", permissionDecisionReason = "{message}" } }
 
 # Resume an ended session with the feedback as its next prompt.

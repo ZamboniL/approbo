@@ -940,7 +940,7 @@ fn apply_turn_meta(
     review: &mut Review,
 ) {
     review.session = Some(state.label());
-    review.prior = state.asked.clone();
+    review.prior = state.prior();
     let transcript = req
         .and_then(|r| r.transcript.as_deref())
         .or(state.transcript.as_deref())

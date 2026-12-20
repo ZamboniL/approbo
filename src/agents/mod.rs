@@ -189,6 +189,11 @@ pub enum Relayed {
     Note,
     /// `approbo hook --commit ...`, which commits.
     Commit,
+    /// `approbo resolve ...`, which writes the session's state in approbo's
+    /// config directory.
+    Resolve,
+    /// `approbo status ...`, which locks the session's state to read it.
+    Status,
 }
 
 #[derive(Deserialize)]
@@ -253,6 +258,12 @@ pub struct Install {
     /// Unset: the agent asks before each commit.
     #[serde(default)]
     pub permission: Option<String>,
+    /// The rule that allows one of approbo's agent commands (`note`, `resolve`,
+    /// ...), added only when the user asks for it (`setup --allow-commands`);
+    /// `{bin}` is the binary and `{command}` the command. Unset: the agent asks
+    /// before each.
+    #[serde(default)]
+    pub command_permission: Option<String>,
     pub hooks: Vec<InstallHook>,
 }
 
@@ -608,6 +619,8 @@ impl Agent {
             // `--stdin` reads notes from a pipe, which a relayed command doesn't have.
             "note" if !args.iter().any(|a| a == "--stdin") => Relayed::Note,
             "hook" if args.iter().any(|a| a == "--commit") => Relayed::Commit,
+            "resolve" => Relayed::Resolve,
+            "status" => Relayed::Status,
             _ => return None,
         };
         self.relay.contains(&kind).then_some(args)
@@ -1275,6 +1288,8 @@ mod tests {
                     let first = match kind {
                         Relayed::Note => "note",
                         Relayed::Commit => "hook",
+                        Relayed::Resolve => "resolve",
+                        Relayed::Status => "status",
                     };
                     if !set
                         .relay

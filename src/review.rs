@@ -175,7 +175,7 @@ impl Review {
         let insight = vec![Insight::default(); files.len()];
         let linked = Linked {
             by_file: vec![Vec::new(); files.len()],
-            unaddressed: Vec::new(),
+            ..Linked::default()
         };
         // The last review of this session asked for a commit along with changes:
         // approving those changes grants it, unless the reviewer takes it back.
@@ -2038,17 +2038,25 @@ impl Review {
                 crate::checks::State::Running => (c.command.clone(), String::new()),
             })
             .collect();
+        // In a session each item gets an id the agent can resolve it by.
+        let mut asked = followup::collect(&self.files, &self.general);
+        if let Source::Session { id } = &self.source {
+            let after_prior = self.prior.iter().map(|a| a.id + 1).max().unwrap_or(1);
+            let next = crate::hook_session::load(id).map_or(1, |s| s.next_ask.max(1));
+            followup::number(&mut asked, next.max(after_prior));
+        }
         let extra = diff::Extra {
             rules: &rules,
             rules_file: &self.cfg.rules_file,
             failed_checks,
             commit: self.wants_commit(),
+            asked: &asked,
         };
         // Failed checks alone don't send the agent back to work (the reviewer saw
         // them and approved): they only ride along with feedback that does.
         Ok(Submitted {
             message: diff::feedback_with(&self.files, &self.general, &self.source, &extra),
-            asked: followup::collect(&self.files, &self.general),
+            asked,
             github: self
                 .github
                 .as_ref()
@@ -3143,6 +3151,11 @@ pub(crate) mod tests {
             ..notes::NoteFile::default()
         };
         r.prior = vec![Asked {
+            id: 0,
+            resolution: None,
+            seen: None,
+            changed: None,
+            origin: None,
             kind: followup::AskKind::Comment,
             path: "a.rs".into(),
             line: Some(19),
@@ -3566,12 +3579,22 @@ pub(crate) mod tests {
         let mut r = Review::new(vec![file("a.rs", old, new)], false, Source::Worktree);
         r.prior = vec![
             Asked {
+                id: 0,
+                resolution: None,
+                seen: None,
+                changed: None,
+                origin: None,
                 kind: followup::AskKind::Comment,
                 path: "a.rs".into(),
                 line: Some(8),
                 note: "in second half of hunk 0".into(),
             },
             Asked {
+                id: 0,
+                resolution: None,
+                seen: None,
+                changed: None,
+                origin: None,
                 kind: followup::AskKind::Comment,
                 path: "a.rs".into(),
                 line: Some(19),

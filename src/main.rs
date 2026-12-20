@@ -31,6 +31,7 @@ mod search;
 mod session;
 #[cfg(feature = "gui")]
 mod settings;
+mod status;
 mod store;
 #[cfg(test)]
 mod testutil;
@@ -328,6 +329,12 @@ enum Command {
     Note(commands::notes::NoteArgs),
     /// List or clear notes from the agent or reviewer
     Notes(commands::notes::NotesArgs),
+    /// List what the last review of this session asked for, with each item's id
+    Feedback(commands::feedback::FeedbackArgs),
+    /// Record what you did about an item of the last review
+    Resolve(commands::feedback::ResolveArgs),
+    /// Show what the reviewer approved and which hunks still wait for review
+    Status(commands::feedback::StatusArgs),
     /// Forget the approvals a manual review saved
     Reset {
         /// Repository path (default: .)
@@ -578,6 +585,9 @@ fn dispatch(cli: Cli) -> ExitCode {
                 | Command::Completions { .. }
                 | Command::Note(_)
                 | Command::Notes(_)
+                | Command::Feedback(_)
+                | Command::Resolve(_)
+                | Command::Status(_)
                 | Command::Pager { .. }
                 | Command::TuiChild { .. }
         )
@@ -626,6 +636,9 @@ fn dispatch(cli: Cli) -> ExitCode {
         Some(Command::Skill(args)) => commands::setup::skill(args),
         Some(Command::Note(args)) => notes_cmd::note(args),
         Some(Command::Notes(args)) => notes_cmd::notes(args),
+        Some(Command::Feedback(args)) => commands::feedback::feedback(args),
+        Some(Command::Resolve(args)) => commands::feedback::resolve(args),
+        Some(Command::Status(args)) => commands::feedback::status(args),
         Some(Command::Pack(args)) => commands::pack::run(args),
         Some(Command::Agent(args)) => commands::agent::run(args),
         Some(Command::Doctor(args)) => commands::doctor::run(args),

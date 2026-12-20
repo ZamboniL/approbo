@@ -26,7 +26,7 @@ clears saved approvals, drafts, and pending agent notes for that repository.
 |---|---|
 | [config directory](configuration.md) | `config.toml`, `trusted.json` (trusted repo checks), `window.json` (remembered window layout), custom grammars, themes, extensions, and [plugins](plugins.md) |
 | `<config_dir>/sessions/<id>/` | per-session hook state (`state.json`, pre-edit snapshots in `blobs/`, queued `pending.md`, and long `feedback.md`); pruned after 14 days |
-| `~/.claude/settings.json`, `~/.codex/hooks.json`, `~/.gemini/config/hooks.json` | hooks added by `approbo setup` for Claude Code, Codex and Antigravity, plus Claude Code's commit permission (backup saved next to each, such as `settings.json.bak-approbo`) |
+| `~/.claude/settings.json`, `~/.codex/hooks.json`, `~/.gemini/config/hooks.json` | hooks added by `approbo setup` for Claude Code, Codex and Antigravity, plus Claude Code's permission rules when you allow approbo's commands (backup saved next to each, such as `settings.json.bak-approbo`) |
 | `~/.claude/skills/approbo/SKILL.md`, `~/.agents/skills/approbo/SKILL.md`, `~/.gemini/config/skills/approbo/SKILL.md` | the agent skill installed by `approbo setup` |
 | system temp directory | short-lived files for external editor hand-off and tmux/terminal hook reviews |
 

@@ -160,6 +160,7 @@ fn flag_note(f: &Flag, pal: &Palette) -> CardNote {
         color: pal.severity_color(f.severity()),
         text: f.head(),
         tip: more.then(|| f.detail.clone()),
+        keep: false,
     }
 }
 
@@ -179,6 +180,7 @@ fn tour_note(step: &crate::notes::PlacedTourStep, total: usize, pal: &Palette) -
         icon: Icon::Message,
         color: pal.blue,
         text,
+        keep: false,
         tip: Some(
             match keys::hint_keys(&[
                 Command::NextTourStep { forward: true },
@@ -202,6 +204,7 @@ fn agent_note(n: &Note, reply: bool, pal: &Palette) -> CardNote {
         icon: Icon::Message,
         color: pal.muted,
         text,
+        keep: false,
         tip: Some(if place.is_empty() {
             "What the agent wrote about this change (approbo note)".to_owned()
         } else {
@@ -210,13 +213,25 @@ fn agent_note(n: &Note, reply: bool, pal: &Palette) -> CardNote {
     }
 }
 
-fn prior_note(a: &Asked, pal: &Palette) -> CardNote {
-    CardNote {
+/// What you said last time, and the agent's reply to it if it recorded one.
+/// With a reply, the two stay in view when the card's notes are folded.
+fn prior_notes(a: &Asked, pal: &Palette) -> impl Iterator<Item = CardNote> {
+    let thread = a.reply().is_some();
+    let said = CardNote {
         icon: Icon::Again,
         color: pal.violet,
-        text: format!("{}: {}", a.kind.label(), a.note),
+        text: a.text(),
         tip: Some("What you said in your last review of this session".into()),
-    }
+        keep: thread,
+    };
+    let reply = a.reply().map(|(label, text)| CardNote {
+        icon: Icon::Message,
+        color: pal.muted,
+        text: format!("↳ {label}: {text}"),
+        tip: Some("What the agent says it did about it (approbo resolve)".into()),
+        keep: true,
+    });
+    std::iter::once(said).chain(reply)
 }
 
 impl FileSection<'_> {
@@ -229,7 +244,7 @@ impl FileSection<'_> {
         v.extend(
             self.linked
                 .on_hunk(self.fi, hi)
-                .map(|i| prior_note(&self.prior[i], pal)),
+                .flat_map(|i| prior_notes(&self.prior[i], pal)),
         );
         let reply = v.iter().any(|n| n.color == pal.violet);
         v.extend(
@@ -251,6 +266,7 @@ impl FileSection<'_> {
                 color: pal.muted,
                 text: s.to_owned(),
                 tip: Some("What the agent says it changed in this file, and why".into()),
+                keep: false,
             });
         }
         if let Some(ins) = self.insight {
@@ -260,6 +276,7 @@ impl FileSection<'_> {
                     color: pal.muted,
                     text: format!("Written by sub-agent: {a}"),
                     tip: None,
+                    keep: false,
                 });
             }
             v.extend(ins.file_flags().map(|f| flag_note(f, pal)));
@@ -268,7 +285,7 @@ impl FileSection<'_> {
         v.extend(
             self.linked
                 .on_file(self.fi)
-                .map(|i| prior_note(&self.prior[i], pal)),
+                .flat_map(|i| prior_notes(&self.prior[i], pal)),
         );
         let reply = v.len() > before;
         v.extend(

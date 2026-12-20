@@ -20,9 +20,10 @@ layout, syntax theme, file order, checks, rules file, commit-when-approved)
 and writes them to config.toml, keeping other settings and comments intact.
 Then asks which agents you use (any of claude, antigravity, codex, or ones from
 plugins) and whether to add their hooks and approbo's skill. For an agent with a permission
-list, such as Claude Code, adding the hooks also allows `approbo hook --commit`,
-so the agent can commit without a prompt when a review asks it to; it commits
-only after a review asks.
+list, such as Claude Code, it then asks whether to let the agent run approbo's own
+commands (note, notes, feedback, resolve, status, and hook --commit) without a
+prompt (--allow-commands); the default is no. The commit command commits only
+after a review asks.
 
 --project, --no-skill, --remove, or running without a terminal implies --hooks.
 
@@ -49,6 +50,11 @@ pub struct SetupArgs {
     /// Remove approbo's hooks
     #[arg(long, conflicts_with = "no_skill")]
     pub remove: bool,
+    /// Also let the agent run approbo's own commands (note, notes, feedback,
+    /// resolve, status, and hook --commit when a review asks for a commit)
+    /// without asking you first, where the agent has a permission list
+    #[arg(long, conflicts_with = "remove")]
+    pub allow_commands: bool,
 }
 
 /// Options for `approbo skill`.
@@ -75,7 +81,7 @@ pub enum SkillCommand {
 /// The skill: what an agent needs to know to work well under approbo.
 pub const SKILL: &str = r##"---
 name: approbo
-description: Explain your code changes to the human reviewer with `approbo note`, and answer their review questions where they asked them. Use whenever you change code in a repository where approbo reviews your work (it opens when you finish a turn), and when a message starts with "# Code review of your changes".
+description: Explain your code changes to the human reviewer with `approbo note`, and reply to each item of their review with `approbo resolve`. Use whenever you change code in a repository where approbo reviews your work (it opens when you finish a turn), and when a message starts with "# Code review of your changes".
 ---
 
 # Working under approbo
@@ -119,10 +125,9 @@ approbo note --summary "Proportional refill, plus tracing for the next step."
 - **Rejected** hunks (and **Rejected lines** inside partially decided hunks) are still in your code. Undo or redo each one as its reason says. If you already committed one, commit the fix too.
 - **Suggested edits** show a `Suggested edit:` diff block with the exact change the reviewer wants. Apply it in your code (approbo never edits files on disk).
 - **Comments**: adjust as asked.
-- **Questions**: answer in your reply, and also put the answer on the question's
-  lines with `approbo note PATH:LINE "answer"`, so it shows right under the
-  question in the next review. Don't change the code for a question unless the
-  answer shows it's wrong.
+- **Questions**: answer in your reply, and record the answer with
+  `approbo resolve ID --answered "answer"` (see below). Don't change the code
+  for a question unless the answer shows it's wrong.
 - **New project rules**: add them to the rules file the message names, under a
   "Review rules" heading, and follow them from now on.
 - **Commit**: the reviewer wants the work committed. When the message gives a
@@ -133,6 +138,31 @@ approbo note --summary "Proportional refill, plus tracing for the next step."
   you when your sandbox can't write to `.git`, only applies to it alone. When it
   says not to commit yet, address everything else; the next review asks again.
   Otherwise commit once everything else in the review is addressed.
+
+## Reply to each item
+
+In a session's review, every item has an id in brackets, like `[F3]`. Once
+you've dealt with one, record what you did, and the reviewer sees your reply
+right under the item in the next review:
+
+```sh
+approbo resolve F3 --fixed "Switched the println to tracing::debug!"
+approbo resolve F4 --answered "Millis keep the division in integers."
+approbo resolve F5 --declined "The old name is part of the public API."
+approbo resolve F6 --fixed "Moved the check to the caller" --at src/api.rs:42
+```
+
+- Resolve every item: fixed, answered, or declined with a real reason. Declining
+  is fine when you have one; ignoring an item isn't.
+- Only say `--fixed` once the code is changed. approbo checks: an item you call
+  fixed in a file you didn't touch again is shown as not addressed.
+- `--at PATH:LINE` when the fix is somewhere other than where the item was.
+- `approbo feedback` lists the items and what you've recorded so far.
+- `approbo status` shows which hunks the reviewer hasn't approved yet, with the
+  items on each, and which files they approved. Check it before reworking code:
+  leave approved hunks as they are.
+- A message without ids (a review outside a session) has nothing to resolve:
+  answer questions on their lines with `approbo note PATH:LINE "answer"` instead.
 
 `approbo notes` lists the notes waiting for the next review, and
 `approbo notes --reviewer --json` shows what the reviewer has decided so far in a
@@ -456,13 +486,78 @@ fn is_commit_rule(agent: &Agent, rule: &str) -> bool {
         .is_some_and(|c| is_our_hook(&serde_json::json!({ "command": format!("{c} hook") })))
 }
 
-/// `settings` with `agent`'s `approbo hook --commit` allow rule added as `rule`
-/// (or, with `remove`, taken out). Returns whether anything changed.
-pub fn edit_permission(
+/// The commands an agent runs to work with approbo, that `setup --allow-commands`
+/// lets it run without a prompt. Each only reads or writes approbo's own notes
+/// and session state: none changes the user's files or git.
+pub const AGENT_COMMANDS: &[&str] = &["note", "notes", "feedback", "resolve", "status"];
+
+/// The rules that let `agent` run each of [`AGENT_COMMANDS`] without a prompt, for
+/// the binary the hook `command` runs. Empty for an agent with no permission list.
+fn command_rules(agent: &Agent, command: &str) -> Vec<String> {
+    let Some(template) = agent.install.command_permission.as_deref() else {
+        return Vec::new();
+    };
+    let bin = hook_binary(command)
+        .unwrap_or_else(|| command.trim().trim_end_matches(" hook").trim_matches('"'));
+    AGENT_COMMANDS
+        .iter()
+        .map(|c| template.replace("{bin}", bin).replace("{command}", c))
+        .collect()
+}
+
+/// Whether `rule` is one of `agent`'s [`command_rules`], for any approbo binary.
+fn is_command_rule(agent: &Agent, rule: &str) -> bool {
+    let Some(template) = agent.install.command_permission.as_deref() else {
+        return false;
+    };
+    let Some((prefix, rest)) = template.split_once("{bin}") else {
+        return false;
+    };
+    let Some((between, suffix)) = rest.split_once("{command}") else {
+        return false;
+    };
+    let Some(middle) = rule
+        .strip_prefix(prefix)
+        .and_then(|r| r.strip_suffix(suffix))
+    else {
+        return false;
+    };
+    AGENT_COMMANDS.iter().any(|c| {
+        middle
+            .strip_suffix(c)
+            .and_then(|r| r.strip_suffix(between))
+            .is_some_and(|bin| {
+                is_our_hook(&serde_json::json!({ "command": format!("{bin} hook") }))
+            })
+    })
+}
+
+/// `settings` with `agent`'s [`command_rules`] for the hook `command` added (or,
+/// with `remove`, every one of them taken out, for any binary). Rules for a
+/// binary that moved are replaced. Returns whether anything changed.
+pub fn edit_command_permissions(
     agent: &Agent,
     settings: &mut serde_json::Value,
-    rule: &str,
+    command: &str,
     remove: bool,
+) -> bool {
+    let rules = command_rules(agent, command);
+    if rules.is_empty() {
+        return false;
+    }
+    edit_allow(
+        settings,
+        |r| !is_command_rule(agent, r) || (!remove && rules.iter().any(|x| x == r)),
+        if remove { &[] } else { &rules },
+    )
+}
+
+/// `settings` with its `permissions.allow` list keeping only the rules `keep`
+/// says, then with `add` appended where missing. Leaves no empty list or object.
+fn edit_allow(
+    settings: &mut serde_json::Value,
+    keep: impl Fn(&str) -> bool,
+    add: &[String],
 ) -> bool {
     use serde_json::json;
     if !settings.is_object() {
@@ -480,13 +575,11 @@ pub fn edit_permission(
         *allow = json!([]);
     }
     let list = allow.as_array_mut().expect("an array");
-    // An older rule for a binary that moved goes; this one stays where it is.
-    list.retain(|r| {
-        r.as_str()
-            .is_none_or(|r| !is_commit_rule(agent, r) || (!remove && r == rule))
-    });
-    if !remove && !list.iter().any(|r| r.as_str() == Some(rule)) {
-        list.push(json!(rule));
+    list.retain(|r| r.as_str().is_none_or(&keep));
+    for rule in add {
+        if !list.iter().any(|r| r.as_str() == Some(rule)) {
+            list.push(json!(rule));
+        }
     }
     if list.is_empty() {
         perms.remove("allow");
@@ -497,21 +590,49 @@ pub fn edit_permission(
     *settings != before
 }
 
+/// `settings` with `agent`'s `approbo hook --commit` allow rule added as `rule`
+/// (or, with `remove`, taken out). Returns whether anything changed.
+pub fn edit_permission(
+    agent: &Agent,
+    settings: &mut serde_json::Value,
+    rule: &str,
+    remove: bool,
+) -> bool {
+    // An older rule for a binary that moved goes; this one stays where it is.
+    let add = if remove {
+        Vec::new()
+    } else {
+        vec![rule.to_owned()]
+    };
+    edit_allow(
+        settings,
+        |r| !is_commit_rule(agent, r) || (!remove && r == rule),
+        &add,
+    )
+}
+
 /// `approbo setup ...`.
 pub fn setup(args: SetupArgs) -> ExitCode {
-    let questions =
-        !(args.agent.is_some() || args.hooks || args.project || args.no_skill || args.remove)
-            && std::io::stdin().is_terminal();
+    let questions = !(args.agent.is_some()
+        || args.hooks
+        || args.project
+        || args.no_skill
+        || args.remove
+        || args.allow_commands)
+        && std::io::stdin().is_terminal();
     let done = if questions {
         super::wizard::run(args.dry_run)
     } else {
         resolve_agent(args.agent.as_deref()).and_then(|agent| {
             run_setup(
                 agent,
-                args.project,
-                args.dry_run,
-                args.no_skill,
-                args.remove,
+                Opts {
+                    project: args.project,
+                    dry: args.dry_run,
+                    no_skill: args.no_skill,
+                    remove: args.remove,
+                    allow_commands: args.allow_commands,
+                },
             )
         })
     };
@@ -524,37 +645,41 @@ pub fn setup(args: SetupArgs) -> ExitCode {
     }
 }
 
-pub(super) fn run_setup(
-    agent: &Agent,
-    project: bool,
-    dry: bool,
-    no_skill: bool,
-    remove: bool,
-) -> Result<(), String> {
-    write_setup(agent, project, dry, no_skill, remove, &hook_command(agent))
+/// What `approbo setup` does for one agent.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct Opts {
+    /// The repository's agent directory instead of the user's.
+    pub project: bool,
+    /// Print what would be written instead.
+    pub dry: bool,
+    /// Leave the skill out.
+    pub no_skill: bool,
+    /// Take approbo out instead.
+    pub remove: bool,
+    /// Also allow approbo's agent commands ([`AGENT_COMMANDS`]) and the commit a
+    /// review asks for. Without it, rules already there stay as they are;
+    /// `remove` takes them out.
+    pub allow_commands: bool,
+}
+
+pub(super) fn run_setup(agent: &Agent, opts: Opts) -> Result<(), String> {
+    write_setup(agent, opts, &hook_command(agent))
 }
 
 /// [`run_setup`] with the hooks running `command`.
-fn write_setup(
-    agent: &Agent,
-    project: bool,
-    dry: bool,
-    no_skill: bool,
-    remove: bool,
-    command: &str,
-) -> Result<(), String> {
-    let dir = agent_dir(agent, project)?;
-    write_setup_in(agent, &dir, dry, no_skill, remove, command)
+fn write_setup(agent: &Agent, opts: Opts, command: &str) -> Result<(), String> {
+    let dir = agent_dir(agent, opts.project)?;
+    write_setup_in(agent, &dir, opts, command)
 }
 
-fn write_setup_in(
-    agent: &Agent,
-    dir: &Path,
-    dry: bool,
-    no_skill: bool,
-    remove: bool,
-    command: &str,
-) -> Result<(), String> {
+fn write_setup_in(agent: &Agent, dir: &Path, opts: Opts, command: &str) -> Result<(), String> {
+    let Opts {
+        dry,
+        no_skill,
+        remove,
+        allow_commands,
+        ..
+    } = opts;
     let file = settings_file(agent, dir);
     let text = match std::fs::read_to_string(&file) {
         Ok(t) => t,
@@ -572,11 +697,16 @@ fn write_setup_in(
         })?
     };
     let hooks = edit_settings(agent, &mut settings, command, remove);
+    // The permission rules are added only when asked for, and kept as they are
+    // otherwise; removing approbo takes them out.
+    let edit_rules = remove || allow_commands;
     let rule = commit_rule(agent, command);
-    let allowed = rule
-        .as_deref()
-        .is_some_and(|r| edit_permission(agent, &mut settings, r, remove));
-    let changed = hooks || allowed;
+    let allowed = edit_rules
+        && rule
+            .as_deref()
+            .is_some_and(|r| edit_permission(agent, &mut settings, r, remove));
+    let commands = edit_rules && edit_command_permissions(agent, &mut settings, command, remove);
+    let changed = hooks || allowed || commands;
     let out = serde_json::to_string_pretty(&settings).map_err(|e| e.to_string())? + "\n";
     if dry {
         println!("# {}", file.display());
@@ -606,6 +736,12 @@ fn write_setup_in(
             eprintln!(
                 "approbo: allowed `{rule}`, so the agent can commit when a review asks it to \
                  (it commits only after a review asks, and only the session's files)"
+            );
+        }
+        if commands && !remove {
+            eprintln!(
+                "approbo: allowed the agent to run `approbo {}` without asking",
+                AGENT_COMMANDS.join("`, `approbo ")
             );
         }
     } else {
@@ -747,11 +883,8 @@ fn stale_in(agent: &Agent, dir: &Path, text: &str, project: bool) -> Option<Stal
     if edit_settings(agent, &mut settings.clone(), &command, false) {
         missing.push("newer hooks");
     }
-    if let Some(rule) = commit_rule(agent, &command)
-        && edit_permission(agent, &mut settings.clone(), &rule, false)
-    {
-        missing.push("the commit permission");
-    }
+    // The permission rules are optional (`--allow-commands`): their absence isn't
+    // something to bring up to date.
     let skill = skill_path(agent, dir).and_then(|p| std::fs::read_to_string(p).ok());
     if skill.as_deref().is_some_and(|s| s != SKILL) {
         missing.push("the newer skill");
@@ -862,7 +995,11 @@ pub fn refresh(list: &[Stale]) -> Result<(), String> {
             Some(d) => d,
             None => agent_dir(agent, s.project)?,
         };
-        write_setup_in(agent, &dir, false, !s.skill, false, &s.command)?;
+        let opts = Opts {
+            no_skill: !s.skill,
+            ..Opts::default()
+        };
+        write_setup_in(agent, &dir, opts, &s.command)?;
     }
     Ok(())
 }
@@ -1169,18 +1306,18 @@ mod tests {
         let dir = dir.as_path();
         // Never set up: nothing to offer.
         assert_eq!(stale_in(a, dir, r#"{"theme":"dark"}"#, false), None);
-        // Set up by an older approbo: hooks without the commit permission or PostToolUse.
+        // Set up by an older approbo: hooks without PostToolUse.
         let old = json!({ "hooks": {
             "Stop": [{ "hooks": [{ "type": "command", "command": "/opt/approbo hook", "timeout": 86_400 }] }]
         } });
         let s = stale_in(a, dir, &old.to_string(), false).expect("stale");
         assert_eq!(s.command, "/opt/approbo hook");
-        assert_eq!(s.missing, ["newer hooks", "the commit permission"]);
+        // The permission rules are optional, so not having them isn't missing.
+        assert_eq!(s.missing, ["newer hooks"]);
         assert!(!s.skill);
         // Up to date with its own command, whichever binary checks.
         let mut current = old.clone();
         edit_settings(a, &mut current, "/opt/approbo hook", false);
-        edit_permission(a, &mut current, "Bash(/opt/approbo hook --commit *)", false);
         assert_eq!(stale_in(a, dir, &current.to_string(), false), None);
         // An installed skill that's older than this version's.
         crate::store::write_atomic(&skill_path(a, dir).unwrap(), "old skill").unwrap();
@@ -1222,6 +1359,92 @@ mod tests {
             commit_rule(a, "\"C:\\Program Files\\approbo.exe\" hook").as_deref(),
             Some("Bash(C:\\Program Files\\approbo.exe hook --commit *)")
         );
+    }
+
+    #[test]
+    fn permission_rules_are_added_only_when_asked_and_removed_with_the_hooks() {
+        let a = claude();
+        let dir = crate::testutil::temp_dir("setup-allow-commands");
+        let file = settings_file(a, &dir);
+        std::fs::write(&file, r#"{"permissions":{"allow":["Bash(ls)"]}}"#).unwrap();
+        let read = || -> Vec<String> {
+            let v: serde_json::Value =
+                serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+            v["permissions"]["allow"]
+                .as_array()
+                .map(|l| l.iter().map(|r| r.as_str().unwrap().to_owned()).collect())
+                .unwrap_or_default()
+        };
+        let opts = |allow_commands, remove| Opts {
+            no_skill: true,
+            allow_commands,
+            remove,
+            ..Opts::default()
+        };
+
+        // A plain setup leaves them out, the commit's included.
+        write_setup_in(a, &dir, opts(false, false), "approbo hook").unwrap();
+        assert_eq!(read(), ["Bash(ls)"]);
+
+        // Asked for: one rule per command, for the hook's binary.
+        write_setup_in(a, &dir, opts(true, false), "approbo hook").unwrap();
+        let rules = read();
+        assert!(
+            rules.contains(&"Bash(approbo hook --commit *)".to_owned()),
+            "{rules:?}"
+        );
+        for c in AGENT_COMMANDS {
+            assert!(rules.contains(&format!("Bash(approbo {c} *)")), "{rules:?}");
+        }
+        assert_eq!(rules.len(), 2 + AGENT_COMMANDS.len());
+
+        // Setting up again without the flag keeps them; with it, for a binary that
+        // moved, they follow the binary.
+        write_setup_in(a, &dir, opts(false, false), "approbo hook").unwrap();
+        assert_eq!(read(), rules);
+        write_setup_in(a, &dir, opts(true, false), "/opt/approbo hook").unwrap();
+        let moved = read();
+        assert!(
+            moved.contains(&"Bash(/opt/approbo resolve *)".to_owned()),
+            "{moved:?}"
+        );
+        assert!(
+            moved.contains(&"Bash(/opt/approbo hook --commit *)".to_owned()),
+            "{moved:?}"
+        );
+        assert!(
+            !moved.iter().any(|r| r.starts_with("Bash(approbo ")),
+            "{moved:?}"
+        );
+
+        // Removing approbo takes them out too, and leaves the user's own rule.
+        write_setup_in(a, &dir, opts(false, true), "/opt/approbo hook").unwrap();
+        assert_eq!(read(), ["Bash(ls)"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn only_approbos_own_command_rules_are_recognized() {
+        let a = claude();
+        assert!(is_command_rule(a, "Bash(approbo status *)"));
+        assert!(is_command_rule(
+            a,
+            "Bash(/home/me/.cargo/bin/approbo note *)"
+        ));
+        assert!(!is_command_rule(a, "Bash(approbo hook --commit *)"));
+        assert!(!is_command_rule(a, "Bash(approbo setup *)"));
+        assert!(!is_command_rule(a, "Bash(rm note *)"));
+        // An agent without a permission list gets none.
+        let codex = agents::get("codex").unwrap();
+        assert!(command_rules(codex, "approbo hook").is_empty());
+        let mut s = json!({});
+        assert!(!edit_command_permissions(
+            codex,
+            &mut s,
+            "approbo hook",
+            false
+        ));
+        assert_eq!(s, json!({}));
     }
 
     #[test]
@@ -1272,7 +1495,11 @@ mod tests {
         let original = b"\xff\xfe{\"theme\":\"dark\"}";
         std::fs::write(&file, original).unwrap();
 
-        let err = write_setup_in(a, &dir, false, true, false, "approbo hook").unwrap_err();
+        let opts = Opts {
+            no_skill: true,
+            ..Opts::default()
+        };
+        let err = write_setup_in(a, &dir, opts, "approbo hook").unwrap_err();
         assert!(err.contains(&file.display().to_string()), "{err}");
         assert_eq!(std::fs::read(&file).unwrap(), original);
         assert!(!file.with_extension("json.bak-approbo").exists());

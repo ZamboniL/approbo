@@ -17,7 +17,7 @@
 
 use crate::agents::{self, Agent};
 use crate::diff::{self, Decision, FileDiff, Versions};
-use crate::followup::Asked;
+use crate::followup::{Asked, Resolution};
 use crate::git::{self, Mode, Rev, Status};
 use crate::{session, store, turn};
 use serde::{Deserialize, Serialize};
@@ -81,6 +81,10 @@ pub struct SessionState {
     pub turn_to: Option<u64>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub asked: Vec<Asked>,
+    /// The id the next review's first feedback item gets, so an id is never
+    /// reused within a session (0 in sessions recorded before items had ids).
+    #[serde(default)]
+    pub next_ask: u32,
     /// Normalized git repo roots this session has worked in.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub repos: Vec<String>,
@@ -120,6 +124,45 @@ pub struct SessionState {
 }
 
 impl SessionState {
+    /// Replace the last review's items with `asked`, keep their ids from being
+    /// handed out again, and record what each item's file holds now, so the next
+    /// review can tell whether the agent changed it.
+    pub fn set_asked(&mut self, mut asked: Vec<Asked>) {
+        if let Some(max) = asked.iter().map(|a| a.id).max() {
+            self.next_ask = self.next_ask.max(max + 1);
+        }
+        for a in &mut asked {
+            a.changed = None;
+            a.seen = self.file_key(&a.path).map(|key| crate::followup::Seen {
+                hash: crate::followup::fingerprint_file(Path::new(&key)),
+                key,
+            });
+        }
+        self.asked = asked;
+    }
+
+    /// The last review's items, each marked with whether its file changed since.
+    pub fn prior(&self) -> Vec<Asked> {
+        let mut v = self.asked.clone();
+        for a in &mut v {
+            a.mark_changed();
+        }
+        v
+    }
+
+    /// The absolute path of `display`, a path as the session's review names it.
+    fn file_key(&self, display: &str) -> Option<String> {
+        if display.is_empty() {
+            return None;
+        }
+        if let Some(k) = self.display_map.get(display) {
+            return Some(k.clone());
+        }
+        let cwd = PathBuf::from(self.cwd.as_deref()?);
+        let root = git::toplevel(&cwd).unwrap_or(cwd);
+        Some(path_key(&normalize_path(&root.join(display))))
+    }
+
     /// One-line summary of the session: first user prompt (captured or from the
     /// transcript), falling back to the repository or working directory name.
     pub fn summary_text(&self) -> String {
@@ -942,7 +985,7 @@ fn finish_stop_in(
     state.gate_bounces = 0;
     state.open = blocked;
     if let Some(a) = asked {
-        state.asked = a;
+        state.set_asked(a);
     }
     gc_blobs(&sdir, &state);
     save(&sdir, &state);
@@ -976,8 +1019,36 @@ pub fn set_asked(id: &str, asked: Vec<Asked>) {
     let Some(mut state) = load(id) else {
         return;
     };
-    state.asked = asked;
+    state.set_asked(asked);
     save(&sdir, &state);
+}
+
+/// Record the agent's reply to item `ask` of session `id`'s last review. Returns
+/// the item as it is now.
+pub fn resolve(id: &str, ask: u32, resolution: Resolution) -> Result<Asked, String> {
+    let sdir = session_dir(id).ok_or_else(|| format!("no session {id}"))?;
+    let _lock = lock_existing_session(&sdir).ok_or_else(|| format!("no session {id}"))?;
+    let mut state = load(id).ok_or_else(|| format!("no session {id}"))?;
+    let Some(a) = state.asked.iter_mut().find(|a| a.id == ask) else {
+        return Err(missing_ask(ask, &state.asked));
+    };
+    a.resolution = Some(resolution);
+    let out = a.clone();
+    save(&sdir, &state);
+    Ok(out)
+}
+
+fn missing_ask(ask: u32, asked: &[Asked]) -> String {
+    let ids: Vec<String> = asked.iter().filter_map(Asked::tag).collect();
+    let tag = crate::followup::tag(ask);
+    if ids.is_empty() {
+        format!("{tag} isn't open: the last review left nothing to resolve")
+    } else {
+        format!(
+            "{tag} isn't open: the last review's items are {}",
+            ids.join(", ")
+        )
+    }
 }
 
 // ---------------------------------------------------------------- diff loading & approvals
@@ -2442,5 +2513,52 @@ mod tests {
 
         remove(&id);
         let _ = std::fs::remove_dir_all(&repo);
+    }
+
+    #[test]
+    fn resolving_records_the_reply_and_ids_are_never_reused() {
+        use crate::followup::{AskKind, ResolutionKind};
+        let dir = crate::testutil::repo("resolve_items");
+        let id = format!(
+            "resolve-items-{}",
+            SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        );
+        prompt_submit(&id, "claude", &dir, None, "hi");
+        let mut asked = vec![
+            Asked::new("a.rs", AskKind::Reject, "no"),
+            Asked::new("", AskKind::General, "thanks"),
+        ];
+        crate::followup::number(&mut asked, 1);
+        set_asked(&id, asked);
+        assert_eq!(load(&id).unwrap().next_ask, 3);
+
+        let reply = |text: &str| Resolution {
+            kind: ResolutionKind::Fixed,
+            text: text.into(),
+            path: None,
+            line: None,
+        };
+        let a = resolve(&id, 1, reply("undid it")).unwrap();
+        assert_eq!(a.resolution.unwrap().text, "undid it");
+        // Resolving again replaces the reply.
+        resolve(&id, 1, reply("undid it properly")).unwrap();
+        let state = load(&id).unwrap();
+        assert_eq!(
+            state.asked[0].resolution.as_ref().unwrap().text,
+            "undid it properly"
+        );
+        assert!(state.asked[1].resolution.is_none());
+        let e = resolve(&id, 9, reply("x")).unwrap_err();
+        assert!(e.contains("F9 isn't open") && e.contains("F1, F2"), "{e}");
+
+        // A review that asks for nothing clears the items but keeps the counter.
+        set_asked(&id, Vec::new());
+        assert_eq!(load(&id).unwrap().next_ask, 3);
+        let e = resolve(&id, 1, reply("x")).unwrap_err();
+        assert!(e.contains("left nothing to resolve"), "{e}");
+        let _ = std::fs::remove_dir_all(session_dir(&id).unwrap());
     }
 }

@@ -63,8 +63,12 @@ Notes on files not in this review
   clears them.
 
 Your last review
-: Earlier rejections, comments, and questions on files the agent hasn't touched
-  since, plus your previous general message.
+: Earlier rejections and comments whose file the agent hasn't changed since you
+  submitted them, plus your previous general message, each with the agent's
+  reply if it recorded one. approbo compares the file itself, so a rejected
+  change the agent reverted isn't listed, and one it never touched is, whether or
+  not the file is in this review. An item the agent says it fixed, in a file it
+  didn't change, is still listed here.
 
 Files
 : Every file in the review with its line counts, how many hunks you've decided,
@@ -123,10 +127,15 @@ earlier feedback above the hunk that answers it:
 
 ```text
 ▌ ● 1/2 @@ -13,7 +13,7 @@                                              pending
-▌    ↺ You rejected: Remove the debug println.
+▌    ↺ F2 You rejected: Remove the debug println.
+▌    ↳ ✎ Agent fixed it: Switched to tracing::debug!
 ```
 
-If the agent leaves a note on the same hunk, it appears right underneath yours
-(`↳`), so the exchange reads like a thread. Feedback on files the agent didn't
-touch again shows up under **Your last review** in the Turn overview. Starting
+Each item carries the id the feedback gave it. When the agent records what it
+did about an item with [`approbo resolve`](feedback.md#recording-what-the-agent-did),
+the reply appears right underneath (`↳`): fixed, answered, or declined with a
+reason. If it pointed at where the fix is (`--at`), your item moves to that
+hunk. A note the agent leaves on the same hunk shows as a reply too, so the
+exchange reads like a thread. Feedback in files the agent hasn't changed since
+shows up under **Your last review** in the Turn overview. Starting
 a new prompt of your own clears previous follow-ups.

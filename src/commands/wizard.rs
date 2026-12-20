@@ -417,10 +417,19 @@ pub fn run(dry: bool) -> Result<(), String> {
     let Ok(Some((chosen, project))) = p.connect(agents, &used, in_repo) else {
         return Ok(());
     };
+    let Ok(allow_commands) = p.allow_commands(&chosen) else {
+        return Ok(());
+    };
     drop(p);
     // Set up every agent picked, even when one fails, and report all errors once.
     setup_chosen_agents(&chosen, project, dry, |agent, project, dry| {
-        super::setup::run_setup(agent, project, dry, false, false)
+        let opts = super::setup::Opts {
+            project,
+            dry,
+            allow_commands,
+            ..Default::default()
+        };
+        super::setup::run_setup(agent, opts)
     })
 }
 
@@ -558,6 +567,32 @@ impl<R: BufRead, W: Write> Prompt<R, W> {
     }
 }
 
+impl<R: BufRead, W: Write> Prompt<R, W> {
+    /// Whether to let the agents run approbo's own commands without asking. Only
+    /// asked when one of `chosen` has a permission list; no by default.
+    fn allow_commands(&mut self, chosen: &[&crate::agents::Agent]) -> Answer<bool> {
+        let with_list: Vec<&str> = chosen
+            .iter()
+            .filter(|a| a.install.command_permission.is_some())
+            .map(|a| a.display.as_str())
+            .collect();
+        if with_list.is_empty() {
+            return Ok(false);
+        }
+        self.yes_no(
+            &format!(
+                "Let {} run approbo's own commands (approbo {}) without asking you each \
+                 time? They only read or write approbo's notes and review state. This also \
+                 lets it commit when a review asks for a commit (approbo hook --commit), \
+                 and only then.",
+                and_list(&with_list),
+                super::setup::AGENT_COMMANDS.join(", ")
+            ),
+            false,
+        )
+    }
+}
+
 /// `a`, `a and b`, `a, b and c`.
 fn and_list<S: AsRef<str>>(items: &[S]) -> String {
     match items {
@@ -610,6 +645,37 @@ mod tests {
             .flatten()
             .map(|(a, project)| (a.iter().map(|a| a.name.clone()).collect(), project));
         (got, String::from_utf8(out).unwrap())
+    }
+
+    /// What the commands question makes of `input` for the agents `chosen`.
+    fn allow_commands(chosen: &[&str], input: &str) -> (Option<bool>, String) {
+        let mut out = Vec::new();
+        let mut p = Prompt {
+            input: input.as_bytes(),
+            output: &mut out,
+        };
+        let agents: Vec<&crate::agents::Agent> = chosen
+            .iter()
+            .map(|n| crate::agents::get(n).unwrap())
+            .collect();
+        let got = p.allow_commands(&agents).ok();
+        (got, String::from_utf8(out).unwrap())
+    }
+
+    #[test]
+    fn allowing_approbos_commands_is_asked_and_off_by_default() {
+        let (got, said) = allow_commands(&["claude"], "\n");
+        assert_eq!(got, Some(false));
+        assert!(
+            said.contains("Let Claude Code run approbo's own commands"),
+            "{said}"
+        );
+        assert!(said.contains("[y/N]"), "{said}");
+        assert_eq!(allow_commands(&["claude", "codex"], "y\n").0, Some(true));
+        // Agents without a permission list aren't asked.
+        let (got, said) = allow_commands(&["codex"], "");
+        assert_eq!(got, Some(false));
+        assert!(said.is_empty(), "{said}");
     }
 
     fn names(n: &[&str]) -> Vec<String> {

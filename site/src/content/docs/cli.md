@@ -245,6 +245,73 @@ approbo notes --reviewer [--json]
 Lists pending agent notes, clears them (all or for specific paths), or prints
 the reviewer's unsubmitted decisions (`--reviewer`).
 
+### `approbo feedback`
+
+```text
+approbo feedback [--json] [--session ID]
+```
+
+Lists what the last review of the session asked for: each item's id (`F3`),
+whether the agent has resolved it, where it is, and the reviewer's words. The
+session is the agent session the command runs in (or
+[`APPROBO_SESSION`](environment.md#approbo_session)); pass `--session` (an id or
+a unique prefix) outside one.
+
+### `approbo resolve`
+
+```text
+approbo resolve ID (--fixed TEXT | --answered TEXT | --declined TEXT)
+                [--at PATH[:LINE]] [--session ID]
+```
+
+Records what the agent did about item `ID` of the last review, shown under the
+item in the next review. See
+[Recording what the agent did](feedback.md#recording-what-the-agent-did).
+
+`--fixed TEXT`
+: The agent changed the code as asked: what it changed.
+
+`--answered TEXT`
+: The agent answered the question: the answer.
+
+`--declined TEXT`
+: The agent didn't do it: why not.
+
+`--at PATH[:LINE]`
+: Where the fix is, when it isn't where the item was (path relative to the
+  current directory, line in the new version).
+
+Resolving an item again replaces the earlier reply.
+
+```sh
+approbo resolve F3 --fixed "Switched to tracing::debug!" --at src/limiter.rs:18
+```
+
+### `approbo status`
+
+```text
+approbo status [--json] [--session ID]
+```
+
+Shows the agent where the session's review stands: every hunk you haven't
+approved yet (its number and lines), with the items of your last review that land
+on it, by id and whether the agent resolved them; the files you approved in full
+since approbo last committed for the session; and items about files the agent
+hasn't changed since. A review that's open but not submitted isn't reflected.
+
+```text
+Waiting for review: 1 hunk in 1 file.
+
+src/limiter.rs (modified, changed this turn)
+  hunk 2 (18)            F2 reject, fixed
+
+Approved, not committed yet:
+  Cargo.toml
+```
+
+`--json` prints the same as JSON. The session is found as for
+[`approbo feedback`](#approbo-feedback).
+
 ## Coding agents
 
 ### `approbo setup`
@@ -252,6 +319,7 @@ the reviewer's unsubmitted decisions (`--reviewer`).
 ```text
 approbo setup [--dry-run]
 approbo setup --hooks [--agent AGENT] [--project] [--dry-run] [--no-skill]
+              [--allow-commands]
 approbo setup --remove [--agent AGENT] [--project]
 ```
 
@@ -281,9 +349,17 @@ config comments, and backs up modified settings files with `.bak-approbo`. See
 `--no-skill`
 : Install hooks without the skill.
 
+`--allow-commands`
+: Also let the agent run approbo's own commands (`approbo note`, `notes`,
+  `feedback`, `resolve` and `status`), and the commit a review asks for
+  (`approbo hook --commit`), without asking you each time, for agents with a
+  permission list (Claude Code). Off unless you ask for it; the wizard
+  asks too, and defaults to no. Running setup again without it keeps rules it
+  added earlier. See [Commands the agent runs](agents.md#commands-the-agent-runs).
+
 `--remove`
-: Remove approbo's hooks and commit permission (leaving other hooks and the
-  skill intact).
+: Remove approbo's hooks and the `--allow-commands` permission rules (leaving
+  other hooks and the skill intact).
 
 If another settings file in the same repo also has approbo's hooks, `setup`
 warns you so hooks don't run twice. After `approbo update`, if a new release

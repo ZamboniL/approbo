@@ -175,7 +175,7 @@ pub fn run(opts: Opts) -> Result<(), String> {
             review.session = Some(state.label());
             review.agent_message = state.last_reply();
             review.turn = state.turn(&repo);
-            review.prior = state.asked.clone();
+            review.prior = state.prior();
             ui::Mode::Session
         }
         None => ui::Mode::Manual,
@@ -277,13 +277,27 @@ mod tests {
         );
         hook_session::prompt_submit(&id, "claude", &dir, None, "hi");
         let stale = vec![crate::followup::Asked {
+            id: 0,
+            resolution: None,
+            seen: None,
+            changed: None,
+            origin: None,
             path: "a.rs".into(),
             kind: crate::followup::AskKind::Comment,
             note: "why?".into(),
             line: Some(1),
         }];
+        // Saved items also record what their file held, to tell later whether
+        // the agent changed it; compare the rest.
+        let saved = || -> Vec<crate::followup::Asked> {
+            let mut v = hook_session::load(&id).unwrap().asked;
+            for a in &mut v {
+                assert!(a.seen.take().is_some(), "{a:?}");
+            }
+            v
+        };
         hook_session::set_asked(&id, stale.clone());
-        assert_eq!(hook_session::load(&id).unwrap().asked, stale);
+        assert_eq!(saved(), stale);
 
         // Submitting an approval with no feedback clears prior asked items.
         let msg = finish_session_outcome(
@@ -307,7 +321,7 @@ mod tests {
             },
         );
         assert_eq!(msg.as_deref(), Some("please fix"));
-        assert_eq!(hook_session::load(&id).unwrap().asked, stale);
+        assert_eq!(saved(), stale);
 
         hook_session::remove(&id);
         let _ = std::fs::remove_dir_all(&dir);

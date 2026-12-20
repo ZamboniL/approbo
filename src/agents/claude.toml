@@ -58,6 +58,9 @@ skill = "skills/approbo/SKILL.md"
 # Lets the agent run `approbo hook --commit` without a prompt. `{bin}` is the
 # approbo binary the hooks run.
 permission = "Bash({bin} hook --commit *)"
+# With `approbo setup --allow-commands`, lets the agent run each of approbo's
+# own commands (`note`, `feedback`, `resolve`, ...) without a prompt.
+command_permission = "Bash({bin} {command} *)"
 
 [[install.hooks]]
 event = "UserPromptSubmit"

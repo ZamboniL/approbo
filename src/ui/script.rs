@@ -134,6 +134,32 @@ fn notes_json(r: &Review) -> Value {
     })
 }
 
+/// What the last review asked for, as this one shows it: each item's text, the
+/// agent's reply, where it landed (`[path, hunk]`, the hunk `null` for the whole
+/// file; `null` when it's on no file of this review), and whether it's listed as
+/// not addressed.
+fn prior_json(r: &Review) -> Vec<Value> {
+    let on = |i: usize| {
+        r.linked.by_file.iter().enumerate().find_map(|(fi, v)| {
+            let (h, _) = v.iter().find(|(_, j)| *j == i)?;
+            Some(json!([r.files.get(fi)?.path, h]))
+        })
+    };
+    r.prior
+        .iter()
+        .enumerate()
+        .map(|(i, a)| {
+            json!({
+                "id": a.tag(),
+                "text": a.text(),
+                "reply": a.reply().map(|(label, text)| format!("{label}: {text}")),
+                "on": on(i),
+                "unaddressed": r.linked.unaddressed.contains(&i),
+            })
+        })
+        .collect()
+}
+
 struct Run {
     dir: PathBuf,
     seq: usize,
@@ -151,6 +177,7 @@ impl Run {
             "agent_message": r.agent_message,
             "files": r.files.iter().map(file_json).collect::<Vec<_>>(),
             "notes": notes_json(r),
+            "prior": prior_json(r),
         });
         if let (Value::Object(m), Value::Object(e)) = (&mut v, extra) {
             m.extend(e);

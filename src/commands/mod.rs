@@ -6,6 +6,9 @@
 pub mod agent;
 /// `approbo doctor`: check hooks, config, packs, plugins, and external tools.
 pub mod doctor;
+/// `approbo feedback`, `approbo resolve` and `approbo status`: the last review's
+/// items, the agent's reply to each, and what's still waiting for review.
+pub mod feedback;
 /// `approbo hook`: the Claude Code hook entry point.
 pub mod hook;
 /// `approbo langs`, `themes`, `lang`, `plugins` and `init`.

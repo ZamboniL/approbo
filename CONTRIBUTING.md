@@ -56,7 +56,7 @@ when it isn't the `approbo` on your `PATH`.
 |---|---|
 | `src/main.rs` | argument parsing, the `--help` text, dispatch to a command |
 | `src/agents/` | the agent packs, one TOML file per agent (`claude.toml`, `antigravity.toml`, `codex.toml`): hook input pointers, event and tool mappings, reply templates, session resume, setup layout, and transcript reader. `mod.rs` reads them, and each must be listed in its `BUILTIN`. The format is in [agent-packs.md](site/src/content/docs/agent-packs.md). |
-| `src/commands/` | each way of running approbo: `manual.rs` (a review started by hand), `sources.rs` (where its diff comes from: `show`, `pr`, `patch`, `pager`, `difftool`, `jj`), `hook.rs` (the agent hook protocol), `notes.rs` (`note`, `notes`), `setup.rs` (`setup`, `skill`, and the skill's text), `wizard.rs` (the questions `setup` asks in a terminal), `pack.rs` (`pack`), `agent.rs` (`agent`), `info.rs` (`langs`, `themes`, `lang`, `plugins`, `init`) |
+| `src/commands/` | each way of running approbo: `manual.rs` (a review started by hand), `sources.rs` (where its diff comes from: `show`, `pr`, `patch`, `pager`, `difftool`, `jj`), `hook.rs` (the agent hook protocol), `notes.rs` (`note`, `notes`), `feedback.rs` (`feedback`, `resolve`, `status`), `setup.rs` (`setup`, `skill`, and the skill's text), `wizard.rs` (the questions `setup` asks in a terminal), `pack.rs` (`pack`), `agent.rs` (`agent`), `info.rs` (`langs`, `themes`, `lang`, `plugins`, `init`) |
 | `src/git.rs` | a thin wrapper over the `git` CLI |
 | `src/base.rs` | what a plain `approbo` compares the working tree with: `HEAD` and the approved versions of files (`.git/approbo/approved.json`) |
 | `src/diff/` | the diff under review: its types (`mod.rs`), reading it from git (`load.rs`) or a patch (`patch.rs`), cutting it into hunks (`hunks.rs`), recording approvals (`apply.rs`), the feedback message (`feedback.rs`) |
@@ -70,6 +70,7 @@ when it isn't the `approbo` on your `PATH`.
 | `src/brief.rs` | the Turn overview / turn panel sections, shared by both interfaces: each line can carry a link to a file or hunk and a command's output |
 | `src/hook_session.rs` | global per-session hook state: `PreToolUse`/`PostToolUse` pre-edit snapshots, cross-repo diff loading, session approvals, listing, and late feedback delivery for `approbo session` |
 | `src/followup.rs` | carrying the last review's feedback to the next review of the same session |
+| `src/status.rs` | where a session's review stands for the agent (`approbo status`): what's approved, what's waiting, and the last review's items on each hunk |
 | `src/checks.rs` | running the reviewer's `checks` in the background |
 | `src/notes.rs` | the agent's notes: the file format, placing notes on hunks, picking up new ones live |
 | `src/watch.rs` | watch mode: noticing that the diff under review changed |
@@ -90,7 +91,7 @@ when it isn't the `approbo` on your `PATH`.
 | `src/perf.rs` | bench mode (`APPROBO_BENCH`): the key script both interfaces run, and the timings they write; the terminal's side is `ui/tui/bench.rs`, the window's `ui/gui/bench.rs` |
 | `benches/perf.rs` | the performance suite, which runs bench mode on large diffs and compares with a saved baseline |
 | `scripts/screenshots.py` | retakes the README and docs screenshots (see [Scripted screenshots](#scripted-screenshots)) |
-| `tests/` | `review/` runs whole review workflows against the built binary, one file per workflow (`plain.rs`, `hook.rs`, `watch.rs`, `nav.rs`) on a shared `harness.rs`, `packs.rs` runs the language pack cases in `tests/packs/`, `agents.rs` runs the agent pack cases in `tests/agents/`, and `workflows.rs` checks the actions lockfile |
+| `tests/` | `review/` runs whole review workflows against the built binary, one file per workflow (`plain.rs`, `hook.rs`, `watch.rs`, `nav.rs`, `tracking.rs`) on a shared `harness.rs`, `packs.rs` runs the language pack cases in `tests/packs/`, `agents.rs` runs the agent pack cases in `tests/agents/`, and `workflows.rs` checks the actions lockfile |
 
 ## Rules that keep it this way
 
@@ -127,9 +128,10 @@ with a test that fails without it.
 
 `tests/review/` checks what a review shows and what submitting it records, end
 to end. Each workflow has its own file: `plain.rs` for `approbo` run by hand,
-`hook.rs` for the Claude Code hooks, `watch.rs` for `--watch` and reloading, and
-`nav.rs` for Peek, Quick-Open and Open in Editor. `cargo test --test review hook::`
-runs one of them. Each test builds a
+`hook.rs` for the Claude Code hooks, `watch.rs` for `--watch` and reloading,
+`nav.rs` for Peek, Quick-Open and Open in Editor, and `tracking.rs` for keeping a
+session's approvals and feedback straight across turns.
+`cargo test --test review hook::` runs one of them. Each test builds a
 repository with its own home directory, plays the agent (it edits files, runs git
 and writes a transcript like Claude Code's), and runs the built `approbo` with
 `APPROBO_SCRIPT=DIR`. That variable swaps the window for a scripted review: approbo
@@ -137,6 +139,12 @@ writes every state the review shows to `DIR/shown.jsonl` and takes its decisions
 from `DIR/commands`. The commands are listed in `src/ui/script.rs`. When you change
 which files or lines a review shows, what an approval records, or what the
 navigation commands find or launch, add a test to the workflow it belongs to.
+
+A change to how a session tracks approvals, numbers or places feedback items, or
+reports its status gets a scenario in `tracking.rs`, ending each turn with its
+`check`: it fails when `approbo status`, a review of the session opened by hand
+and `approbo feedback` disagree about what's approved, what's waiting, and where
+each item lands.
 
 Peek searches with `rg` when it's installed and with `git grep` when it isn't.
 The unit tests in `src/nav.rs` run both on the same repository and expect the same

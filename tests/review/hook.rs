@@ -510,6 +510,124 @@ fn hook_comments_and_questions_send_the_agent_back() {
 }
 
 #[test]
+fn hook_feedback_items_have_ids_the_agent_resolves_and_the_next_review_shows() {
+    let w = World::with("hook-resolve", &[("a.txt", &ten()), ("b.txt", "b\n")]);
+    let agent = Agent::new(&w, "s1");
+    agent.prompt("edit a and b");
+    agent.edit("a.txt", &ten_with(&[(1, "first"), (10, "debug!")]));
+    agent.edit("b.txt", "b2\n");
+    let mut r = agent.stop();
+    r.open().unwrap();
+    r.approve("a.txt", 0);
+    r.reject("a.txt", 1, "no debug output");
+    r.decide("comment", "b.txt", 0, "rename it");
+    r.submit();
+    let reason = Agent::blocked(&r.finish()).expect("sent back to work");
+    assert!(
+        reason.contains("[F1]") && reason.contains("[F2]"),
+        "{reason}"
+    );
+    assert!(reason.contains("resolve ID --fixed"), "{reason}");
+
+    let run = |args: &[&str]| {
+        let out = w.approbo(args).output().unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).into_owned()
+            + &String::from_utf8_lossy(&out.stderr);
+        (out.status.success(), text)
+    };
+    let (ok, said) = run(&["resolve", "F1", "--fixed", "replaced it", "--session", "s1"]);
+    assert!(ok && said.contains("F1 fixed"), "{said}");
+    // The agent says it fixed b.txt too, but never touches it again.
+    assert!(run(&["resolve", "F2", "--fixed", "renamed", "--session", "s1"]).0);
+    let (ok, said) = run(&["resolve", "F7", "--fixed", "x", "--session", "s1"]);
+    assert!(!ok && said.contains("F7 isn't open"), "{said}");
+    let (ok, listed) = run(&["feedback", "--session", "s1"]);
+    assert!(ok, "{listed}");
+    assert!(
+        listed.contains("F1   fixed") && listed.contains("↳ renamed"),
+        "{listed}"
+    );
+
+    agent.edit("a.txt", &ten_with(&[(1, "first"), (10, "last")]));
+    let mut r = agent.stop();
+    let s = r.open().unwrap();
+    let prior = s.0["prior"].as_array().unwrap();
+    assert_eq!(prior[0]["text"], "F1 You rejected: no debug output");
+    assert_eq!(prior[0]["reply"], "Agent fixed it: replaced it");
+    assert_eq!(prior[0]["unaddressed"], false);
+    // Its file says otherwise, so the claimed fix is still not addressed.
+    assert_eq!(prior[1]["reply"], "Agent fixed it: renamed");
+    assert_eq!(prior[1]["unaddressed"], true);
+    r.reject("a.txt", 0, "still not right");
+    r.submit();
+    // The next review's items carry on from F3: ids are never reused.
+    let reason = Agent::blocked(&r.finish()).expect("sent back again");
+    assert!(
+        reason.contains("[F3]") && !reason.contains("[F1]"),
+        "{reason}"
+    );
+}
+
+#[test]
+fn hook_status_tells_the_agent_what_is_approved_and_what_waits() {
+    let w = World::with("hook-status", &[("a.txt", &ten()), ("b.txt", "b\n")]);
+    let agent = Agent::new(&w, "s1");
+    agent.prompt("edit a and b");
+    agent.edit("a.txt", &ten_with(&[(1, "first"), (10, "debug!")]));
+    agent.edit("b.txt", "b2\n");
+    let mut r = agent.stop();
+    r.open().unwrap();
+    r.approve("a.txt", 0);
+    r.reject("a.txt", 1, "no debug output");
+    r.approve("b.txt", 0);
+    r.submit();
+    assert!(Agent::blocked(&r.finish()).is_some());
+
+    let status = || {
+        let out = w
+            .approbo(&["status", "--json", "--session", "s1"])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()
+    };
+    let s = status();
+    // Only the rejected hunk waits; the approved one is gone from a.txt's diff.
+    let waiting = s["waiting"].as_array().unwrap();
+    assert_eq!(waiting.len(), 1, "{s}");
+    assert_eq!(waiting[0]["path"], "a.txt");
+    let hunks = waiting[0]["hunks"].as_array().unwrap();
+    assert_eq!(hunks.len(), 1, "{s}");
+    assert_eq!(hunks[0]["lines"], "10");
+    assert_eq!(hunks[0]["items"][0]["id"], "F1");
+    assert_eq!(hunks[0]["items"][0]["kind"], "reject");
+    assert_eq!(hunks[0]["items"][0]["status"], "open");
+    assert_eq!(s["approved"], json!(["b.txt"]));
+
+    // Resolving shows in the status; the text form names the same things.
+    let out = w
+        .approbo(&["resolve", "F1", "--fixed", "removed it", "--session", "s1"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(
+        status()["waiting"][0]["hunks"][0]["items"][0]["status"],
+        "fixed"
+    );
+    let out = w.approbo(&["status", "--session", "s1"]).output().unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        text.contains("Waiting for review: 1 hunk in 1 file."),
+        "{text}"
+    );
+    assert!(text.contains("F1 reject, fixed"), "{text}");
+    assert!(
+        text.contains("Approved, not committed yet:\n  b.txt"),
+        "{text}"
+    );
+}
+
+#[test]
 fn hook_reviews_by_snapshot_when_the_transcript_is_missing() {
     let w = World::with("hook-no-transcript", &[("a.txt", "a\n")]);
     w.write("mine.txt", "user's\n");

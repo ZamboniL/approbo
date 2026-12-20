@@ -71,10 +71,13 @@ Press `}` and `{` to jump between hunks that have notes.
 
 ## Answers to your questions
 
-When you ask a question about a hunk, the feedback tells the agent to record its
-answer on those lines with `approbo note`. On the next review, your question
-(`↺ You asked: ...`) and the agent's answer (`↳ Claude: ...`) appear together
-as a thread above the hunk. Notes left on rejected or commented hunks appear as
+When you ask a question about a hunk in a session's review, the agent answers it
+with [`approbo resolve ID --answered`](feedback.md#recording-what-the-agent-did),
+and your question and its answer appear together as a thread above the hunk.
+Outside a session, where items have no ids, the feedback tells the agent to
+record its answer on those lines with `approbo note` instead: on the next review,
+your question (`↺ You asked: ...`) and the agent's answer (`↳ Claude: ...`)
+appear together the same way. Notes left on rejected or commented hunks appear as
 replies the same way.
 
 ## Notes from parallel sessions

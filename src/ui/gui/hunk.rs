@@ -99,6 +99,10 @@ pub(super) struct CardNote {
     pub color: egui::Color32,
     pub text: String,
     pub tip: Option<String>,
+    /// Shown in full even while the strip is folded: an item of your last review
+    /// and the agent's reply to it read as one thread, and folding the reply away
+    /// would hide the answer you came back for.
+    pub keep: bool,
 }
 
 impl HunkCtx<'_> {
@@ -553,37 +557,26 @@ fn context_strip(
                     .inner_margin(egui::Margin::symmetric(12, 7))
                     .show(ui, |ui| {
                         ui.set_width(width - 24.0);
+                        let kept = notes.iter().skip(1).filter(|n| n.keep).count();
+                        let threaded = notes[0].keep || kept > 0;
                         if expanded {
-                            ui.spacing_mut().item_spacing.y = 5.0;
-                            for (i, n) in notes.iter().enumerate() {
-                                let note = |ui: &mut egui::Ui| {
-                                    ui.spacing_mut().item_spacing.x = 6.0;
-                                    icons::label(ui, n.icon, n.color);
-                                    let lbl = ui.add(
-                                        egui::Label::new(
-                                            RichText::new(&n.text).size(12.0).color(n.color),
-                                        )
-                                        .wrap()
-                                        .selectable(true),
-                                    );
-                                    if let Some(t) = &n.tip {
-                                        lbl.on_hover_text(RichText::new(t).monospace().size(11.5));
-                                    }
-                                };
-                                if i > 0 {
-                                    ui.horizontal(note);
-                                    continue;
-                                }
-                                // `less` goes in first, from the right, so the first note wraps
-                                // before it instead of running under it.
-                                ui.with_layout(egui::Layout::right_to_left(Align::Min), |ui| {
-                                    if text_link(ui, "less", pal.faint, pal.text).clicked() {
-                                        toggled = true;
-                                    }
-                                    ui.add_space(6.0);
-                                    ui.with_layout(egui::Layout::left_to_right(Align::Min), note);
-                                });
-                            }
+                            let all: Vec<&CardNote> = notes.iter().collect();
+                            toggled |= wrapped_notes(ui, &all, "less", true, pal);
+                        } else if threaded {
+                            // The thread shows in full; only the rest folds.
+                            let shown: Vec<&CardNote> = notes
+                                .iter()
+                                .enumerate()
+                                .filter(|(i, n)| *i == 0 || n.keep)
+                                .map(|(_, n)| n)
+                                .collect();
+                            let more_count = notes.len() - shown.len();
+                            let link = if more_count > 0 {
+                                format!("+{more_count} more")
+                            } else {
+                                String::new()
+                            };
+                            toggled |= wrapped_notes(ui, &shown, &link, false, pal);
                         } else {
                             let first = &notes[0];
                             let more_count = notes.len().saturating_sub(1);
@@ -628,6 +621,47 @@ fn context_strip(
         toggled = true;
     }
     toggled
+}
+
+/// `notes` one under another, wrapped in full, with `link` (if any) at the right
+/// of the first. True when the link was clicked.
+fn wrapped_notes(
+    ui: &mut egui::Ui,
+    notes: &[&CardNote],
+    link: &str,
+    selectable: bool,
+    pal: &Palette,
+) -> bool {
+    let mut clicked = false;
+    ui.spacing_mut().item_spacing.y = 5.0;
+    for (i, n) in notes.iter().enumerate() {
+        let note = |ui: &mut egui::Ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            icons::label(ui, n.icon, n.color);
+            let lbl = ui.add(
+                egui::Label::new(RichText::new(&n.text).size(12.0).color(n.color))
+                    .wrap()
+                    .selectable(selectable),
+            );
+            if let Some(t) = &n.tip {
+                lbl.on_hover_text(RichText::new(t).monospace().size(11.5));
+            }
+        };
+        if i > 0 || link.is_empty() {
+            ui.horizontal(note);
+            continue;
+        }
+        // The link goes in first, from the right, so the first note wraps before
+        // it instead of running under it.
+        ui.with_layout(egui::Layout::right_to_left(Align::Min), |ui| {
+            if text_link(ui, link, pal.faint, pal.text).clicked() {
+                clicked = true;
+            }
+            ui.add_space(6.0);
+            ui.with_layout(egui::Layout::left_to_right(Align::Min), note);
+        });
+    }
+    clicked
 }
 
 /// The rows, cut after each line that ends a comment so the comment sits under it.
@@ -1110,6 +1144,55 @@ mod tests {
     }
 
     #[test]
+    fn folded_context_strip_keeps_a_feedback_thread_in_full() {
+        let ctx = egui::Context::default();
+        let pal = Palette::GRAPHITE;
+        let note = |text: &str, keep: bool| CardNote {
+            icon: Icon::Message,
+            color: pal.muted,
+            text: text.into(),
+            tip: None,
+            keep,
+        };
+        let drawn = |notes: &[CardNote]| {
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    context_strip(ui, notes, false, 400.0, &pal);
+                });
+            });
+            out.textures_delta.clear();
+            fn texts(shape: &egui::Shape, out: &mut Vec<String>) {
+                match shape {
+                    egui::Shape::Text(t) => out.push(t.galley.text().to_owned()),
+                    egui::Shape::Vec(v) => v.iter().for_each(|s| texts(s, out)),
+                    _ => {}
+                }
+            }
+            let mut v = Vec::new();
+            for cs in &out.shapes {
+                texts(&cs.shape, &mut v);
+            }
+            v
+        };
+        let thread = [
+            note("F1 You asked: why?", true),
+            note("↳ Agent answered: because", true),
+            note("a risk flag", false),
+        ];
+        let v = drawn(&thread);
+        assert!(
+            v.iter().any(|t| t.contains("Agent answered: because")),
+            "{v:?}"
+        );
+        assert!(v.iter().any(|t| t == "+1 more"), "{v:?}");
+        assert!(!v.iter().any(|t| t.contains("risk flag")), "{v:?}");
+        // Without a thread, only the first note shows.
+        let v = drawn(&[note("first", false), note("second", false)]);
+        assert!(!v.iter().any(|t| t.contains("second")), "{v:?}");
+        assert!(v.iter().any(|t| t == "+1 more"), "{v:?}");
+    }
+
+    #[test]
     fn collapsed_context_strip_does_not_steal_hover_or_tooltip_from_inner_widgets() {
         let ctx = egui::Context::default();
         ctx.global_style_mut(|s| s.interaction.tooltip_delay = 0.0);
@@ -1119,6 +1202,7 @@ mod tests {
             color: pal.muted,
             text: "This is a context note with a tooltip".into(),
             tip: Some("Full tooltip details".into()),
+            keep: false,
         }];
 
         let mut lbl_pos = egui::Pos2::ZERO;

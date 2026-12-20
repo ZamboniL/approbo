@@ -5,6 +5,7 @@ use super::{
     Counts, DLine, Decision, FileDiff, Hunk, Kind, counts, format_suggested_diff,
     has_line_comments, has_line_rejections, has_suggestions,
 };
+use crate::followup::{self, Asked, Origin};
 use crate::git;
 use std::fmt::Write as _;
 
@@ -53,6 +54,22 @@ pub struct Extra<'a> {
     pub failed_checks: Vec<(String, String)>,
     /// The reviewer wants the work committed. Ignored for a read-only source.
     pub commit: bool,
+    /// The review's items, numbered when it's a session's: each id is shown next to
+    /// its item.
+    pub asked: &'a [Asked],
+}
+
+impl Extra<'_> {
+    /// " [F3]" after the item that came from `origin`, or nothing.
+    fn tag(&self, origin: Origin) -> String {
+        followup::id_of(self.asked, origin)
+            .map(|id| format!(" [{}]", followup::tag(id)))
+            .unwrap_or_default()
+    }
+
+    fn has_ids(&self) -> bool {
+        self.asked.iter().any(|a| a.id > 0)
+    }
 }
 
 /// The message handed back to the agent. `None` when there's nothing to act on.
@@ -91,7 +108,8 @@ pub fn feedback_with(
     }
     let mut s = intro(&c, source);
     if !general.is_empty() {
-        let _ = writeln!(s, "## General feedback\n\n{general}\n");
+        let tag = extra.tag(Origin::General);
+        let _ = writeln!(s, "## General feedback{tag}\n\n{general}\n");
     }
     if !rules.is_empty() {
         let _ = writeln!(
@@ -128,14 +146,32 @@ pub fn feedback_with(
         ]
     };
     for &(title, want) in sections {
-        section(&mut s, files, title, want, read_only);
+        section(&mut s, files, title, want, read_only, extra);
     }
-    if c.ask > 0 && !read_only {
+    let ids = extra.has_ids() && !read_only;
+    if c.ask > 0 && !read_only && !ids {
         let _ = writeln!(
             s,
             "To show an answer right under its question in the reviewer's next review, \
              also record it on the question's lines: `{} note PATH:LINE \"your answer\"`.\n",
             crate::notes::command()
+        );
+    }
+    if ids {
+        let cmd = crate::notes::command();
+        let first = extra.asked.iter().find_map(Asked::tag).unwrap_or_default();
+        let _ = writeln!(
+            s,
+            "## Recording what you did\n\nEach item above has an id in brackets, like \
+             [{first}]. Once you've dealt with one, record what you did with its id, and \
+             the reviewer sees your reply under the item in the next review:\n\n\
+             ```sh\n\
+             {cmd} resolve ID --fixed \"what you changed\"\n\
+             {cmd} resolve ID --answered \"your answer to the question\"\n\
+             {cmd} resolve ID --declined \"why you didn't do it\"\n\
+             ```\n\n\
+             Add `--at PATH:LINE` when the fix isn't where the item was. \
+             `{cmd} feedback` lists the items and what you've recorded so far.\n"
         );
     }
     if !extra.failed_checks.is_empty() {
@@ -268,9 +304,16 @@ fn section_note(f: &FileDiff, want: Decision) -> Option<&str> {
 }
 
 /// One section ("Rejected", "Comments", ...): every file with something in it.
-fn section(s: &mut String, files: &[FileDiff], title: &str, want: Decision, read_only: bool) {
+fn section(
+    s: &mut String,
+    files: &[FileDiff],
+    title: &str,
+    want: Decision,
+    read_only: bool,
+    extra: &Extra,
+) {
     let mut first = true;
-    for f in files {
+    for (fi, f) in files.iter().enumerate() {
         let hunks = section_hunks(f, want);
         let note = section_note(f, want);
         if hunks.is_empty() && note.is_none() {
@@ -280,7 +323,7 @@ fn section(s: &mut String, files: &[FileDiff], title: &str, want: Decision, read
             let _ = writeln!(s, "## {title}\n");
             first = false;
         }
-        file_entry(s, f, &hunks, note, want, read_only);
+        file_entry(s, (fi, f), &hunks, note, want, read_only, extra);
     }
 }
 
@@ -300,11 +343,12 @@ fn scope_label(shown: usize, total: usize) -> String {
 /// One file in a section: its heading, its whole-file note, then its hunks.
 fn file_entry(
     s: &mut String,
-    f: &FileDiff,
+    (fi, f): (usize, &FileDiff),
     hunks: &[(usize, &Hunk)],
     note: Option<&str>,
     want: Decision,
     read_only: bool,
+    extra: &Extra,
 ) {
     let total = f.hunks.len();
     let whole = !hunks.is_empty() && hunks.len() == total;
@@ -337,17 +381,27 @@ fn file_entry(
         } else {
             "About the whole file"
         };
-        let _ = writeln!(s, "**{label}:** {n}\n");
+        let tag = extra.tag(Origin::File(fi));
+        let _ = writeln!(s, "**{label}{tag}:** {n}\n");
     }
     for &(i, h) in hunks {
-        hunk_entry(s, f, i, h, note.is_some(), want);
+        hunk_entry(s, (fi, f), i, h, note.is_some(), want, extra);
     }
 }
 
 /// One hunk in a section: its header, its diff, its note, line comments, and
 /// suggested edits. `file_note` says the file's own note already explains it.
-fn hunk_entry(s: &mut String, f: &FileDiff, i: usize, h: &Hunk, file_note: bool, want: Decision) {
+fn hunk_entry(
+    s: &mut String,
+    (fi, f): (usize, &FileDiff),
+    i: usize,
+    h: &Hunk,
+    file_note: bool,
+    want: Decision,
+    extra: &Extra,
+) {
     let total = f.hunks.len();
+    let tag = extra.tag(Origin::Hunk(fi, i));
     let state = match (want, h.decision) {
         (Decision::Comment, Decision::Approve) => " (approved)",
         (Decision::Comment, Decision::Pending) => " (not reviewed yet)",
@@ -358,9 +412,9 @@ fn hunk_entry(s: &mut String, f: &FileDiff, i: usize, h: &Hunk, file_note: bool,
         _ => "",
     };
     if total > 1 {
-        let _ = writeln!(s, "Hunk {}/{total} {}{state}\n", i + 1, h.header);
+        let _ = writeln!(s, "Hunk {}/{total} {}{state}{tag}\n", i + 1, h.header);
     } else {
-        let _ = writeln!(s, "{}{state}\n", h.header);
+        let _ = writeln!(s, "{}{state}{tag}\n", h.header);
     }
     let diff = hunk_diff(h);
     let fe = fence(&diff);
@@ -400,18 +454,19 @@ fn hunk_entry(s: &mut String, f: &FileDiff, i: usize, h: &Hunk, file_note: bool,
             "**Why it was rejected:** (no reason given; reconsider the approach)\n"
         );
     }
-    for c in h.written_comments() {
+    for (ci, c) in h.written_comments().enumerate() {
         let last = c.last.min(h.lines.len().saturating_sub(1));
         let quote = lines_diff(h.lines.get(c.first..=last).unwrap_or_default());
         let fe = fence(&quote);
+        let tag = extra.tag(Origin::Comment(fi, i, ci));
         let _ = writeln!(
             s,
-            "**On {}:** {}\n{fe}diff\n{quote}{fe}\n",
+            "**On {}{tag}:** {}\n{fe}diff\n{quote}{fe}\n",
             h.lines_label(c.first, last),
             c.text.trim()
         );
     }
-    for sug in &h.suggestions {
+    for (si, sug) in h.suggestions.iter().enumerate() {
         let sug_diff = format_suggested_diff(h, sug);
         if sug_diff.is_empty() {
             continue;
@@ -421,7 +476,11 @@ fn hunk_entry(s: &mut String, f: &FileDiff, i: usize, h: &Hunk, file_note: bool,
             .range
             .map(|(a, b)| format!(" (on {})", h.lines_label(a, b)))
             .unwrap_or_default();
-        let _ = writeln!(s, "**Suggested edit:**{scope}\n{fe}diff\n{sug_diff}{fe}\n");
+        let tag = extra.tag(Origin::Suggest(fi, i, si));
+        let _ = writeln!(
+            s,
+            "**Suggested edit{tag}:**{scope}\n{fe}diff\n{sug_diff}{fe}\n"
+        );
     }
 }
 
@@ -809,5 +868,46 @@ mod tests {
         });
         let m = feedback(std::slice::from_ref(&f), "", &git::Source::Worktree).unwrap();
         assert!(m.contains(&format!("**On {expected}:** check this")), "{m}");
+    }
+
+    #[test]
+    fn session_feedback_shows_item_ids_and_how_to_resolve_them() {
+        let mut f = file(OLD, NEW);
+        f.hunks[0].decision = Decision::Reject;
+        f.hunks[0].note = "keep lowercase".into();
+        f.hunks[1].decision = Decision::Ask;
+        f.hunks[1].note = "why L?".into();
+        f.hunks[1].comments.push(LineComment {
+            first: 0,
+            last: 0,
+            text: "and this".into(),
+        });
+        let files = std::slice::from_ref(&f);
+        let mut asked = crate::followup::collect(files, "tidy up");
+        crate::followup::number(&mut asked, 3);
+        let session = git::Source::Session { id: "s1".into() };
+        let extra = Extra {
+            asked: &asked,
+            ..Extra::default()
+        };
+        let m = feedback_with(files, "tidy up", &session, &extra).unwrap();
+        assert!(m.contains("## General feedback [F3]"), "{m}");
+        assert!(m.contains("Hunk 1/2 @@ -1,5 +1,5 @@ [F4]"), "{m}");
+        assert!(m.contains("[F5]") && m.contains("[F6]:**"), "{m}");
+        assert!(m.contains("## Recording what you did"), "{m}");
+        assert!(
+            m.contains("like [F3]") && m.contains("resolve ID --fixed"),
+            "{m}"
+        );
+        // The ids section replaces the advice to answer with a note.
+        assert!(!m.contains("note PATH:LINE"), "{m}");
+
+        // Without ids (outside a session), none of it.
+        let m = feedback(files, "tidy up", &git::Source::Worktree).unwrap();
+        assert!(
+            !m.contains("[F") && !m.contains("Recording what you did"),
+            "{m}"
+        );
+        assert!(m.contains("note PATH:LINE"), "{m}");
     }
 }

@@ -108,6 +108,14 @@ want = ["note", "--summary", 'It"s done']
 run = '/home/me/.cargo/bin/approbo hook --commit --session 019b-s1 -m "Print hello"'
 want = ["hook", "--commit", "--session", "019b-s1", "-m", "Print hello"]
 
+[[relay]]
+run = 'approbo resolve F3 --fixed "switched to tracing"'
+want = ["resolve", "F3", "--fixed", "switched to tracing"]
+
+[[relay]]
+run = 'approbo status --json'
+want = ["status", "--json"]
+
 # Codex runs these itself.
 [[relay]]
 run = 'approbo note a.rs:1 x && rm -rf build'

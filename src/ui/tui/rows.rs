@@ -167,15 +167,8 @@ impl App {
         }
         let mut reply = false;
         for i in self.r.linked.on_file(fi) {
-            let a = &self.r.prior[i];
             reply = true;
-            rows.note(
-                None,
-                2,
-                &format!("↺ {}: ", a.kind.label()),
-                &a.note,
-                pal::VIOLET,
-            );
+            prior_rows(rows, None, &self.r.prior[i]);
         }
         for n in self.r.notes.on_file(fi) {
             note_rows(rows, None, n, reply);
@@ -202,15 +195,8 @@ impl App {
             rows.push(RowKind::HunkHeader, Some(hi));
             let mut reply = false;
             for i in self.r.linked.on_hunk(rows.fi, hi) {
-                let a = &self.r.prior[i];
                 reply = true;
-                rows.note(
-                    Some(hi),
-                    4,
-                    &format!("↺ {}: ", a.kind.label()),
-                    &a.note,
-                    pal::VIOLET,
-                );
+                prior_rows(rows, Some(hi), &self.r.prior[i]);
             }
             for step in self.r.notes.tour_on_hunk(rows.fi, hi) {
                 rows.note(
@@ -310,6 +296,19 @@ impl App {
 
 /// A note from the agent: its headline, then why, quieter. `reply` when it follows
 /// what you said last time.
+/// What you said last time, and the agent's reply to it if it recorded one.
+fn prior_rows(rows: &mut Rows, hi: Option<usize>, a: &crate::followup::Asked) {
+    let indent = if hi.is_some() { 4 } else { 2 };
+    let label = match a.tag() {
+        Some(t) => format!("↺ {t} {}: ", a.kind.label()),
+        None => format!("↺ {}: ", a.kind.label()),
+    };
+    rows.note(hi, indent, &label, &a.note, pal::VIOLET);
+    if let Some((label, text)) = a.reply() {
+        rows.note(hi, indent, &format!("↳ ✎ {label}: "), text, pal::TEAL);
+    }
+}
+
 fn note_rows(rows: &mut Rows, hi: Option<usize>, n: &crate::notes::Note, reply: bool) {
     let indent = if hi.is_some() { 4 } else { 2 };
     let head = n.headline();

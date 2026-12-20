@@ -487,7 +487,7 @@ mod tests {
         let claude_dir = repo.join(".claude");
         std::fs::create_dir_all(&claude_dir).unwrap();
         let settings = claude_dir.join("settings.json");
-        // Older Claude setup: only Stop hook, missing newer hooks and commit permission.
+        // Older Claude setup: only Stop hook, missing newer hooks.
         std::fs::write(
             &settings,
             r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"approbo hook"}]}]}}"#,
