@@ -1482,6 +1482,16 @@ impl SessionEntry {
 
 /// List all stored sessions, most recently updated first.
 pub fn list() -> Vec<SessionEntry> {
+    list_entries(true)
+}
+
+/// [`list`] with every `summary` left empty. A summary parses the session's
+/// transcript, which is too slow for the inbox's once-a-second scan.
+pub fn list_without_summaries() -> Vec<SessionEntry> {
+    list_entries(false)
+}
+
+fn list_entries(summaries: bool) -> Vec<SessionEntry> {
     let Ok(entries) = std::fs::read_dir(root_dir()) else {
         return Vec::new();
     };
@@ -1503,7 +1513,11 @@ pub fn list() -> Vec<SessionEntry> {
             .unwrap_or(SystemTime::UNIX_EPOCH);
         let short_id: String = s.id.chars().take(8).collect();
         let entry = SessionEntry {
-            summary: s.summary_text(),
+            summary: if summaries {
+                s.summary_text()
+            } else {
+                String::new()
+            },
             files: s.files.len(),
             id: s.id,
             short_id,

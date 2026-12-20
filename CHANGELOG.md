@@ -36,6 +36,9 @@ The first release under the name approbo.
 ### Fixes
 
 - Watch mode retries a reload that fails while a file is still being written.
+- The review window no longer stalls every second during a hook review once
+  many sessions are stored: the inbox's session scan stopped reading every
+  session's transcript.
 
 ### Packaging
 

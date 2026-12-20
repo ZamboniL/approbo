@@ -506,7 +506,9 @@ struct CachedScan {
 /// Scan all sessions with pending changes across all repositories.
 fn scan_items(cache: &mut HashMap<String, CachedScan>) -> Vec<InboxItem> {
     let requests = read_all_requests();
-    let entries = hook_session::list();
+    // Not `list()`: its summaries read each session's transcript, and this runs
+    // every second over every stored session.
+    let entries = hook_session::list_without_summaries();
     let mut seen: HashSet<String> = HashSet::new();
     let mut out = Vec::new();
 
