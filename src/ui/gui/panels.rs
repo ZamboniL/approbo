@@ -4,9 +4,7 @@
 //! rail, and the slim expandable footer ledger.
 
 use super::icons::{self, Icon};
-use super::theme::{
-    Palette, mono_light, mono_medium, sans_light, sans_medium, sans_semibold, serif_family,
-};
+use super::theme::{Palette, mono_light, mono_medium, sans_light, sans_medium, sans_semibold};
 use super::widgets::{
     action_bar, bar_button, bar_label, fit_end, fit_start, icon_button, line_stats, note_box,
     note_box_id, paint_progress_segments, pill, primary_button, progress_bar, split_path,
@@ -606,12 +604,7 @@ impl App {
                         .layout(egui::Layout::left_to_right(Align::Center)),
                     |ui| {
                         ui.spacing_mut().item_spacing.x = 8.0;
-                                ui.label(
-                            RichText::new("Approbo")
-                                .font(FontId::new(17.5, serif_family()))
-                                .italics()
-                                .color(pal.text),
-                        );
+                        super::wordmark::show(ui, 17.5, pal.text);
                         ui.label(RichText::new("/").font(sans_light(14.0)).color(pal.border));
                         let (name, hover_full) = if let Some(inbox) = &self.inbox {
                             match inbox.active_item() {

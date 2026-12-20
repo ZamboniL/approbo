@@ -1,0 +1,26 @@
+---
+// The Approbo wordmark: "Approbo" in Georgia Bold Italic, outlined once into
+// assets/wordmark.svg so it looks the same whatever fonts the visitor has. The
+// app draws the same outline (a copy in src/ui/gui/wordmark.svg). It scales with the
+// font-size around it and sits on the text baseline.
+import Svg from '../assets/wordmark.svg';
+---
+
+<span class="wordmark" role="img" aria-label="Approbo"><Svg aria-hidden="true" /></span>
+
+<style is:global>
+	.wordmark {
+		display: inline-block;
+		line-height: 1;
+		color: var(--fg);
+	}
+
+	/* 2008 of the outline's 2048 units per em are ink, 452 of them below the
+	   baseline. */
+	.wordmark svg {
+		display: inline;
+		width: auto;
+		height: 0.9805em;
+		vertical-align: -0.2207em;
+	}
+</style>

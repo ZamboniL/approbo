@@ -5,7 +5,6 @@
 :root {
 	--font-sans: 'Geist Variable', system-ui, -apple-system, 'Segoe UI', sans-serif;
 	--font-mono: 'Geist Mono Variable', ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
-	--font-serif: Georgia, 'Liberation Serif', 'DejaVu Serif', 'Times New Roman', serif;
 
 	/* Dark */
 	--canvas: #0f1116;

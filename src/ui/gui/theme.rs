@@ -315,7 +315,6 @@ pub(super) fn tint(base: Color32, c: Color32, t: f32) -> Color32 {
 
 use std::sync::LazyLock;
 
-static SERIF: LazyLock<FontFamily> = LazyLock::new(|| FontFamily::Name("serif".into()));
 static SANS_LIGHT: LazyLock<FontFamily> = LazyLock::new(|| FontFamily::Name("sans_light".into()));
 static SANS_MEDIUM: LazyLock<FontFamily> = LazyLock::new(|| FontFamily::Name("sans_medium".into()));
 static SANS_SEMIBOLD: LazyLock<FontFamily> =
@@ -323,11 +322,6 @@ static SANS_SEMIBOLD: LazyLock<FontFamily> =
 static MONO_LIGHT: LazyLock<FontFamily> = LazyLock::new(|| FontFamily::Name("mono_light".into()));
 static MONO_MEDIUM: LazyLock<FontFamily> = LazyLock::new(|| FontFamily::Name("mono_medium".into()));
 static ICONS: LazyLock<FontFamily> = LazyLock::new(|| FontFamily::Name("icons".into()));
-
-/// Font family name for the editorial serif wordmark (`Approbo`).
-pub(super) fn serif_family() -> FontFamily {
-    SERIF.clone()
-}
 
 /// Geist Light (300) for quiet helper copy, subtle subtitles, and receding labels.
 pub(super) fn sans_light(size: f32) -> FontId {
@@ -360,8 +354,7 @@ pub(super) fn icon(size: f32) -> FontId {
 }
 
 /// Register the bundled Geist + Geist Mono weights as the default UI and code
-/// fonts, plus a system serif font (if available) for the editorial *Approbo*
-/// wordmark. Keeps egui's built-in fonts as fallbacks for symbols and emoji, and
+/// fonts. Keeps egui's built-in fonts as fallbacks for symbols and emoji, and
 /// a system font (if one is installed) for Chinese, Japanese and Korean.
 pub(super) fn setup_fonts(ctx: &egui::Context) {
     let mut defs = FontDefinitions::default();
@@ -453,33 +446,6 @@ pub(super) fn setup_fonts(ctx: &egui::Context) {
     defs.families
         .insert(FontFamily::Name("icons".into()), vec!["lucide".into()]);
 
-    let candidates = [
-        "/usr/share/fonts/truetype/liberation/LiberationSerif-BoldItalic.ttf",
-        "/usr/share/fonts/truetype/liberation2/LiberationSerif-BoldItalic.ttf",
-        "/usr/share/fonts/truetype/dejavu/DejaVuSerif-BoldItalic.ttf",
-        "/usr/share/fonts/truetype/noto/NotoSerif-BoldItalic.ttf",
-        "/usr/share/fonts/truetype/liberation/LiberationSerif-Italic.ttf",
-        "/usr/share/fonts/truetype/dejavu/DejaVuSerif-Bold.ttf",
-        "/System/Library/Fonts/Supplemental/Georgia Bold Italic.ttf",
-        "/System/Library/Fonts/Supplemental/Georgia Italic.ttf",
-        "/System/Library/Fonts/NewYorkItalic.ttf",
-        r"C:\Windows\Fonts\georgiaz.ttf",
-        r"C:\Windows\Fonts\georgiai.ttf",
-        r"C:\Windows\Fonts\timesbi.ttf",
-    ];
-    let mut serif_list = Vec::new();
-    for path in candidates {
-        if let Ok(bytes) = std::fs::read(path) {
-            defs.font_data
-                .insert("approbo_serif".into(), FontData::from_owned(bytes).into());
-            serif_list.push("approbo_serif".into());
-            break;
-        }
-    }
-    if let Some(prop) = defs.families.get(&FontFamily::Proportional) {
-        serif_list.extend(prop.iter().cloned());
-    }
-    defs.families.insert(serif_family(), serif_list);
     ctx.set_fonts(defs);
 }
 

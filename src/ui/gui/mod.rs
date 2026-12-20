@@ -17,6 +17,7 @@ mod panels;
 mod settings;
 mod theme;
 mod widgets;
+mod wordmark;
 
 use crate::diff::{DLine, Decision};
 use crate::draft::Drafts;

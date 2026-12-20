@@ -5,6 +5,7 @@
 // On mobile (<= 720px), displays a crisp screenshot of the running native app.
 import { Image } from 'astro:assets';
 import heroShot from '../assets/hero-workbench.png';
+import Wordmark from './Wordmark.astro';
 ---
 
 <div class="wb-mobile-shot">
@@ -53,7 +54,7 @@ import heroShot from '../assets/hero-workbench.png';
 				<div class="wb-topbar-wrap">
 					<div class="wb-topbar">
 						<div class="wb-topbar-left">
-							<span class="wordmark">Approbo</span>
+							<Wordmark />
 							<span class="wb-slash">/</span>
 							<span class="wb-repo">ratelimit</span>
 						</div>

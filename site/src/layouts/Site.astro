@@ -4,6 +4,7 @@ import '@fontsource-variable/geist-mono';
 import '../styles/tokens.css';
 import '../styles/site.css';
 import ThemeToggle from '../components/ThemeToggle.astro';
+import Wordmark from '../components/Wordmark.astro';
 
 interface Props {
 	title: string;
@@ -44,7 +45,7 @@ const docs = (page = '') => `${base}/docs/${page ? `${page}/` : ''}`;
 		<header class="nav">
 			<div class="wrap wrap-hero nav-in">
 				<a class="brand" href={`${base}/`}>
-					<span class="wordmark">Approbo</span>
+					<Wordmark />
 				</a>
 				<nav class="nav-links" aria-label="Site">
 					<a href={docs()}>Docs</a>
@@ -80,7 +81,7 @@ const docs = (page = '') => `${base}/docs/${page ? `${page}/` : ''}`;
 			<div class="wrap footer-in">
 				<div class="footer-brand">
 					<a class="brand" href={`${base}/`}>
-						<span class="wordmark">Approbo</span>
+						<Wordmark />
 					</a>
 					<p>Free software under the GNU GPL v3 or later. Written in Rust.</p>
 				</div>

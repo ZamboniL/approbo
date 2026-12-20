@@ -157,6 +157,7 @@ dependencies = [
  "toml_edit",
  "unicode-truncate",
  "unicode-width",
+ "vello_cpu",
  "windows-sys 0.61.2",
  "winit",
 ]

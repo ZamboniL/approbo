@@ -116,14 +116,9 @@ h3 {
 	gap: 0.45rem;
 }
 
-.wordmark {
-	font-family: var(--font-serif);
-	font-style: italic;
-	font-weight: 700;
+/* The wordmark's outline and baseline are set in Wordmark.astro. */
+.brand .wordmark {
 	font-size: 1.25rem;
-	line-height: 1;
-	letter-spacing: -0.01em;
-	color: var(--fg);
 }
 
 .nav-links {
