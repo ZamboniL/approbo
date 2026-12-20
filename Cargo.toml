@@ -1,6 +1,6 @@
 [package]
 name = "approbo"
-version = "0.7.4"
+version = "0.8.0"
 edition = "2024"
 rust-version = "1.95"
 description = "Hunk-by-hunk review of AI-written code changes, fed back to the agent"

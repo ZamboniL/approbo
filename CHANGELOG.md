@@ -4,9 +4,11 @@ What changed in each release of approbo. Each version links to its full
 release notes on GitHub. Up to 0.7.4, approbo was called **verdict**: those
 releases' archives, commands and config files use that name.
 
-## Unreleased
+## [0.8.0] - 2026-12-20
 
-The first release under the name approbo.
+The first release under the name approbo. It previews changed images, videos,
+Markdown, SVGs, notebooks and lockfiles, and gives each review item an id the
+agent answers.
 
 ### The rename
 
@@ -155,6 +157,7 @@ CI and release workflows.
 
 The first release.
 
+[0.8.0]: https://github.com/ZamboniL/approbo/releases/tag/v0.8.0
 [0.7.4]: https://github.com/ZamboniL/approbo/releases/tag/v0.7.4
 [0.7.3]: https://github.com/ZamboniL/approbo/releases/tag/v0.7.3
 [0.7.2]: https://github.com/ZamboniL/approbo/releases/tag/v0.7.2
