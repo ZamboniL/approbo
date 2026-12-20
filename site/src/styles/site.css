@@ -2850,7 +2850,7 @@ button.wb-gap-bar:hover .wb-gap-expand {
 
 .final-grid {
 	display: grid;
-	grid-template-columns: minmax(0, 1fr) auto;
+	grid-template-columns: minmax(0, 1fr) minmax(0, 1.35fr);
 	gap: 2rem 3rem;
 	align-items: center;
 }
@@ -2880,6 +2880,11 @@ button.wb-gap-bar:hover .wb-gap-expand {
 .final-cmd .copy-cmd {
 	margin: 0 !important;
 	max-width: 100%;
+	width: 100%;
+}
+
+.final-cmd .copy-cmd pre {
+	padding-right: 3rem;
 }
 
 @media (max-width: 860px) {
