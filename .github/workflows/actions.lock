@@ -6,7 +6,7 @@ workflows:
     '.github/workflows/ci.yml':
         - 'actions/checkout@v7.0.1'
         - 'swatinem/rust-cache@v2.9.3'
-        - 'taiki-e/install-action@v2.91.3'
+        - 'taiki-e/install-action@v2.91.6'
     '.github/workflows/publish-crates.yml':
         - 'actions/checkout@v7.0.1'
         - 'rust-lang/crates-io-auth-action@v1.0.6'
@@ -51,8 +51,8 @@ dependencies:
         commit: 'sha1-b5eb9569a29786d1a546d194cfecdb4cb75a3814'
         owner_id: 43724913
         repo_id: 442947557
-    'taiki-e/install-action@v2.91.3':
-        ref: 'v2.91.3'
-        commit: 'sha1-501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c'
+    'taiki-e/install-action@v2.91.6':
+        ref: 'v2.91.6'
+        commit: 'sha1-cb21635faa06ceaf680d847699fdb2eecaf38b39'
         owner_id: 43724913
         repo_id: 442947557
